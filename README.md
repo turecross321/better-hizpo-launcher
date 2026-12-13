@@ -2,28 +2,26 @@
 
 # better-hizpo-launcher
 
-A custom 3D car launcher and native wireless Android Auto receiver for Hizpo (NWD K2401,
-Android 10) head units and their CAN box interface. Stock Z-Link is replaced with our own
-`aa-receiver` module. CAN API notes: [docs/can-api.md](docs/can-api.md).
+A complete replacement for the stock Hizpo (NWD K2401, Android 10) home screen and Z-Link.
+Instead of a laggy, cluttered tablet UI and flaky phone-link popups, your head unit feels like a
+purpose-built, 60 fps car cockpit:
 
-## Features
+- **Your car, live in 3D:** Park and see your own car in 3D with real-time doors, boot, bonnet,
+  headlights, indicators, brake/reverse lights, and spinning wheels — switching automatically
+  between crisp day and dark night themes.
+- **Wireless Android Auto without Z-Link:** Z-Link is completely replaced. Your phone connects
+  wirelessly in the background, Android Auto launches smoothly, and your next turn appears right on
+  the home screen.
+- **3D driving map with on-road turn guidance:** Start moving and the view opens into a 3D map of
+  the roads around you (works 100% offline in the car), projecting glowing turn walls directly onto
+  the road ahead when navigating.
+- **No jarring stock popups:** Reverse puts the camera in a clean split-screen next to a top-down
+  view of your car; incoming calls, volume changes, and steering-wheel/stalk buttons all stay
+  inside one consistent interface.
+- **Radio, music & trip info that look native:** FM radio with automatic station logos, local
+  music with a live visualizer, video/cinema playback, and live range, fuel, and trip stats.
 
-- **Live 3D car stage (60 fps):** Filament-rendered 3D car model driven in real time by CAN bus
-  data (doors, boot, bonnet, headlights, indicators, brake/reverse lights, wheel spin, and custom
-  license plate), with day/night themes and `ksmd` tuning.
-- **Wireless Android Auto (`aa-receiver`, replacing Z-Link):** Native wireless AA receiver
-  (`dev.hizpo.aa`) handling Bluetooth/SoftAP bootstrap, video projection, audio/mic, and streaming
-  turn-by-turn metadata (`NavFeed`) to the launcher.
-- **Offline 3D driving map & guidance walls:** Renders cached OpenStreetMap vector tiles around
-  the car and places glowing chevron guidance walls and junction guards when GPS, map geometry,
-  and Android Auto's next-turn metadata agree.
-- **FM Radio, Music & Cinema:** Native FM radio with RDS station logos and track detection, local
-  music & video players, live audio FFT visualizer, and `NowPlaying` media card.
-- **Split-screen reverse camera & call overlay:** Replaces the stock full-screen reverse camera,
-  floating call window, and volume popup; supports steering-wheel / stalk-button takeover directly
-  from CAN frames.
-- **Trip computer:** Live estimated range, average fuel consumption, average speed, and trip
-  distance.
+Technical CAN bus notes: [docs/can-api.md](docs/can-api.md).
 
 ## Installation
 
