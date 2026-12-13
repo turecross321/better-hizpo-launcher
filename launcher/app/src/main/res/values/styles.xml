@@ -1,0 +1,6 @@
+<resources>
+    <color name="day">#f2f2f7</color> <!-- the page's background, see style.css -->
+    <style name="Home" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@color/day</item>
+    </style>
+</resources>

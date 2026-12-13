@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'dev.hizpo.recorder'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'dev.hizpo.recorder'
+        minSdk 29
+        targetSdk 29 // the head unit runs Android 10
+        versionCode 1
+        versionName '0.1'
+    }
+    buildFeatures { aidl true }
+    sourceSets { main { aidl.directories.add('../../aidl') } }
+    lint { checkReleaseBuilds false }
+}
+
+dependencies { testImplementation 'junit:junit:4.13.2' }

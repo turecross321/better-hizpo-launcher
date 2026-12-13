@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <!-- The CAN app's learned stalk buttons: every raw code does nothing (0), so the launcher is the only one that
+         acts on them (it reads the frames itself). Codes are signed bytes: 5 source, 4 and 3 scroll, 1 and 2 volume,
+         -128 (0x80) trip. The numbers study0, study1... must have no gaps. -->
+    <string name="swc_map_json">{&quot;study0&quot;:&quot;5:0&quot;,&quot;study1&quot;:&quot;4:0&quot;,&quot;study2&quot;:&quot;3:0&quot;,&quot;study3&quot;:&quot;1:0&quot;,&quot;study4&quot;:&quot;2:0&quot;,&quot;study5&quot;:&quot;-128:0&quot;}</string>
+</map>

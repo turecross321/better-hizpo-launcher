@@ -1,0 +1,2533 @@
+package dev.hizpo.launcher;
+
+import android.app.Dialog;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/** The right column when Settings is open: plate and ride height of the 3D car, and the unit's own settings apps. */
+final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
+    interface Actions {
+        void plate(String text);
+        void ride(boolean front, int mm);
+        void stuntHazards(boolean on);
+        void reset();
+        void launch(AppCatalog.App app);
+        void openAndroidAuto();
+        void disconnectAndroidAuto();
+        void autoConnect(boolean on);
+        void autoOpen(boolean on);
+        default void aaDensity(int density) {}
+        default void aaDockRight(boolean right) {}
+        default void aaRes(int res) {}
+        default void aaFps(int fps) {}
+        default void openAaPreview() {}
+        void routeTest(String asset, float speed);
+        void resetWifi();
+        void openWifiSettings();
+        void restartUnit();
+        default void openOfflineMaps() {}
+        default void tabsChanged() {}
+    }
+
+    static final String PREFS_HOME = "home",
+            TAB_RADIO = "tab_radio",
+            TAB_MUSIC = "tab_music",
+            TAB_VIDEO = "tab_video",
+            TAB_AUX = "tab_aux";
+
+    private static final Pattern SYSTEM = Pattern.compile("setting|equalizer|dsp", Pattern.CASE_INSENSITIVE);
+    // Sizes for a finger: 52 px sliders and plate field, a 48 px reset button, 54 px rows
+    private static final int CARD_W = 332, CARD_GAP = 10, ROW_H = 54,
+            CAR_H = 354 + ROW_H,
+            FUEL_H = 268,
+            LINK_H = 38 + 8 * ROW_H + 6 + 48 + 16,
+            STALK_H = 38 + 6 * ROW_H + 6 + 44 + 40,
+            DRIVE_H = 38 + DriveOptions.COUNT * ROW_H + 8,
+            TABS_H = 38 + 4 * ROW_H + 8,
+            FINES_H = 38 + 2 * ROW_H + 32,
+            MAP_BTN_Y = 38 + ROW_H + 12 + 24 + 46, MAP_H = MAP_BTN_Y + 48 + 16,
+            ROUTE_H = 226,
+            VOLUME_H = 38 + 44 + 40,
+            DEVICE_H = 38 + 2 * ROW_H + 6 + 48 + 10 + 48 + 10 + 48 + 16;
+
+    private final Actions actions;
+    private final FrameLayout content;
+    private final CarCard carCard;
+    private final FuelCard fuelCard;
+    private final AndroidAutoCard aaCard;
+    private final FinesCard finesCard;
+    private final RouteCard routeCard;
+    private final MapTilesCard mapTilesCard;
+    private volatile double lastLat = Double.NaN, lastLon = Double.NaN;
+    private final HardwareSettingsCard hardwareCard;
+    private final DeviceCard deviceCard;
+    private final SystemCard systemCard;
+    private final AboutCard aboutCard;
+    private final int hardwareY;
+    private Theme theme = Theme.DAY;
+    private List<AppCatalog.App> apps = java.util.Collections.emptyList();
+    private DriveCard driveCard;
+    private final TabsCard tabsCard;
+
+    SettingsSheetView(Context c, Actions actions) {
+        super(c);
+        this.actions = actions;
+        setVerticalScrollBarEnabled(false);
+        setOverScrollMode(OVER_SCROLL_NEVER);
+        setClipChildren(false);
+        content = new FrameLayout(c);
+        content.setClipChildren(false);
+        addView(content, new ViewGroup.LayoutParams(360, 0));
+
+        int y = 12;
+        carCard = Ui.place(content, new CarCard(c), 12, y, CARD_W, CAR_H);
+        y += CAR_H + CARD_GAP;
+        fuelCard = Ui.place(content, new FuelCard(c), 12, y, CARD_W, FUEL_H);
+        y += FUEL_H + CARD_GAP;
+        aaCard = Ui.place(content, new AndroidAutoCard(c), 12, y, CARD_W, LINK_H);
+        y += LINK_H + CARD_GAP;
+        Ui.place(content, new StalkCard(c), 12, y, CARD_W, STALK_H);
+        y += STALK_H + CARD_GAP;
+        driveCard = Ui.place(content, new DriveCard(c), 12, y, CARD_W, DRIVE_H);
+        y += DRIVE_H + CARD_GAP;
+        tabsCard = Ui.place(content, new TabsCard(c), 12, y, CARD_W, TABS_H);
+        y += TABS_H + CARD_GAP;
+        finesCard = Ui.place(content, new FinesCard(c), 12, y, CARD_W, FINES_H);
+        y += FINES_H + CARD_GAP;
+        mapTilesCard = Ui.place(content, new MapTilesCard(c), 12, y, CARD_W, MAP_H);
+        y += MAP_H + CARD_GAP;
+        routeCard = Ui.place(content, new RouteCard(c), 12, y, CARD_W, ROUTE_H);
+        y += ROUTE_H + CARD_GAP;
+        Ui.place(content, new VolumeCard(c), 12, y, CARD_W, VOLUME_H);
+        y += VOLUME_H + CARD_GAP;
+        hardwareY = y;
+        hardwareCard = new HardwareSettingsCard(c);
+        hardwareCard.onHeightChanged(this::relayoutFromHardware);
+        Ui.place(content, hardwareCard, 12, hardwareY, CARD_W, hardwareCard.cardHeight());
+        deviceCard = Ui.place(content, new DeviceCard(c), 12, deviceY(), CARD_W, DEVICE_H);
+        systemCard = new SystemCard(c);
+        Ui.place(content, systemCard, 12, systemY(), CARD_W, systemCard.height());
+        AboutCard about = new AboutCard(c);
+        aboutCard = Ui.place(content, about, 12, aboutY(), CARD_W, about.height());
+        content.getLayoutParams().height = contentHeight();
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+    }
+
+    void bind(HomeState s) {
+        carCard.bind(s);
+        fuelCard.refresh();
+        aaCard.setAutoConnect(s.autoConnect);
+        aaCard.setAutoOpen(s.autoOpen);
+        aaCard.setAaOptions(s.aaDensity, s.aaDockRight, s.aaRes, s.aaFps);
+    }
+
+    /** The phone link (HomeState.link), as it changes. */
+    void setLink(String link) {
+        aaCard.setLink(link);
+    }
+
+    /** Marks an in-flight user-initiated disconnect so status updates immediately. */
+    void setDisconnecting(boolean disconnecting) {
+        aaCard.setDisconnecting(disconnecting);
+    }
+
+    /** Refreshes Android Auto status: called as the sheet opens. */
+    void refreshLink() {
+        aaCard.refresh();
+    }
+
+    /** Reads the live Wi-Fi, hardware, fuel, fines, and map cache status again: called as the sheet opens. */
+    void refreshDevice() {
+        deviceCard.refresh();
+        mapTilesCard.refresh();
+        hardwareCard.refresh();
+        fuelCard.refresh();
+        finesCard.refresh();
+        tabsCard.refresh();
+        carCard.refreshUnits();
+    }
+
+    /** The latest GPS fix (any thread), where "Download area" centres; until then it falls back to Helsinki. */
+    void setLastLocation(double lat, double lon) {
+        if (Double.isNaN(lat) || Double.isNaN(lon)) return;
+        lastLat = lat;
+        lastLon = lon;
+    }
+
+    /** Shows "Resetting Wi-Fi..." and disables the reset button while a Wi-Fi reset runs. */
+    void setWifiResetting(boolean resetting) {
+        deviceCard.setResetting(resetting);
+    }
+
+    void setSelectedRoute(String asset) {
+        routeCard.selectAsset(asset);
+    }
+
+    void setRouteSpeed(float speed) {
+        routeCard.setSpeed(speed);
+    }
+
+    void setApps(List<AppCatalog.App> apps) {
+        this.apps = apps == null ? java.util.Collections.emptyList() : apps;
+        systemCard.setApps(apps);
+        // The About card rides 10 px below the System card, which grows with the apps it lists
+        Ui.move(aboutCard, 12, aboutY(), CARD_W, aboutCard.height());
+        content.getLayoutParams().height = contentHeight();
+        content.requestLayout();
+        applyThemeDeep();
+    }
+
+    private int deviceY() {
+        return hardwareY + hardwareCard.cardHeight() + CARD_GAP;
+    }
+
+    private int systemY() {
+        return deviceY() + DEVICE_H + CARD_GAP;
+    }
+
+    private int aboutY() {
+        return systemY() + systemCard.height() + CARD_GAP;
+    }
+
+    private void relayoutFromHardware() {
+        Ui.move(hardwareCard, 12, hardwareY, CARD_W, hardwareCard.cardHeight());
+        Ui.move(deviceCard, 12, deviceY(), CARD_W, DEVICE_H);
+        Ui.move(systemCard, 12, systemY(), CARD_W, systemCard.height());
+        Ui.move(aboutCard, 12, aboutY(), CARD_W, aboutCard.height());
+        content.getLayoutParams().height = contentHeight();
+        content.requestLayout();
+    }
+
+    /** Everything down to the About card, and 12 px under it. */
+    private int contentHeight() {
+        return aboutY() + aboutCard.height() + 12;
+    }
+
+    /** The driving view's switches again, after something else (a stalk button) has changed them. */
+    void refreshDrive() {
+        if (driveCard != null) driveCard.refresh();
+        if (finesCard != null) finesCard.refresh();
+    }
+
+    private void applyThemeDeep() {
+        Ui.theme(content, theme);
+    }
+
+    @Override public void applyTheme(Theme t) {
+        theme = t;
+        if (hardwareCard != null) hardwareCard.applyTheme(t);
+    }
+
+    void blur() {
+        carCard.plate.clearFocus();
+        requestFocus();
+        InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
+        if (imm != null) imm.hideSoftInputFromWindow(getWindowToken(), 0);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+
+    private final class CarCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final Paint divider = new Paint();
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), label = Ui.text(Ui.MEDIUM, 18),
+                slider = Ui.text(Ui.MEDIUM, 17), out = Ui.text(Ui.MEDIUM, 17);
+        final EditText plate;
+        final SliderView front, rear;
+        final ToggleRow hazards;
+        final SegmentBar unitsBar;
+        final Btn reset;
+        private final PlateField field = new PlateField();
+        private int frontMm = HomeState.DEFAULT_RIDE, rearMm = HomeState.DEFAULT_RIDE;
+        private boolean binding;
+
+        CarCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            out.setTextAlign(Paint.Align.RIGHT);
+            plate = new EditText(c);
+            plate.setSingleLine();
+            plate.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+            plate.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            plate.setFilters(new InputFilter[]{new InputFilter.AllCaps(), new InputFilter.LengthFilter(8)});
+            plate.setGravity(Gravity.CENTER);
+            plate.setTypeface(Ui.BOLD);
+            plate.setTextSize(19);
+            plate.setLetterSpacing(.08f);
+            plate.setPadding(PlateField.BAND + 8, 0, 10, 0); // centred in the plate beside the blue band
+            plate.setHint(HomeState.DEFAULT_PLATE);
+            plate.setBackground(field);
+            plate.setSoundEffectsEnabled(false);
+            plate.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int a, int b, int d) { }
+                @Override public void onTextChanged(CharSequence s, int a, int b, int d) { }
+                @Override public void afterTextChanged(Editable e) {
+                    if (!binding) actions.plate(e.toString());
+                }
+            });
+            plate.setOnEditorActionListener((v, id, ev) -> {
+                if (id == EditorInfo.IME_ACTION_DONE
+                        || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                    if (ev == null || ev.getAction() == KeyEvent.ACTION_DOWN) blur();
+                    return true;
+                }
+                return false;
+            });
+            plate.setOnFocusChangeListener((v, focus) -> {
+                field.focused(focus);
+                if (!focus) { // show the plate as the car has it
+                    String clean = PlateRenderer.format(plate.getText().toString());
+                    if (!clean.equals(plate.getText().toString())) {
+                        binding = true;
+                        plate.setText(clean);
+                        binding = false;
+                    }
+                }
+            });
+            Ui.place(this, plate, 157, 56, 156, 52);
+
+            front = Ui.place(this, new SliderView(c, 8, 14).range(HomeState.RIDE_MIN, HomeState.RIDE_MAX, 1), 19, 146, 294, 52);
+            rear = Ui.place(this, new SliderView(c, 8, 14).range(HomeState.RIDE_MIN, HomeState.RIDE_MAX, 1), 19, 230, 294, 52);
+            front.listener(new RideListener(true));
+            rear.listener(new RideListener(false));
+            hazards = Ui.place(this, new ToggleRow(c, "Stunt hazards", on -> actions.stuntHazards(on)), 0, 294, 332, ROW_H);
+            unitsBar = Ui.place(this, new SegmentBar(c, new String[]{"km/h \u00b7 \u00b0C", "mph \u00b7 \u00b0F"}, i -> {
+                Units.setImperial(getContext(), i == 1);
+                invalidate();
+            }), 113, 348 + (ROW_H - 38) / 2, 200, 38);
+            unitsBar.setContentDescription("Units");
+            unitsBar.select(Units.isImperial(c) ? 1 : 0);
+            reset = Ui.place(this, new Btn(c).label("Reset", Ui.text(Ui.BOLD, 16)), 185, 8, 128, 44);
+            reset.setContentDescription("Reset defaults");
+            reset.setOnClickListener(v -> actions.reset());
+            applyTheme(Theme.DAY);
+        }
+
+        private final class RideListener implements SliderView.Listener {
+            private final boolean isFront;
+
+            RideListener(boolean isFront) {
+                this.isFront = isFront;
+            }
+
+            @Override public void onStart() { }
+
+            @Override public void onChange(float v) {
+                int mm = Math.round(v);
+                if (isFront) frontMm = mm;
+                else rearMm = mm;
+                invalidate(19, isFront ? 116 : 200, 313, isFront ? 144 : 228);
+                actions.ride(isFront, mm);
+            }
+
+            @Override public void onStop(float v) { }
+        }
+
+        void bind(HomeState s) {
+            binding = true;
+            if (!plate.hasFocus() && !plate.getText().toString().equals(s.plate)) plate.setText(s.plate);
+            binding = false;
+            frontMm = s.rideFront;
+            rearMm = s.rideRear;
+            if (!front.dragging()) front.setValue(s.rideFront);
+            if (!rear.dragging()) rear.setValue(s.rideRear);
+            hazards.set(s.stuntHazards);
+            refreshUnits();
+            invalidate();
+        }
+
+        void refreshUnits() {
+            unitsBar.select(Units.isImperial(getContext()) ? 1 : 0);
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            divider.setColor(t.hairline);
+            eyebrow.setColor(t.ink3);
+            label.setColor(t.ink);
+            slider.setColor(t.ink);
+            out.setColor(t.ink2);
+            field.theme(t);
+            plate.setTextColor(t.ink);
+            plate.setHintTextColor(t.ink3);
+            plate.setHighlightColor(t.accentSoft);
+            unitsBar.applyTheme(t);
+            reset.colors(t.fill, t.fillActive, t.ink2);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("206 CC", 19, 36, eyebrow);
+            c.drawText("Plate", 19, 88, label);
+            c.drawText("Front Ride", 19, 136, slider);
+            c.drawText(mm(frontMm), 313, 136, out);
+            c.drawText("Rear Ride", 19, 220, slider);
+            c.drawText(mm(rearMm), 313, 220, out);
+            c.drawRect(19, 348, 313, 349, divider);
+            c.drawText("Units", 19, 348 + ROW_H / 2f + 6.5f, label);
+        }
+
+        private String mm(int v) {
+            return String.format(Locale.US, "%s%d mm", v > 0 ? "+" : "", v);
+        }
+    }
+
+    /**
+     * The number plate field: a 14 px pill like every Settings button, over surface2, with a 1 px
+     * hairline (a 2 px accent ring while it has focus) and a blue EU band down its left edge. The
+     * stroke is always drawn inside the bounds, so focusing it never moves anything.
+     */
+    private static final class PlateField extends Drawable {
+        static final int BAND = 22;
+        private static final float RADIUS = 14f;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+        private final Path clip = new Path();
+        private int fill, hairline, accent, band, star;
+        private boolean focused;
+
+        void theme(Theme t) {
+            fill = t.surface2;
+            hairline = t.hairline;
+            accent = t.accent;
+            band = t.night ? 0xFF1F4FB8 : 0xFF003399;
+            star = 0xFFFFCC00;
+            invalidateSelf();
+        }
+
+        void focused(boolean on) {
+            if (focused == on) return;
+            focused = on;
+            invalidateSelf();
+        }
+
+        @Override protected void onBoundsChange(android.graphics.Rect b) {
+            r.set(b);
+            clip.reset();
+            clip.addRoundRect(r, RADIUS, RADIUS, Path.Direction.CW);
+        }
+
+        @Override public void draw(Canvas c) {
+            Rect b = getBounds();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(fill);
+            c.drawRoundRect(r, RADIUS, RADIUS, paint);
+            // the EU band, clipped to the rounded corners
+            int save = c.save();
+            c.clipPath(clip);
+            paint.setColor(band);
+            c.drawRect(b.left, b.top, b.left + BAND, b.bottom, paint);
+            // a ring of twelve stars, as dots
+            paint.setColor(star);
+            float cx = b.left + BAND / 2f, cy = b.exactCenterY();
+            for (int i = 0; i < 12; i++) {
+                double a = i * Math.PI / 6;
+                c.drawCircle(cx + (float) Math.cos(a) * 6f, cy + (float) Math.sin(a) * 6f, 1.1f, paint);
+            }
+            c.restoreToCount(save);
+            float w = focused ? 2f : 1f;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(w);
+            paint.setColor(focused ? accent : hairline);
+            c.drawRoundRect(b.left + w / 2, b.top + w / 2, b.right - w / 2, b.bottom - w / 2, RADIUS - w / 2, RADIUS - w / 2, paint);
+        }
+
+        @Override public void setAlpha(int a) { }
+        @Override public void setColorFilter(ColorFilter f) { }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    private static final class ToggleRow extends View implements Theme.Themed {
+        interface Listener { void onToggle(boolean on); }
+
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint label = Ui.text(Ui.MEDIUM, 18), value = Ui.text(Ui.MEDIUM, 17);
+        private final String title;
+        private boolean on = true;
+        private int hairline, onColor, offColor;
+
+        ToggleRow(Context c, String title, Listener listener) {
+            super(c);
+            this.title = title;
+            value.setTextAlign(Paint.Align.RIGHT);
+            Ui.press(this);
+            setClickable(true);
+            setContentDescription(title);
+            setOnClickListener(v -> {
+                on = !on;
+                invalidate();
+                listener.onToggle(on);
+            });
+        }
+
+        void set(boolean on) {
+            if (this.on == on) return;
+            this.on = on;
+            invalidate();
+        }
+
+        @Override public void applyTheme(Theme t) {
+            label.setColor(t.ink);
+            onColor = t.accent;
+            offColor = t.ink2;
+            hairline = t.hairline;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            paint.setColor(hairline);
+            c.drawRect(19, 0, 313, 1, paint);
+            float base = ROW_H / 2f + 6.5f;
+            c.drawText(title, 19, base, label);
+            value.setColor(on ? onColor : offColor);
+            c.drawText(on ? "On" : "Off", 313, base, value);
+        }
+    }
+
+    /**
+     * Android Auto wireless receiver status, connection toggles, and display configuration.
+     */
+    private final class AndroidAutoCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), label = Ui.text(Ui.MEDIUM, 18),
+                value = Ui.text(Ui.MEDIUM, 17);
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Btn open, disconnect;
+        private final ToggleRow autoConnect, autoOpen;
+        private final Btn scaleBtn, dockBtn, resBtn, fpsBtn;
+        private int density = 220;
+        private boolean dockRight = false;
+        private int res = 2;
+        private int fps = 1;
+        private Theme t = Theme.DAY;
+        private String link = "", status = "", pair = "";
+        private int statusColor;
+        private boolean disconnecting, connectionLost;
+        private final Runnable clearLost = () -> {
+            connectionLost = false;
+            refresh();
+        };
+
+        AndroidAutoCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            value.setTextAlign(Paint.Align.RIGHT);
+            autoConnect = Ui.place(this, new ToggleRow(c, "Auto-connect", on -> actions.autoConnect(on)), 0, 38 + 2 * ROW_H, 332, ROW_H);
+            autoOpen = Ui.place(this, new ToggleRow(c, "Auto-open", on -> actions.autoOpen(on)), 0, 38 + 3 * ROW_H, 332, ROW_H);
+            scaleBtn = Ui.place(this, new Btn(c).label("Preview \u00b7 220", Ui.text(Ui.BOLD, 14)), 179, 38 + 4 * ROW_H + 8, 134, 34);
+            scaleBtn.radius(12);
+            scaleBtn.setOnClickListener(v -> actions.openAaPreview());
+            dockBtn = Ui.place(this, new Btn(c).label("Left", Ui.text(Ui.BOLD, 14)), 179, 38 + 5 * ROW_H + 8, 134, 34);
+            dockBtn.radius(12);
+            dockBtn.setOnClickListener(v -> {
+                boolean next = !dockRight;
+                setAaOptions(density, next, res, fps);
+                actions.aaDockRight(next);
+            });
+            resBtn = Ui.place(this, new Btn(c).label("720p", Ui.text(Ui.BOLD, 14)), 179, 38 + 6 * ROW_H + 8, 134, 34);
+            resBtn.radius(12);
+            resBtn.setOnClickListener(v -> {
+                int next = res == 1 ? 2 : (res == 2 ? 3 : 1);
+                setAaOptions(density, dockRight, next, fps);
+                actions.aaRes(next);
+            });
+            fpsBtn = Ui.place(this, new Btn(c).label("60 fps", Ui.text(Ui.BOLD, 14)), 179, 38 + 7 * ROW_H + 8, 134, 34);
+            fpsBtn.radius(12);
+            fpsBtn.setOnClickListener(v -> {
+                int next = fps == 1 ? 2 : 1;
+                setAaOptions(density, dockRight, res, next);
+                actions.aaFps(next);
+            });
+            open = Ui.place(this, new Btn(c).label("Open Android Auto", Ui.text(Ui.BOLD, 16)), 19, 38 + 8 * ROW_H + 6, 294, 48);
+            open.radius(14);
+            open.setContentDescription("Open Android Auto");
+            open.setOnClickListener(v -> actions.openAndroidAuto());
+            disconnect = Ui.place(this, new Btn(c).label("Disconnect", Ui.text(Ui.BOLD, 16)), 172, 38 + 8 * ROW_H + 6, 141, 48);
+            disconnect.radius(14);
+            disconnect.setContentDescription("Disconnect Android Auto");
+            disconnect.setOnClickListener(v -> actions.disconnectAndroidAuto());
+            disconnect.setVisibility(GONE);
+            if (!AndroidAuto.installed(c)) {
+                open.setEnabled(false);
+                disconnect.setEnabled(false);
+            }
+            applyTheme(Theme.DAY);
+            refresh();
+        }
+
+        void setAutoConnect(boolean on) {
+            autoConnect.set(on);
+        }
+
+        void setAutoOpen(boolean on) {
+            autoOpen.set(on);
+        }
+
+        void setAaOptions(int d, boolean right, int r, int f) {
+            density = d;
+            dockRight = right;
+            res = r;
+            fps = f;
+            scaleBtn.label("Preview \u00b7 " + d, Ui.text(Ui.BOLD, 14));
+            dockBtn.label(right ? "Right" : "Left", Ui.text(Ui.BOLD, 14));
+            resBtn.label(r == 1 ? "480p" : (r == 3 ? "1080p" : "720p"), Ui.text(Ui.BOLD, 14));
+            fpsBtn.label(f == 2 ? "30 fps" : "60 fps", Ui.text(Ui.BOLD, 14));
+        }
+
+        void setLink(String link) {
+            if (this.link.equals(link)) return;
+            boolean wasConnected = !this.link.isEmpty() && !this.link.equals(AndroidAuto.CONNECTING);
+            this.link = link;
+            if (link.isEmpty()) {
+                if (disconnecting) {
+                    disconnecting = false;
+                } else if (wasConnected) {
+                    connectionLost = true;
+                    removeCallbacks(clearLost);
+                    postDelayed(clearLost, 4000);
+                }
+            } else {
+                disconnecting = false;
+                connectionLost = false;
+                removeCallbacks(clearLost);
+            }
+            refresh();
+        }
+
+        void setDisconnecting(boolean disconnecting) {
+            if (this.disconnecting == disconnecting) return;
+            this.disconnecting = disconnecting;
+            if (disconnecting) {
+                connectionLost = false;
+                removeCallbacks(clearLost);
+            }
+            refresh();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(clearLost);
+            super.onDetachedFromWindow();
+        }
+
+        void refresh() {
+            Context c = getContext();
+            String bt = AndroidAuto.localBtName;
+            if (bt == null || bt.isEmpty()) bt = AndroidAuto.property("persist.sys.bt_name");
+            if (bt == null || bt.isEmpty()) {
+                bt = android.provider.Settings.System.getString(c.getContentResolver(), "bt_local_name");
+            }
+            pair = bt == null || bt.isEmpty() ? "\u2013" : bt;
+            if (!AndroidAuto.installed(c)) status = "Not installed";
+            else if (disconnecting) status = "Disconnecting\u2026";
+            else if (link.equals(AndroidAuto.CONNECTING)) status = "Connecting\u2026";
+            else if (!link.isEmpty()) status = AndroidAuto.describe(link);
+            else if (connectionLost) status = "Connection lost";
+            else status = "Not connected";
+            boolean connected = AndroidAuto.installed(c) && !disconnecting
+                    && !link.isEmpty() && !link.equals(AndroidAuto.CONNECTING);
+            disconnect.setVisibility(connected ? VISIBLE : GONE);
+            Ui.move(open, 19, 38 + 8 * ROW_H + 6, connected ? 141 : 294, 48);
+            statusColor = color();
+            invalidate();
+        }
+
+        private int color() {
+            if (!AndroidAuto.installed(getContext())) return t.ink2;
+            if (disconnecting) return t.amber;
+            if (connectionLost) return t.red;
+            return link.isEmpty() ? t.ink2 : link.equals(AndroidAuto.CONNECTING) ? t.accent : t.green;
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            label.setColor(t.ink);
+            paint.setColor(t.hairline);
+            statusColor = color();
+            open.colors(t.accent, Theme.over(0x33000000, t.accent), 0xFFFFFFFF);
+            disconnect.colors(t.fill, t.fillActive, t.red);
+            scaleBtn.colors(t.fill, t.fillActive, t.ink);
+            dockBtn.colors(t.fill, t.fillActive, t.ink);
+            resBtn.colors(t.fill, t.fillActive, t.ink);
+            fpsBtn.colors(t.fill, t.fillActive, t.ink);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("ANDROID AUTO", 19, 27, eyebrow);
+            row(c, 0, "Status", status, statusColor, false);
+            row(c, 1, "Pair as", pair, t.ink2, true);
+            row(c, 4, "Display preview", "", t.ink2, true);
+            row(c, 5, "App dock", "", t.ink2, true);
+            row(c, 6, "Resolution", "", t.ink2, true);
+            row(c, 7, "Frame rate", "", t.ink2, true);
+        }
+
+        private void row(Canvas c, int i, String name, String text, int color, boolean divider) {
+            float y = 38 + i * ROW_H;
+            if (divider) {
+                paint.setColor(t.hairline);
+                c.drawRect(19, y, 313, y + 1, paint);
+            }
+            float base = y + ROW_H / 2f + 6.5f;
+            c.drawText(name, 19, base, label);
+            value.setColor(color);
+            c.drawText(text, 313, base, value);
+        }
+    }
+
+    /** Speed-compensated volume: how much louder the music gets with speed (Off, Low, Med, High). */
+    private final class VolumeCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), note = Ui.text(Ui.REGULAR, 13.5f);
+        private final SegmentBar bar;
+
+        VolumeCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            bar = Ui.place(this, new SegmentBar(c, SpeedVolume.LABELS, i -> {
+                SpeedVolume.setMode(getContext(), i);
+                HomeActivity.speedVolumeChanged();
+                invalidate();
+            }), 19, 38, 294, 44);
+            bar.setContentDescription("Auto volume with speed");
+            bar.select(SpeedVolume.mode(c));
+            applyTheme(Theme.DAY);
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            note.setColor(t.ink3);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("AUTO VOLUME (SPEED)", 19, 27, eyebrow);
+            int boost = SpeedVolume.maxBoost(bar.selected());
+            c.drawText(Ui.fit(boost == 0 ? "The volume stays where you set it."
+                    : "Up to +" + boost + " steps at 120 km/h. Your own changes win.", note, 294), 19, VOLUME_H - 17, note);
+        }
+    }
+
+    /** A row of equal choices with a pill that slides to the one picked (the style of the test drive's speed bar). */
+    static final class SegmentBar extends View implements Theme.Themed {
+        interface Listener { void onSelect(int index); }
+
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint text = Ui.text(Ui.BOLD, 14.5f);
+        private final RectF r = new RectF();
+        private final String[] labels;
+        private final Listener listener;
+        private int selected;
+        private float indicatorPos;
+        private android.animation.ValueAnimator anim;
+        private int trackFill, hairline, activeFill, activeStroke, activeInk, idleInk;
+
+        SegmentBar(Context c, String[] labels, Listener listener) {
+            super(c);
+            this.labels = labels;
+            this.listener = listener;
+            text.setTextAlign(Paint.Align.CENTER);
+            setClickable(true);
+            setSoundEffectsEnabled(false);
+            applyTheme(Theme.DAY);
+        }
+
+        int selected() {
+            return selected;
+        }
+
+        /** Moves the pill without telling the listener. */
+        void select(int index) {
+            setIndex(index, false);
+        }
+
+        private void setIndex(int idx, boolean notify) {
+            if (idx < 0 || idx >= labels.length) return;
+            boolean changed = selected != idx;
+            selected = idx;
+            if (anim != null) anim.cancel();
+            if (isShown()) {
+                anim = android.animation.ValueAnimator.ofFloat(indicatorPos, idx).setDuration(180);
+                anim.setInterpolator(Ui.OUT);
+                anim.addUpdateListener(a -> {
+                    indicatorPos = (float) a.getAnimatedValue();
+                    invalidate();
+                });
+                anim.start();
+            } else {
+                indicatorPos = idx;
+                invalidate();
+            }
+            if (changed && notify && listener != null) listener.onSelect(idx);
+        }
+
+        @Override public void applyTheme(Theme t) {
+            trackFill = t.surface2;
+            hairline = t.hairline;
+            activeFill = t.accentSoft;
+            activeStroke = Theme.alpha(t.accent, t.night ? 0.55f : 0.40f);
+            activeInk = t.accent;
+            idleInk = t.ink2;
+            invalidate();
+        }
+
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            if (!isEnabled()) return false;
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) return true;
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                float x = e.getX(), y = e.getY();
+                if (x >= 0 && x <= getWidth() && y >= -8 && y <= getHeight() + 8 && getWidth() > 0) {
+                    setIndex(Math.max(0, Math.min(labels.length - 1, (int) (x * labels.length / getWidth()))), true);
+                    performClick();
+                }
+                return true;
+            }
+            return super.onTouchEvent(e);
+        }
+
+        @Override public boolean performClick() {
+            return super.performClick();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (anim != null) anim.cancel();
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(trackFill);
+            r.set(0, 0, w, h);
+            c.drawRoundRect(r, 12f, 12f, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1f);
+            paint.setColor(hairline);
+            r.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+            c.drawRoundRect(r, 11.5f, 11.5f, paint);
+
+            float segW = w / (float) labels.length;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(hairline);
+            for (int i = 1; i < labels.length; i++) {
+                if (Math.abs(indicatorPos - (i - 1)) < 0.45f || Math.abs(indicatorPos - i) < 0.45f) continue;
+                float x = i * segW;
+                c.drawRect(x - 0.5f, 10f, x + 0.5f, h - 10f, paint);
+            }
+
+            float pillL = indicatorPos * segW + 3f, pillR = (indicatorPos + 1f) * segW - 3f;
+            paint.setColor(activeFill);
+            r.set(pillL, 3f, pillR, h - 3f);
+            c.drawRoundRect(r, 9.5f, 9.5f, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(activeStroke);
+            r.set(pillL + 0.5f, 3.5f, pillR - 0.5f, h - 3.5f);
+            c.drawRoundRect(r, 9f, 9f, paint);
+
+            Paint.FontMetrics fm = text.getFontMetrics();
+            float base = h / 2f - (fm.ascent + fm.descent) / 2f;
+            for (int i = 0; i < labels.length; i++) {
+                text.setColor(i == selected ? activeInk : idleInk);
+                c.drawText(labels[i], (i + 0.5f) * segW, base, text);
+            }
+        }
+    }
+
+    /** Wi-Fi recovery, ADB debugging enable, and head unit restart. */
+    private final class DeviceCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), label = Ui.text(Ui.MEDIUM, 18),
+                value = Ui.text(Ui.MEDIUM, 17);
+        private final Paint divider = new Paint();
+        private final Btn bestWifi, reset, list, enableAdb, restart;
+        private Theme t = Theme.DAY;
+        private String status = "", adbStatus = "";
+        private int statusColor, adbColor;
+        private boolean resetting, enablingAdb, connectingBest;
+        private android.content.BroadcastReceiver wifiRx;
+        private final Runnable refreshLater = this::refresh;
+
+        DeviceCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            value.setTextAlign(Paint.Align.RIGHT);
+            int by0 = 38 + 2 * ROW_H + 6;
+            bestWifi = Ui.place(this, new Btn(c).label("Connect best Wi-Fi", Ui.text(Ui.BOLD, 16)).radius(14), 19, by0, 294, 48);
+            bestWifi.setContentDescription("Connect to strongest saved Wi-Fi");
+            bestWifi.skin((b, th) -> {
+                if (b.isEnabled()) b.colors(th.accentSoft, tint(th.accent, 0x40), th.accent);
+                else b.colors(th.fill, th.fill, th.ink3);
+            });
+            bestWifi.setOnClickListener(v -> {
+                if (connectingBest || resetting) return;
+                connectingBest = true;
+                bestWifi.setEnabled(false);
+                bestWifi.label("Scanning Wi-Fi\u2026");
+                bestWifi.applyTheme(t);
+                refresh();
+                DeviceControl.reconnectLastWifi(getContext(), msg -> {
+                    connectingBest = false;
+                    bestWifi.setEnabled(true);
+                    bestWifi.label("Connect best Wi-Fi");
+                    bestWifi.applyTheme(t);
+                    refresh();
+                    postDelayed(refreshLater, 2500);
+                    postDelayed(this::refresh, 6000);
+                });
+            });
+            int by = by0 + 48 + 10;
+            reset = Ui.place(this, new Btn(c).label("Reset Wi-Fi", Ui.text(Ui.BOLD, 16)).radius(14), 19, by, 141, 48);
+            reset.setContentDescription("Reset Wi-Fi");
+            reset.skin((b, th) -> {
+                if (b.isEnabled()) b.colors(th.fill, th.fillActive, th.ink);
+                else b.colors(th.fill, th.fill, th.ink3);
+            });
+            reset.setOnClickListener(v -> {
+                if (!resetting) actions.resetWifi();
+            });
+            list = Ui.place(this, new Btn(c).label("Wi-Fi list", Ui.text(Ui.BOLD, 16)).radius(14), 172, by, 141, 48);
+            list.setContentDescription("Open Wi-Fi list");
+            list.skin((b, th) -> b.colors(th.fill, th.fillActive, th.ink));
+            list.setOnClickListener(v -> actions.openWifiSettings());
+            enableAdb = Ui.place(this, new Btn(c).label("Enable ADB", Ui.text(Ui.BOLD, 16)).radius(14), 19, by + 48 + 10, 141, 48);
+            enableAdb.setContentDescription("Enable ADB debugging");
+            enableAdb.skin((b, th) -> {
+                if (b.isEnabled()) b.colors(th.fill, th.fillActive, th.ink);
+                else b.colors(th.fill, th.fill, th.ink3);
+            });
+            enableAdb.setOnClickListener(v -> {
+                if (enablingAdb) return;
+                enablingAdb = true;
+                enableAdb.setEnabled(false);
+                enableAdb.label("Enabling…");
+                enableAdb.applyTheme(t);
+                refresh();
+                DeviceControl.enableAdb(getContext(), ok -> {
+                    enablingAdb = false;
+                    enableAdb.setEnabled(true);
+                    enableAdb.label("Enable ADB");
+                    enableAdb.applyTheme(t);
+                    refresh();
+                    if (!ok) DeviceControl.openDeveloperOptions(getContext());
+                });
+            });
+            restart = Ui.place(this, new Btn(c).label("Restart unit", Ui.text(Ui.BOLD, 16)).radius(14), 172, by + 48 + 10, 141, 48);
+            restart.setContentDescription("Restart head unit");
+            restart.skin((b, th) -> b.colors(tint(th.red, th.night ? 0x2E : 0x1F), tint(th.red, 0x4D), th.red));
+            restart.setOnClickListener(v -> confirmRestart());
+            applyTheme(Theme.DAY);
+            refresh();
+        }
+
+        private int tint(int color, int alpha) {
+            return (alpha << 24) | (color & 0xFFFFFF);
+        }
+
+        void refresh() {
+            removeCallbacks(refreshLater);
+            status = resetting ? "Resetting Wi-Fi…" : DeviceControl.wifiStatus(getContext());
+            adbStatus = enablingAdb ? "Enabling…" : DeviceControl.adbStatus(getContext());
+            statusColor = color();
+            adbColor = adbColor();
+            invalidate();
+        }
+
+        void setResetting(boolean on) {
+            if (resetting == on) return;
+            resetting = on;
+            reset.setEnabled(!on);
+            reset.label(on ? "Resetting…" : "Reset Wi-Fi");
+            reset.applyTheme(t);
+            refresh();
+            if (!on) {
+                // The connection takes a few seconds to come back after the toggle
+                postDelayed(refreshLater, 3000);
+                postDelayed(this::refresh, 8000);
+            }
+        }
+
+        private int color() {
+            if (resetting || status.startsWith("Connecting")) return t.accent;
+            return status.startsWith("Connected") ? t.green : t.ink2;
+        }
+
+        private int adbColor() {
+            if (enablingAdb) return t.accent;
+            return adbStatus.startsWith("On") || adbStatus.startsWith("TCP") ? t.green : t.ink2;
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (wifiRx == null) wifiRx = DeviceControl.registerWifiListener(getContext(), this::refresh);
+            refresh();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(refreshLater);
+            if (wifiRx != null) {
+                try { getContext().getApplicationContext().unregisterReceiver(wifiRx); } catch (RuntimeException ignored) {}
+                wifiRx = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            label.setColor(t.ink);
+            divider.setColor(t.hairline);
+            statusColor = color();
+            adbColor = adbColor();
+            bestWifi.applyTheme(t);
+            reset.applyTheme(t);
+            list.applyTheme(t);
+            enableAdb.applyTheme(t);
+            restart.applyTheme(t);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("WIFI & DEVICE", 19, 27, eyebrow);
+            float base0 = 38 + ROW_H / 2f + 6.5f;
+            c.drawText("Wi-Fi", 19, base0, label);
+            value.setColor(statusColor);
+            c.drawText(Ui.fit(status, value, 220), 313, base0, value);
+            float y1 = 38 + ROW_H;
+            c.drawRect(19, y1, 313, y1 + 1, divider);
+            float base1 = y1 + ROW_H / 2f + 6.5f;
+            c.drawText("ADB", 19, base1, label);
+            value.setColor(adbColor);
+            c.drawText(Ui.fit(adbStatus, value, 220), 313, base1, value);
+        }
+    }
+
+    /** "Restart head unit?" with Cancel and Restart, so the restart can never be a stray tap. */
+    private void confirmRestart() {
+        Context c = getContext();
+        Theme t = theme;
+        final Dialog dialog = new Dialog(c);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final int cardW = 420, pad = 12, margin = 24, innerW = cardW - margin * 2, btnY = 124, cardH = btnY + 48 + 24;
+
+        FrameLayout outer = new FrameLayout(c);
+        outer.setPadding(pad, pad, pad, pad);
+        outer.setClipChildren(false);
+        outer.setClipToPadding(false);
+
+        final CardDrawable cardBg = new CardDrawable(24).theme(t);
+        FrameLayout box = new FrameLayout(c) {
+            @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                cardBg.setBounds(0, 0, w, h);
+            }
+            @Override protected void onDraw(Canvas canvas) {
+                cardBg.draw(canvas);
+            }
+        };
+        box.setWillNotDraw(false);
+        box.setClipChildren(false);
+        outer.addView(box, new FrameLayout.LayoutParams(cardW, cardH));
+
+        final TextPaint title = Ui.text(Ui.BOLD, 21), body = Ui.text(Ui.MEDIUM, 15.5f);
+        title.setColor(t.ink);
+        body.setColor(t.ink2);
+        View text = new View(c) {
+            @Override protected void onDraw(Canvas canvas) {
+                canvas.drawText("Restart head unit?", 0, 26, title);
+                canvas.drawText("The whole unit restarts, and the phone link drops.", 0, 58, body);
+                canvas.drawText("It is back in about a minute.", 0, 82, body);
+            }
+        };
+        Ui.place(box, text, margin, 24, innerW, 90);
+
+        int gap = 10, w = (innerW - gap) / 2;
+        Btn cancel = new Btn(c).label("Cancel", Ui.text(Ui.BOLD, 15.5f)).radius(14);
+        cancel.colors(t.fill, t.fillActive, t.ink);
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        Ui.place(box, cancel, margin, btnY, w, 48);
+        Btn go = new Btn(c).label("Restart", Ui.text(Ui.BOLD, 15.5f)).radius(14);
+        go.colors(t.red, Theme.over(0x33000000, t.red), 0xFFFFFFFF);
+        go.setOnClickListener(v -> {
+            dialog.dismiss();
+            actions.restartUnit();
+        });
+        Ui.place(box, go, margin + w + gap, btnY, innerW - w - gap, 48);
+
+        dialog.setContentView(outer);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawableResource(android.R.color.transparent);
+            win.setDimAmount(0.55f);
+            win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dialog.show();
+    }
+
+    private final class SystemCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), loadingText = Ui.text(Ui.MEDIUM, 16);
+        private final Paint spinner = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF spinnerBox = new RectF();
+        private int rows;
+        private boolean loaded;
+
+        SystemCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            spinner.setStyle(Paint.Style.STROKE);
+            spinner.setStrokeWidth(2.6f);
+            spinner.setStrokeCap(Paint.Cap.ROUND);
+            applyTheme(Theme.DAY);
+        }
+
+        int height() {
+            int visibleRows = !loaded ? 1 : Math.max(1, rows);
+            return 40 + visibleRows * ROW_H + 8;
+        }
+
+        void setApps(List<AppCatalog.App> apps) {
+            loaded = true;
+            removeAllViews();
+            rows = 0;
+            for (AppCatalog.App app : apps) {
+                if ("com.nwd.can.cd".equals(app.pkg) || "com.nwd.dvd".equals(app.pkg)
+                        || "com.nwd.auxin".equals(app.pkg)
+                        || "car cd".equalsIgnoreCase(app.label == null ? "" : app.label.trim())) continue;
+                if (!SYSTEM.matcher(app.label + " " + app.pkg).find()) continue;
+                SysRow row = new SysRow(getContext(), app, rows > 0);
+                row.setOnClickListener(v -> actions.launch(app));
+                Ui.place(this, row, 0, 38 + rows * ROW_H, 332, ROW_H);
+                rows++;
+            }
+            ViewGroup.LayoutParams lp = getLayoutParams();
+            lp.height = height();
+            setLayoutParams(lp);
+            invalidate();
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            loadingText.setColor(t.ink2);
+            spinner.setColor(t.accent);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("SYSTEM", 19, 27, eyebrow);
+            if (!loaded) {
+                float cy = 38 + ROW_H / 2f;
+                float cx = 30f;
+                float r = 9f;
+                spinnerBox.set(cx - r, cy - r, cx + r, cy + r);
+                float angle = (android.os.SystemClock.uptimeMillis() % 900L) * 360f / 900f;
+                c.drawArc(spinnerBox, angle, 260f, false, spinner);
+                c.drawText("Loading system apps\u2026", 52, cy + 5.5f, loadingText);
+                if (isShown()) postInvalidateOnAnimation();
+            } else if (rows == 0) {
+                float cy = 38 + ROW_H / 2f;
+                c.drawText("No system apps found", 19, cy + 5.5f, loadingText);
+            }
+        }
+    }
+
+    /** What this launcher is, and which build is running. Static text: laid out once, drawn per frame without allocating. */
+    private final class AboutCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), body = Ui.text(Ui.REGULAR, 15f),
+                label = Ui.text(Ui.MEDIUM, 18), value = Ui.text(Ui.MEDIUM, 17);
+        private final Paint divider = new Paint();
+        private final StaticLayout text;
+        private final String version;
+        private final int rowY, height;
+
+        AboutCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            value.setTextAlign(Paint.Align.RIGHT);
+            version = versionName(c);
+            String s = "A custom 60 fps 3D launcher built for the Peugeot 206. The live car stage, an offline "
+                    + "driving map with turn guidance, FM/AM radio with RDS, local media, steering stalk "
+                    + "controls, phone link and head unit recovery tools, together in one dashboard.";
+            text = StaticLayout.Builder.obtain(s, 0, s.length(), body, 294)
+                    .setLineSpacing(3f, 1f).setMaxLines(8).setEllipsize(android.text.TextUtils.TruncateAt.END)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
+            rowY = 42 + text.getHeight() + 12;
+            height = rowY + ROW_H + 8;
+            applyTheme(Theme.DAY);
+        }
+
+        int height() {
+            return height;
+        }
+
+        private String versionName(Context c) {
+            try {
+                String v = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
+                return v == null || v.isEmpty() ? "\u2013" : v;
+            } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+                return "\u2013";
+            }
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            body.setColor(t.ink2);
+            label.setColor(t.ink);
+            value.setColor(t.ink2);
+            divider.setColor(t.hairline);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("ABOUT \u00b7 206 HOME", 19, 27, eyebrow);
+            c.save();
+            c.translate(19, 42);
+            text.draw(c);
+            c.restore();
+            c.drawRect(19, rowY, 313, rowY + 1, divider);
+            float base = rowY + ROW_H / 2f + 6.5f;
+            c.drawText("Version", 19, base, label);
+            c.drawText(version, 313, base, value);
+        }
+    }
+
+    /** Offline map tiles: cached summary, storage/download progress bar, and button to open the full-screen map manager. */
+    private final class MapTilesCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), label = Ui.text(Ui.MEDIUM, 18),
+                value = Ui.text(Ui.MEDIUM, 17), pct = Ui.text(Ui.BOLD, 13.5f), note = Ui.text(Ui.REGULAR, 13.5f);
+        private final Paint divider = new Paint(), barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF barRect = new RectF();
+        private final StaticLayout noteText;
+        private final Btn manage;
+        private Theme t = Theme.DAY;
+        private String cached = "\u2013";
+        private long cachedBytes;
+        private MapTileStore.RegionDownload active;
+        private final MapTileStore.TileProgressListener dlListener = (done, total, downloaded, failed, tx, ty, bytes, ok, fin) -> {
+            if (fin) {
+                detachActive();
+                refresh();
+            } else {
+                invalidate();
+            }
+        };
+
+        MapTilesCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            value.setTextAlign(Paint.Align.RIGHT);
+            pct.setTextAlign(Paint.Align.RIGHT);
+            String s = "Tiles auto-download on Wi-Fi and work offline on the road.";
+            noteText = StaticLayout.Builder.obtain(s, 0, s.length(), note, 294)
+                    .setLineSpacing(2f, 1f).setMaxLines(2).setEllipsize(android.text.TextUtils.TruncateAt.END)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
+            manage = Ui.place(this, new Btn(c).label("Manage offline maps\u2026", Ui.text(Ui.BOLD, 16))
+                    .trailing(R.drawable.ic_chevron, 18).gap(8).radius(14), 19, MAP_BTN_Y, 294, 48);
+            manage.setContentDescription("Manage offline maps");
+            manage.skin((b, th) -> b.colors(th.accentSoft, tint(th.accent, 0x40), th.accent));
+            manage.setOnClickListener(v -> actions.openOfflineMaps());
+            applyTheme(Theme.DAY);
+            refresh();
+        }
+
+        private int tint(int color, int alpha) {
+            return (alpha << 24) | (color & 0xFFFFFF);
+        }
+
+        /** Counts the tiles on disk again off the main thread and attaches to any running background download. */
+        void refresh() {
+            syncActiveDownload();
+            MapTileStore.cacheInfoAsync(getContext(), info -> {
+                cachedBytes = info.totalBytes;
+                cached = info.tileCount == 0 ? "Empty"
+                        : String.format(Locale.US, "%,d tiles \u00b7 %s", info.tileCount, size(info.totalBytes));
+                invalidate();
+            });
+        }
+
+        private void syncActiveDownload() {
+            MapTileStore.RegionDownload cur = MapTileStore.RegionDownload.active();
+            if (cur == active) return;
+            detachActive();
+            if (cur != null) {
+                active = cur;
+                cur.addListener(dlListener);
+            }
+        }
+
+        private void detachActive() {
+            if (active != null) {
+                active.removeListener(dlListener);
+                active = null;
+            }
+        }
+
+        private String size(long bytes) {
+            if (bytes >= 1024L * 1024 * 1024) return String.format(Locale.US, "%.1f GB", bytes / 1073741824.0);
+            return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            detachActive();
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            label.setColor(t.ink);
+            value.setColor(t.ink2);
+            note.setColor(t.ink2);
+            divider.setColor(t.hairline);
+            manage.applyTheme(t);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("OFFLINE MAP TILES", 19, 27, eyebrow);
+            float base = 38 + ROW_H / 2f + 6.5f;
+            c.drawText("Cached", 19, base, label);
+            c.drawText(Ui.fit(cached, value, 200), 313, base, value);
+            float y1 = 38 + ROW_H;
+            c.drawRect(19, y1, 313, y1 + 1, divider);
+
+            float barTop = y1 + 15f, barBot = barTop + 7f, barR = 250f;
+            float ratio;
+            String rightLabel;
+            int fillColor;
+            MapTileStore.RegionDownload dl = active;
+            if (dl != null && !dl.isFinished()) {
+                int done = dl.done(), total = dl.total();
+                ratio = total > 0 ? Math.min(1f, done / (float) total) : 0f;
+                rightLabel = total > 0 ? done + "/" + total : "\u2026";
+                fillColor = t.accent;
+                pct.setColor(t.accent);
+            } else {
+                ratio = Math.min(1f, cachedBytes / (float) MapTileStore.CACHE_LIMIT_BYTES);
+                rightLabel = String.format(Locale.US, "%.1f%%", ratio * 100f);
+                fillColor = ratio > 0.9f ? t.amber : t.green;
+                pct.setColor(t.ink2);
+            }
+            barPaint.setColor(t.surface2);
+            barRect.set(19f, barTop, barR, barBot);
+            c.drawRoundRect(barRect, 3.5f, 3.5f, barPaint);
+            if (ratio > 0f) {
+                barPaint.setColor(fillColor);
+                float fw = Math.max(7f, (barR - 19f) * ratio);
+                barRect.set(19f, barTop, 19f + fw, barBot);
+                c.drawRoundRect(barRect, 3.5f, 3.5f, barPaint);
+            }
+            c.drawText(rightLabel, 313f, barBot + 1f, pct);
+
+            c.save();
+            c.translate(19, y1 + 34);
+            noteText.draw(c);
+            c.restore();
+        }
+    }
+
+    /** Offline test drives: async route catalog, route picker trigger, inline speed pills, and start CTA. */
+    private final class RouteCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f);
+        private final RouteSelectorRow selector;
+        private final RouteTestUi.SpeedBar speedBar;
+        private final Btn start;
+        private List<RouteTestUi.RouteEntry> routes = java.util.Collections.emptyList();
+        private int selectedIndex = -1;
+        private String pendingAsset;
+        private boolean loaded;
+        private android.app.Dialog pickerDialog;
+
+        RouteCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+
+            selector = Ui.place(this, new RouteSelectorRow(c), 19, 38, 294, 58);
+            selector.setContentDescription("Choose test drive route");
+            speedBar = Ui.place(this, new RouteTestUi.SpeedBar(c, null), 19, 106, 294, 44);
+            speedBar.setContentDescription("Test drive speed");
+            start = Ui.place(this, new Btn(c).label("Start test drive", Ui.text(Ui.BOLD, 16)).radius(14), 19, 162, 294, 48);
+            start.setContentDescription("Start test drive");
+            start.skin((button, t) -> {
+                if (button.isEnabled()) button.colors(t.accent, Theme.over(0x33000000, t.accent), 0xFFFFFFFF);
+                else button.colors(t.fill, t.fill, t.ink3);
+            });
+
+            selector.setEnabled(false);
+            start.setEnabled(false);
+            applyTheme(theme);
+
+            selector.setOnClickListener(v -> {
+                if (!loaded || routes.isEmpty()) return;
+                if (pickerDialog != null) pickerDialog.dismiss();
+                pickerDialog = RouteTestUi.showPicker(c, theme, routes, currentAsset(), false,
+                        new RouteTestUi.PickerListener() {
+                            @Override public void onSelect(RouteTestUi.RouteEntry entry) {
+                                selectAsset(entry.asset);
+                            }
+                            @Override public void onStart(RouteTestUi.RouteEntry entry) {
+                                selectAsset(entry.asset);
+                                actions.routeTest(entry.asset, speedBar.speed());
+                            }
+                        });
+            });
+
+            start.setOnClickListener(v -> {
+                if (selectedIndex >= 0 && selectedIndex < routes.size()) {
+                    actions.routeTest(routes.get(selectedIndex).asset, speedBar.speed());
+                }
+            });
+
+            RouteTestUi.loadRoutesAsync(c, list -> {
+                routes = list;
+                loaded = true;
+                if (pendingAsset != null) {
+                    applyAsset(pendingAsset);
+                    pendingAsset = null;
+                }
+                if (selectedIndex < 0 && !routes.isEmpty()) selectedIndex = 0;
+                syncSelection();
+            });
+        }
+
+        private String currentAsset() {
+            return selectedIndex >= 0 && selectedIndex < routes.size() ? routes.get(selectedIndex).asset : null;
+        }
+
+        void selectAsset(String asset) {
+            if (asset == null) return;
+            if (!loaded) {
+                pendingAsset = asset;
+                return;
+            }
+            applyAsset(asset);
+            syncSelection();
+        }
+
+        private void applyAsset(String asset) {
+            for (int i = 0; i < routes.size(); i++) {
+                if (routes.get(i).asset.equals(asset)) {
+                    selectedIndex = i;
+                    return;
+                }
+            }
+        }
+
+        void setSpeed(float speed) {
+            speedBar.setSpeed(speed);
+        }
+
+        private void syncSelection() {
+            RouteTestUi.RouteEntry entry = selectedIndex >= 0 && selectedIndex < routes.size()
+                    ? routes.get(selectedIndex) : null;
+            boolean ready = loaded && entry != null;
+            selector.setRoute(entry, loaded);
+            selector.setEnabled(ready);
+            start.setEnabled(ready);
+            start.applyTheme(theme);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (pickerDialog != null) {
+                pickerDialog.dismiss();
+                pickerDialog = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("TEST DRIVES \u00b7 OFFLINE", 19, 27, eyebrow);
+        }
+    }
+
+    private static final class RouteSelectorRow extends View implements Theme.Themed {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+        private final TextPaint title = Ui.text(Ui.MEDIUM, 16.5f), sub = Ui.text(Ui.REGULAR, 13.5f);
+        private final Drawable chevron;
+        private String rawTitle = "Loading routes\u2026", rawSub = "Scanning offline catalog";
+        private String fittedTitle = rawTitle, fittedSub = rawSub;
+        private boolean showChevron;
+        private int fill, pressedFill, hairline;
+
+        RouteSelectorRow(Context c) {
+            super(c);
+            chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
+            Ui.press(this);
+            setClickable(true);
+            applyTheme(Theme.DAY);
+        }
+
+        void setRoute(RouteTestUi.RouteEntry entry, boolean loaded) {
+            if (!loaded) {
+                rawTitle = "Loading routes\u2026";
+                rawSub = "Scanning offline catalog";
+                showChevron = false;
+            } else if (entry == null) {
+                rawTitle = "No bundled routes";
+                rawSub = "Add JSON files to assets/routes";
+                showChevron = false;
+            } else {
+                rawTitle = entry.name;
+                rawSub = entry.summary();
+                showChevron = true;
+            }
+            refit(getWidth());
+            invalidate();
+        }
+
+        @Override public void setPressed(boolean pressed) {
+            boolean was = isPressed();
+            super.setPressed(pressed);
+            if (was != pressed) invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            refit(w);
+        }
+
+        private void refit(int w) {
+            if (w <= 0) return;
+            float avail = Math.max(80f, w - 16f - (showChevron ? 40f : 16f));
+            fittedTitle = Ui.fit(rawTitle, title, avail);
+            fittedSub = Ui.fit(rawSub, sub, avail);
+        }
+
+        @Override public void applyTheme(Theme t) {
+            fill = t.surface2;
+            pressedFill = t.fillActive;
+            hairline = t.hairline;
+            title.setColor(t.ink);
+            sub.setColor(t.ink2);
+            chevron.setTint(t.ink3);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            int w = getWidth(), h = getHeight();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(isPressed() && isEnabled() ? pressedFill : fill);
+            r.set(0, 0, w, h);
+            c.drawRoundRect(r, 14f, 14f, paint);
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1f);
+            paint.setColor(hairline);
+            r.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+            c.drawRoundRect(r, 13.5f, 13.5f, paint);
+
+            c.drawText(fittedTitle, 16f, 25f, title);
+            c.drawText(fittedSub, 16f, 45f, sub);
+            if (showChevron) {
+                chevron.setBounds(w - 32, (h - 20) / 2, w - 12, (h + 20) / 2);
+                chevron.draw(c);
+            }
+        }
+    }
+
+    private final class DriveCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f);
+
+        private final ToggleRow[] rows = new ToggleRow[DriveOptions.COUNT];
+
+        DriveCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            for (int i = 0; i < DriveOptions.COUNT; i++) {
+                final int which = i;
+                ToggleRow row = Ui.place(this, new ToggleRow(c, DriveOptions.LABELS[i], on -> DriveOptions.set(which, on)), 0, 38 + i * ROW_H, 332, ROW_H);
+                row.set(DriveOptions.get(i));
+                rows[i] = row;
+            }
+        }
+
+        void refresh() {
+            for (int i = 0; i < rows.length; i++) rows[i].set(DriveOptions.get(i));
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("DRIVING VIEW", 19, 27, eyebrow);
+        }
+    }
+
+    /** Toggles for showing or hiding optional media tabs on the left rail. */
+    private final class TabsCard extends FrameLayout implements Theme.Themed {
+        private final String[] keys = {TAB_RADIO, TAB_MUSIC, TAB_VIDEO, TAB_AUX};
+        private final String[] labels = {"Radio tab", "Local music tab", "Video tab", "AUX / CD tab"};
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f);
+        private final SharedPreferences prefs;
+        private final ToggleRow[] rows = new ToggleRow[keys.length];
+
+        TabsCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            prefs = c.getSharedPreferences(PREFS_HOME, Context.MODE_PRIVATE);
+            for (int i = 0; i < keys.length; i++) {
+                final String key = keys[i];
+                ToggleRow row = Ui.place(this, new ToggleRow(c, labels[i], on -> {
+                    prefs.edit().putBoolean(key, on).apply();
+                    actions.tabsChanged();
+                }), 0, 38 + i * ROW_H, CARD_W, ROW_H);
+                row.set(prefs.getBoolean(key, true));
+                rows[i] = row;
+            }
+            applyTheme(Theme.DAY);
+        }
+
+        void refresh() {
+            for (int i = 0; i < keys.length; i++) {
+                rows[i].set(prefs.getBoolean(keys[i], true));
+            }
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            for (ToggleRow row : rows) row.applyTheme(t);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("SIDEBAR TABS", 19, 27, eyebrow);
+        }
+    }
+
+    /** Fuel type, local pump price per liter, and currency for live Home Trip & 50 L fill cost. */
+    private final class FuelCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), label = Ui.text(Ui.MEDIUM, 18),
+                subLabel = Ui.text(Ui.MEDIUM, 17), out = Ui.text(Ui.MEDIUM, 16), note = Ui.text(Ui.REGULAR, 13.5f);
+        private final Paint divider = new Paint();
+        private final SegmentBar fuelBar, currencyBar;
+        private final Btn minusBtn, priceBtn, plusBtn, offBtn;
+        private Theme t = Theme.DAY;
+        private String fuelType = FuelPrefs.DEFAULT_FUEL_TYPE, currency = FuelPrefs.defaultCurrency();
+        private String fittedSummary = "", fittedNote = "";
+        private float price;
+        private Dialog priceDialog;
+
+        FuelCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            out.setTextAlign(Paint.Align.RIGHT);
+
+            fuelBar = Ui.place(this, new SegmentBar(c, FuelPrefs.FUEL_TYPES, i -> {
+                FuelPrefs.setFuelType(getContext(), FuelPrefs.FUEL_TYPES[i]);
+                refresh();
+            }), 19, 38, 294, 44);
+            fuelBar.setContentDescription("Fuel type");
+
+            currencyBar = Ui.place(this, new SegmentBar(c, new String[]{FuelPrefs.CURRENCY_KR, FuelPrefs.CURRENCY_EUR}, i -> {
+                FuelPrefs.setCurrency(getContext(), i == 0 ? FuelPrefs.CURRENCY_KR : FuelPrefs.CURRENCY_EUR);
+                refresh();
+            }), 209, 100, 104, 38);
+            currencyBar.setContentDescription("Fuel currency");
+
+            minusBtn = Ui.place(this, new Btn(c).label("\u2212", Ui.text(Ui.BOLD, 20)).radius(13), 19, 186, 44, 44);
+            minusBtn.setContentDescription("Decrease pump price");
+            minusBtn.skin((b, th) -> {
+                if (b.isEnabled()) b.colors(th.fill, th.fillActive, th.ink);
+                else b.colors(th.fill, th.fill, th.ink3);
+            });
+            minusBtn.setOnClickListener(v -> adjustPrice(-priceStep()));
+
+            priceBtn = Ui.place(this, new Btn(c).label("Off", Ui.text(Ui.BOLD, 15.5f)).radius(13), 69, 186, 136, 44);
+            priceBtn.setContentDescription("Edit pump price");
+            priceBtn.skin((b, th) -> {
+                if (price > 0f) {
+                    b.colors(th.accentSoft, Theme.alpha(th.accent, th.night ? 0.38f : 0.28f), th.accent)
+                            .stroke(Theme.alpha(th.accent, th.night ? 0.55f : 0.40f), 1f);
+                } else {
+                    b.colors(th.surface2, th.fillActive, th.ink2)
+                            .stroke(th.hairline, 1f);
+                }
+            });
+            priceBtn.setOnClickListener(v -> showPriceDialog());
+
+            plusBtn = Ui.place(this, new Btn(c).label("+", Ui.text(Ui.BOLD, 20)).radius(13), 211, 186, 44, 44);
+            plusBtn.setContentDescription("Increase pump price");
+            plusBtn.skin((b, th) -> {
+                if (b.isEnabled()) b.colors(th.fill, th.fillActive, th.ink);
+                else b.colors(th.fill, th.fill, th.ink3);
+            });
+            plusBtn.setOnClickListener(v -> adjustPrice(priceStep()));
+
+            offBtn = Ui.place(this, new Btn(c).label("Off", Ui.text(Ui.BOLD, 14.5f)).radius(13), 261, 186, 52, 44);
+            offBtn.setContentDescription("Turn off fuel price");
+            offBtn.skin((b, th) -> {
+                if (b.isEnabled()) b.colors(th.fill, th.fillActive, th.ink);
+                else b.colors(th.fill, th.fill, th.ink3);
+            });
+            offBtn.setOnClickListener(v -> {
+                FuelPrefs.setPricePerLiter(getContext(), 0f);
+                refresh();
+            });
+
+            applyTheme(Theme.DAY);
+            refresh();
+        }
+
+        private float priceStep() {
+            return FuelPrefs.CURRENCY_KR.equals(currency) ? 0.50f : 0.10f;
+        }
+
+        private void adjustPrice(float delta) {
+            float curPrice = FuelPrefs.pricePerLiter(getContext());
+            float next = Math.round((curPrice + delta) * 100f) / 100f;
+            if (next <= 0.005f) next = 0f;
+            else if (next > 999f) next = 999f;
+            FuelPrefs.setPricePerLiter(getContext(), next);
+            refresh();
+        }
+
+        void refresh() {
+            Context c = getContext();
+            fuelType = FuelPrefs.fuelType(c);
+            for (int i = 0; i < FuelPrefs.FUEL_TYPES.length; i++) {
+                if (FuelPrefs.FUEL_TYPES[i].equals(fuelType)) {
+                    fuelBar.select(i);
+                    break;
+                }
+            }
+            currency = FuelPrefs.currency(c);
+            currencyBar.select(FuelPrefs.CURRENCY_KR.equals(currency) ? 0 : 1);
+            price = FuelPrefs.pricePerLiter(c);
+            String priceText = price > 0f
+                    ? String.format(Locale.US, "%.2f %s/L", price, currency)
+                    : "Off";
+            priceBtn.label(priceText);
+            minusBtn.setEnabled(price > 0f);
+            offBtn.setEnabled(price > 0f);
+            priceBtn.applyTheme(t);
+            minusBtn.applyTheme(t);
+            plusBtn.applyTheme(t);
+            offBtn.applyTheme(t);
+            String summary = fuelType + " \u00b7 " + priceText;
+            fittedSummary = Ui.fit(summary, out, 190);
+            String rawNote;
+            if (price > 0f) {
+                String fill50 = FuelPrefs.formatCost(FuelPrefs.TANK_LITERS * price, currency);
+                rawNote = "50 L fill " + fill50 + " \u00b7 Live on Home Trip card";
+            } else {
+                rawNote = "Set pump price for Trip & 50 L fill cost.";
+            }
+            fittedNote = Ui.fit(rawNote, note, 294);
+            invalidate();
+        }
+
+        private void showPriceDialog() {
+            if (priceDialog != null) priceDialog.dismiss();
+            Context c = getContext();
+            Theme th = t;
+            final Dialog dialog = new Dialog(c);
+            priceDialog = dialog;
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            final int dlgW = 420, pad = 12, margin = 24, innerW = dlgW - margin * 2, dlgH = 276;
+
+            FrameLayout outer = new FrameLayout(c);
+            outer.setPadding(pad, pad, pad, pad);
+            outer.setClipChildren(false);
+            outer.setClipToPadding(false);
+
+            final CardDrawable cardBg = new CardDrawable(24).theme(th);
+            FrameLayout box = new FrameLayout(c) {
+                @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                    cardBg.setBounds(0, 0, w, h);
+                }
+                @Override protected void onDraw(Canvas canvas) {
+                    cardBg.draw(canvas);
+                }
+            };
+            box.setWillNotDraw(false);
+            box.setClipChildren(false);
+            outer.addView(box, new FrameLayout.LayoutParams(dlgW, dlgH));
+
+            final TextPaint title = Ui.text(Ui.BOLD, 20), sub = Ui.text(Ui.REGULAR, 14);
+            title.setColor(th.ink);
+            sub.setColor(th.ink2);
+            final String cur = FuelPrefs.currency(c);
+            final String titleText = "Pump price (" + cur + "/L)";
+            final String subText = FuelPrefs.fuelType(c) + " \u00b7 Enter price or 0 for Off";
+            View header = new View(c) {
+                @Override protected void onDraw(Canvas canvas) {
+                    canvas.drawText(titleText, 0, 24, title);
+                    canvas.drawText(subText, 0, 48, sub);
+                }
+            };
+            Ui.place(box, header, margin, 22, innerW, 56);
+
+            final GradientDrawable inputBg = new GradientDrawable();
+            inputBg.setColor(th.surface2);
+            inputBg.setCornerRadius(14f);
+            inputBg.setStroke(2, th.accent);
+
+            final EditText edit = new EditText(c);
+            edit.setSingleLine();
+            edit.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            edit.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(7)});
+            edit.setGravity(Gravity.CENTER);
+            edit.setTypeface(Ui.BOLD);
+            edit.setTextSize(20);
+            edit.setTextColor(th.ink);
+            edit.setHintTextColor(th.ink3);
+            edit.setHighlightColor(th.accentSoft);
+            edit.setHint(FuelPrefs.CURRENCY_KR.equals(cur) ? "17.50" : "1.85");
+            edit.setBackground(inputBg);
+            edit.setSoundEffectsEnabled(false);
+            float curPrice = FuelPrefs.pricePerLiter(c);
+            if (curPrice > 0f) {
+                edit.setText(String.format(Locale.US, "%.2f", curPrice));
+                edit.setSelection(edit.getText().length());
+            }
+            Ui.place(box, edit, margin, 88, innerW, 50);
+
+            Runnable commitInput = () -> {
+                String raw = edit.getText().toString().trim().replace(',', '.');
+                float parsed = 0f;
+                if (!raw.isEmpty()) {
+                    try {
+                        parsed = Float.parseFloat(raw);
+                    } catch (NumberFormatException ignored) {
+                        return;
+                    }
+                }
+                if (Float.isNaN(parsed) || Float.isInfinite(parsed) || parsed <= 0f) parsed = 0f;
+                else parsed = Math.min(999f, Math.round(parsed * 100f) / 100f);
+                FuelPrefs.setPricePerLiter(c, parsed);
+                refresh();
+                dialog.dismiss();
+            };
+
+            edit.setOnEditorActionListener((v, id, ev) -> {
+                if (id == EditorInfo.IME_ACTION_DONE
+                        || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                    if (ev == null || ev.getAction() == KeyEvent.ACTION_DOWN) commitInput.run();
+                    return true;
+                }
+                return false;
+            });
+
+            float[] presets = FuelPrefs.CURRENCY_KR.equals(cur)
+                    ? new float[]{16.50f, 17.50f, 18.50f}
+                    : new float[]{1.65f, 1.75f, 1.85f};
+            int presetGap = 8, presetW = (innerW - presetGap * 2) / 3;
+            for (int i = 0; i < presets.length; i++) {
+                final float pVal = presets[i];
+                String pLabel = String.format(Locale.US, "%.2f %s", pVal, cur);
+                Btn preset = new Btn(c).label(pLabel, Ui.text(Ui.BOLD, 14)).radius(12);
+                preset.colors(th.fill, th.fillActive, th.ink);
+                preset.setOnClickListener(v -> {
+                    FuelPrefs.setPricePerLiter(c, pVal);
+                    refresh();
+                    dialog.dismiss();
+                });
+                Ui.place(box, preset, margin + i * (presetW + presetGap), 148, presetW, 42);
+            }
+
+            Btn off = new Btn(c).label("Off", Ui.text(Ui.BOLD, 15.5f)).radius(14);
+            off.colors(th.fill, th.fillActive, th.ink2);
+            off.setOnClickListener(v -> {
+                FuelPrefs.setPricePerLiter(c, 0f);
+                refresh();
+                dialog.dismiss();
+            });
+            Ui.place(box, off, margin, 204, 88, 48);
+
+            Btn cancel = new Btn(c).label("Cancel", Ui.text(Ui.BOLD, 15.5f)).radius(14);
+            cancel.colors(th.fill, th.fillActive, th.ink);
+            cancel.setOnClickListener(v -> dialog.dismiss());
+            Ui.place(box, cancel, margin + 98, 204, 124, 48);
+
+            Btn save = new Btn(c).label("Save", Ui.text(Ui.BOLD, 15.5f)).radius(14);
+            save.colors(th.accent, Theme.over(0x33000000, th.accent), 0xFFFFFFFF);
+            save.setOnClickListener(v -> commitInput.run());
+            Ui.place(box, save, margin + 232, 204, innerW - 232, 48);
+
+            dialog.setOnDismissListener(d -> {
+                InputMethodManager imm = c.getSystemService(InputMethodManager.class);
+                if (imm != null) imm.hideSoftInputFromWindow(edit.getWindowToken(), 0);
+                if (priceDialog == dialog) priceDialog = null;
+            });
+
+            dialog.setContentView(outer);
+            Window win = dialog.getWindow();
+            if (win != null) {
+                win.setBackgroundDrawableResource(android.R.color.transparent);
+                win.setDimAmount(0.55f);
+                win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            dialog.show();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (priceDialog != null) {
+                priceDialog.dismiss();
+                priceDialog = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            label.setColor(t.ink);
+            subLabel.setColor(t.ink);
+            out.setColor(t.ink2);
+            note.setColor(t.ink3);
+            divider.setColor(t.hairline);
+            fuelBar.applyTheme(t);
+            currencyBar.applyTheme(t);
+            minusBtn.applyTheme(t);
+            priceBtn.applyTheme(t);
+            plusBtn.applyTheme(t);
+            offBtn.applyTheme(t);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("FUEL & TRIP COST", 19, 27, eyebrow);
+            c.drawRect(19, 92, 313, 93, divider);
+            c.drawText("Currency", 19, 92 + ROW_H / 2f + 6.5f, label);
+            c.drawRect(19, 146, 313, 147, divider);
+            c.drawText("Pump price", 19, 172, subLabel);
+            c.drawText(fittedSummary, 313, 172, out);
+            c.drawText(fittedNote, 19, FUEL_H - 16, note);
+        }
+    }
+
+    /** Offline speeding fine overlay toggle, GPS/manual country override, and dataset verification date. */
+    private final class FinesCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), note = Ui.text(Ui.REGULAR, 13.5f);
+        private final ToggleRow enabledRow;
+        private final CountryRow countryRow;
+        private Theme t = Theme.DAY;
+        private String fittedNote = "";
+        private Dialog pickerDialog;
+
+        FinesCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            enabledRow = Ui.place(this, new ToggleRow(c, "Speeding fine overlay",
+                    on -> SpeedingFines.setEnabled(getContext(), on)), 0, 38, CARD_W, ROW_H);
+            countryRow = Ui.place(this, new CountryRow(c, this::openCountryPicker), 0, 38 + ROW_H, CARD_W, ROW_H);
+            applyTheme(Theme.DAY);
+            refresh();
+            if (SpeedingFines.shared() == null) {
+                SpeedingFines.loadAsync(c, this::refresh);
+            }
+        }
+
+        void refresh() {
+            Context c = getContext();
+            enabledRow.set(SpeedingFines.isEnabled(c));
+            String override = SpeedingFines.countryOverride(c);
+            SpeedingFines fines = SpeedingFines.shared();
+            String label;
+            boolean custom;
+            if (SpeedingFines.COUNTRY_AUTO.equals(override)) {
+                label = "Auto (GPS)";
+                custom = false;
+            } else {
+                SpeedingFines.Country match = fines != null ? fines.findCountry(override) : null;
+                label = match != null ? match.name + " (" + match.code + ")" : override;
+                custom = true;
+            }
+            countryRow.setValue(label, custom);
+            String date = fines != null ? fines.datasetUpdatedDate() : "";
+            String rawNote = date.isEmpty() ? "Loading speeding fine schedules\u2026" : "Dataset verified " + date;
+            fittedNote = Ui.fit(rawNote, note, 294);
+            invalidate();
+        }
+
+        private void openCountryPicker() {
+            SpeedingFines fines = SpeedingFines.shared();
+            if (fines == null) {
+                SpeedingFines.loadAsync(getContext(), () -> {
+                    refresh();
+                    SpeedingFines loaded = SpeedingFines.shared();
+                    if (isAttachedToWindow() && loaded != null) showCountryDialog(loaded);
+                });
+                return;
+            }
+            showCountryDialog(fines);
+        }
+
+        private void showCountryDialog(SpeedingFines fines) {
+            if (pickerDialog != null) pickerDialog.dismiss();
+            Context c = getContext();
+            Theme th = t;
+            final Dialog dialog = new Dialog(c);
+            pickerDialog = dialog;
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+            final int dlgW = 480, dlgH = 500, pad = 12, headerH = 76, bottomPad = 14, rowH = 54;
+            FrameLayout outer = new FrameLayout(c);
+            outer.setPadding(pad, pad, pad, pad);
+            outer.setClipChildren(false);
+            outer.setClipToPadding(false);
+
+            final CardDrawable cardBg = new CardDrawable(24).theme(th);
+            FrameLayout cardBox = new FrameLayout(c) {
+                @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                    cardBg.setBounds(0, 0, w, h);
+                }
+                @Override protected void onDraw(Canvas canvas) {
+                    cardBg.draw(canvas);
+                }
+            };
+            cardBox.setWillNotDraw(false);
+            cardBox.setClipChildren(true);
+            cardBox.setClipToPadding(true);
+            outer.addView(cardBox, new FrameLayout.LayoutParams(dlgW, dlgH));
+
+            String date = fines.datasetUpdatedDate();
+            String subText = date.isEmpty() ? "Now: " + countryRow.valueText
+                    : "Now: " + countryRow.valueText + " \u00b7 Verified " + date;
+            final TextPaint titlePaint = Ui.text(Ui.BOLD, 20), subPaint = Ui.text(Ui.REGULAR, 14);
+            titlePaint.setColor(th.ink);
+            subPaint.setColor(th.ink2);
+            View header = new View(c) {
+                @Override protected void onDraw(Canvas canvas) {
+                    float w = getWidth() - 22 - 8;
+                    canvas.drawText(Ui.fit("Fine country", titlePaint, w), 22, 33, titlePaint);
+                    canvas.drawText(Ui.fit(subText, subPaint, w), 22, 56, subPaint);
+                }
+            };
+            Ui.place(cardBox, header, 0, 0, dlgW - 22 - 40 - 12, headerH);
+
+            View closeBtn = new PickerCloseBtn(c, th);
+            closeBtn.setContentDescription("Close");
+            closeBtn.setOnClickListener(v -> dialog.dismiss());
+            Ui.place(cardBox, closeBtn, dlgW - 22 - 40, (headerH - 40) / 2, 40, 40);
+
+            View topDiv = new View(c);
+            topDiv.setBackgroundColor(th.hairline);
+            Ui.place(cardBox, topDiv, 0, headerH, dlgW, 1);
+
+            int listH = dlgH - headerH - 1 - bottomPad;
+            BounceScrollView scroll = new BounceScrollView(c);
+            scroll.setClipChildren(true);
+            scroll.setClipToPadding(true);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setOverScrollMode(OVER_SCROLL_NEVER);
+
+            LinearLayout column = new LinearLayout(c);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setPadding(0, 4, 0, 8);
+            scroll.addView(column, new FrameLayout.LayoutParams(dlgW, ViewGroup.LayoutParams.WRAP_CONTENT));
+            Ui.place(cardBox, scroll, 0, headerH + 1, dlgW, listH);
+
+            String currentOverride = SpeedingFines.countryOverride(c);
+            int yPos = 0, activeY = -1;
+
+            boolean autoActive = SpeedingFines.COUNTRY_AUTO.equals(currentOverride);
+            CountryPickRow autoRow = new CountryPickRow(c, th, "Auto (GPS)", "GPS", autoActive);
+            autoRow.setContentDescription("Auto (GPS)");
+            autoRow.setOnClickListener(v -> {
+                SpeedingFines.setCountryOverride(c, SpeedingFines.COUNTRY_AUTO);
+                refresh();
+                dialog.dismiss();
+            });
+            column.addView(autoRow, new LinearLayout.LayoutParams(dlgW, rowH));
+            if (autoActive) activeY = yPos;
+            yPos += rowH;
+
+            for (SpeedingFines.Country country : fines.countries()) {
+                if (country == null || country.code == null || country.name == null) continue;
+                boolean active = country.code.equalsIgnoreCase(currentOverride);
+                String rowTitle = country.name + " (" + country.code + ")";
+                String rowDetail = country.generic ? "Generic" : (country.currency != null ? country.currency : "");
+                CountryPickRow row = new CountryPickRow(c, th, rowTitle, rowDetail, active);
+                row.setContentDescription(rowTitle);
+                row.setOnClickListener(v -> {
+                    SpeedingFines.setCountryOverride(c, country.code);
+                    refresh();
+                    dialog.dismiss();
+                });
+                column.addView(row, new LinearLayout.LayoutParams(dlgW, rowH));
+                if (active) activeY = yPos;
+                yPos += rowH;
+            }
+
+            if (activeY >= 0) {
+                int target = Math.max(0, activeY + 4 - listH / 3);
+                if (target > 0) scroll.post(() -> scroll.scrollTo(0, target));
+            }
+
+            dialog.setOnDismissListener(d -> {
+                if (pickerDialog == dialog) pickerDialog = null;
+            });
+            dialog.setContentView(outer);
+            Window win = dialog.getWindow();
+            if (win != null) {
+                win.setBackgroundDrawableResource(android.R.color.transparent);
+                win.setDimAmount(0.55f);
+                win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            dialog.show();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (pickerDialog != null) {
+                pickerDialog.dismiss();
+                pickerDialog = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            note.setColor(t.ink3);
+            enabledRow.applyTheme(t);
+            countryRow.applyTheme(t);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("SPEEDING FINES", 19, 27, eyebrow);
+            c.drawText(fittedNote, 19, FINES_H - 17, note);
+        }
+    }
+
+    /** "Fine country" row: label, active value (accent when manually overridden), and chevron. */
+    private static final class CountryRow extends View implements Theme.Themed {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint label = Ui.text(Ui.MEDIUM, 18), value = Ui.text(Ui.MEDIUM, 15.5f);
+        private final Drawable chevron;
+        private String valueText = "Auto (GPS)", fittedValue = "Auto (GPS)";
+        private boolean custom;
+        private int hairline, accent, quiet;
+
+        CountryRow(Context c, Runnable open) {
+            super(c);
+            value.setTextAlign(Paint.Align.RIGHT);
+            chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
+            Ui.press(this);
+            setClickable(true);
+            setContentDescription("Fine country");
+            setOnClickListener(v -> open.run());
+        }
+
+        void setValue(String text, boolean custom) {
+            this.valueText = text != null ? text : "Auto (GPS)";
+            this.custom = custom;
+            float room = 291f - 19f - label.measureText("Fine country") - 10f;
+            this.fittedValue = Ui.fit(this.valueText, value, room);
+            invalidate();
+        }
+
+        @Override public void applyTheme(Theme t) {
+            label.setColor(t.ink);
+            accent = t.accent;
+            quiet = t.ink2;
+            hairline = t.hairline;
+            chevron.setTint(t.ink3);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            paint.setColor(hairline);
+            c.drawRect(19, 0, 313, 1, paint);
+            float base = ROW_H / 2f + 6.5f;
+            c.drawText("Fine country", 19, base, label);
+            chevron.setBounds(297, (ROW_H - 16) / 2, 313, (ROW_H + 16) / 2);
+            chevron.draw(c);
+            value.setColor(custom ? accent : quiet);
+            c.drawText(fittedValue, 291, base, value);
+        }
+    }
+
+    private static final class PickerCloseBtn extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int fill, fillPressed, fg;
+
+        PickerCloseBtn(Context c, Theme t) {
+            super(c);
+            fill = t.fill;
+            fillPressed = t.fillActive;
+            fg = t.ink2;
+            Ui.press(this);
+            setClickable(true);
+        }
+
+        @Override public void setPressed(boolean pressed) {
+            boolean was = isPressed();
+            super.setPressed(pressed);
+            if (was != pressed) invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f, rad = Math.min(cx, cy);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(isPressed() ? fillPressed : fill);
+            c.drawCircle(cx, cy, rad, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2.2f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(fg);
+            float d = 5.5f;
+            c.drawLine(cx - d, cy - d, cx + d, cy + d, paint);
+            c.drawLine(cx - d, cy + d, cx + d, cy - d, paint);
+        }
+    }
+
+    private static final class CountryPickRow extends View {
+        private static final int ROW_W = 480;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+        private final TextPaint title = Ui.text(Ui.MEDIUM, 17), detail = Ui.text(Ui.MEDIUM, 14.5f);
+        private final Theme t;
+        private final boolean active;
+        private final String fittedName, fittedExtra;
+
+        CountryPickRow(Context c, Theme t, String name, String extra, boolean active) {
+            super(c);
+            this.t = t;
+            this.active = active;
+            title.setColor(active ? t.accent : t.ink);
+            detail.setColor(t.ink3);
+            detail.setTextAlign(Paint.Align.RIGHT);
+            String rawExtra = extra != null ? extra : "";
+            float right = ROW_W - 24f;
+            float detailRoom = rawExtra.isEmpty() ? 0f : 72f;
+            this.fittedExtra = rawExtra.isEmpty() ? "" : Ui.fit(rawExtra, detail, detailRoom);
+            float titleMax = right - 52f - (rawExtra.isEmpty() ? 0f : detailRoom + 10f);
+            this.fittedName = Ui.fit(name, title, titleMax);
+            setClickable(true);
+            setSoundEffectsEnabled(false);
+            setHapticFeedbackEnabled(false);
+        }
+
+        @Override public void setPressed(boolean pressed) {
+            boolean was = isPressed();
+            super.setPressed(pressed);
+            if (was != pressed) invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            if (active || isPressed()) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(isPressed() ? t.fillActive : t.accentSoft);
+                r.set(10, 3, getWidth() - 10, getHeight() - 3);
+                c.drawRoundRect(r, 14, 14, paint);
+            }
+            if (active) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(t.accent);
+                c.drawCircle(32, getHeight() / 2f, 5f, paint);
+            }
+            float base = getHeight() / 2f + 6f;
+            float right = getWidth() - 24;
+            if (!fittedExtra.isEmpty()) {
+                c.drawText(fittedExtra, right, base - 0.5f, detail);
+            }
+            c.drawText(fittedName, 52, base, title);
+        }
+    }
+
+    private final class StalkCard extends FrameLayout implements Theme.Themed {
+        private final CardDrawable card = new CardDrawable(22);
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), note = Ui.text(Ui.REGULAR, 13.5f);
+        private final StalkRow[] rows = new StalkRow[StalkKeys.LABELS.length];
+        private final Btn reset;
+
+        StalkCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            for (int i = 0; i < rows.length; i++) {
+                final int slot = i;
+                rows[i] = Ui.place(this, new StalkRow(c, i, i > 0, () -> pick(slot)), 0, 38 + i * ROW_H, 332, ROW_H);
+            }
+            reset = Ui.place(this, new Btn(c).label("Reset defaults", Ui.text(Ui.BOLD, 15)).radius(13),
+                    332 - 19 - 150, 38 + rows.length * ROW_H + 6, 150, 44);
+            reset.setContentDescription("Reset steering stalk defaults");
+            reset.setOnClickListener(v -> {
+                StalkKeys.resetAll(getContext());
+                refresh();
+            });
+            applyTheme(Theme.DAY);
+        }
+
+        private void pick(int slot) {
+            StalkPickerUi.showActionPicker(getContext(), theme, slot, apps, this::refresh);
+        }
+
+        void refresh() {
+            for (StalkRow row : rows) row.refresh();
+        }
+
+        @Override public void applyTheme(Theme t) {
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            note.setColor(t.ink3);
+            reset.colors(t.fill, t.fillActive, t.ink2);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("STEERING STALK", 19, 27, eyebrow);
+            c.drawText(StalkKeys.takenOver(getContext()) ? "Car default is what the buttons did before."
+                    : "The car still does its own thing as well.", 19, STALK_H - 17, note);
+        }
+    }
+
+    /** One stalk button: its name, what it does now (blue once changed) and a chevron. A tap opens the picker. */
+    private static final class StalkRow extends View implements Theme.Themed {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint label = Ui.text(Ui.MEDIUM, 18), value = Ui.text(Ui.MEDIUM, 15.5f);
+        private final android.animation.ValueAnimator change = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        private final Drawable chevron;
+        private final int slot;
+        private final boolean divider;
+        private String action, was; // the labels
+        private boolean custom;
+        private float t = 1f; // the new choice slides up as the old one goes
+        private int hairline, accent, quiet;
+
+        StalkRow(Context c, int slot, boolean divider, Runnable open) {
+            super(c);
+            this.slot = slot;
+            this.divider = divider;
+            value.setTextAlign(Paint.Align.RIGHT);
+            chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
+            action = was = StalkKeys.displayLabel(c, slot);
+            custom = !"default".equals(StalkKeys.actionId(c, slot));
+            change.setDuration(300);
+            change.setInterpolator(Ui.OUT);
+            change.addUpdateListener(a -> {
+                t = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            Ui.press(this);
+            setClickable(true);
+            setContentDescription(StalkKeys.LABELS[slot]);
+            setOnClickListener(v -> open.run());
+        }
+
+        /** Reads the choice again, and slides the new name in if it has changed. */
+        void refresh() {
+            String next = StalkKeys.displayLabel(getContext(), slot);
+            custom = !"default".equals(StalkKeys.actionId(getContext(), slot));
+            if (!next.equals(action)) {
+                was = action;
+                action = next;
+                change.cancel();
+                change.start();
+            }
+            invalidate();
+        }
+
+        @Override public void applyTheme(Theme th) {
+            label.setColor(th.ink);
+            accent = th.accent;
+            quiet = th.ink2;
+            hairline = th.hairline;
+            chevron.setTint(th.ink3);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            if (divider) {
+                paint.setColor(hairline);
+                c.drawRect(19, 0, 313, 1, paint);
+            }
+            float base = ROW_H / 2f + 6.5f;
+            c.drawText(StalkKeys.LABELS[slot], 19, base, label);
+            chevron.setBounds(297, (ROW_H - 16) / 2, 313, (ROW_H + 16) / 2);
+            chevron.draw(c);
+            // The value ends clear of the chevron and leaves room for the button's name
+            float right = 291, room = right - 19 - label.measureText(StalkKeys.LABELS[slot]) - 10;
+            value.setColor(custom ? accent : quiet);
+            int a = value.getAlpha();
+            if (t < 1f) {
+                value.setAlpha(Math.round(a * (1f - Math.min(1f, t * 2.5f))));
+                c.drawText(Ui.fit(was, value, room), right, base - 14 * t, value);
+            }
+            value.setAlpha(Math.round(a * (t >= 1f ? 1f : Math.max(0f, (t - .1f) / .9f))));
+            c.drawText(Ui.fit(action, value, room), right, base + 14 * (1f - t), value);
+            value.setAlpha(a);
+        }
+    }
+
+    private static final class SysRow extends View implements Theme.Themed {
+        private final Bitmap icon;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // The icon has a paint of its own: the divider's colour is 7% opaque, and drew the icon at 7%
+        private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final TextPaint label = Ui.text(Ui.MEDIUM, 18);
+        private final Drawable chevron;
+        private final String text;
+        private final boolean divider;
+        private int hairline, pressedFill;
+
+        SysRow(Context c, AppCatalog.App app, boolean divider) {
+            super(c);
+            this.divider = divider;
+            Bitmap half = Bitmap.createScaledBitmap(app.icon, 52, 52, true);
+            icon = Bitmap.createScaledBitmap(half, 38, 38, true);
+            if (half != icon) half.recycle();
+            text = Ui.fit(app.label, label, 332 - 73 - 19 - 20 - 12);
+            chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
+            Ui.press(this);
+            setClickable(true);
+        }
+
+        @Override public void applyTheme(Theme t) {
+            label.setColor(t.ink);
+            hairline = t.hairline;
+            chevron.setTint(t.ink3);
+            pressedFill = t.fill;
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            if (divider) {
+                paint.setColor(hairline);
+                c.drawRect(19, 0, 313, 1, paint);
+            }
+            c.drawBitmap(icon, 19, (ROW_H - 38) / 2f, iconPaint);
+            c.drawText(text, 73, ROW_H / 2f + 6.5f, label);
+            chevron.setBounds(293, (ROW_H - 20) / 2, 313, (ROW_H + 20) / 2);
+            chevron.draw(c);
+        }
+    }
+}

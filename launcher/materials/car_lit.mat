@@ -1,0 +1,53 @@
+material {
+    name : car_lit,
+    shadingModel : unlit,
+    blending : opaque,
+    quality : low,
+    requires : [ tangents ],
+    variables : [ normal, ambient ],
+    parameters : [
+        { type : float4, name : baseColorFactor },
+        { type : float,  name : metallicFactor },
+        { type : float,  name : roughnessFactor },
+        { type : float3, name : emissiveFactor },
+        { type : float,  name : emissiveStrength },
+        { type : float,  name : normalScale },
+        { type : float,  name : aoStrength },
+        { type : float,  name : alphaCutoff },
+        { type : int,    name : baseColorIndex },
+        { type : int,    name : metallicRoughnessIndex },
+        { type : int,    name : normalIndex },
+        { type : int,    name : aoIndex },
+        { type : int,    name : emissiveIndex },
+        { type : samplerCubemap, name : env },
+        { type : float,  name : envMaxLod }
+    ]
+}
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        vec3 n = material.worldNormal;
+        material.normal.xyz = n;
+        // CarStageView's irradiance harmonics
+        material.ambient.rgb = max(vec3(0.0),
+              vec3(0.75, 0.78, 0.85)
+            + vec3(0.15, 0.16, 0.19) * n.y
+            + vec3(0.35, 0.37, 0.42) * n.z
+            + vec3(0.12, 0.12, 0.14) * n.x
+            + vec3(0.08, 0.08, 0.09) * (n.y * n.x)
+            + vec3(0.10, 0.11, 0.12) * (n.y * n.z)
+            + vec3(0.14, 0.15, 0.16) * (3.0 * n.z * n.z - 1.0)
+            + vec3(0.06, 0.06, 0.07) * (n.z * n.x)
+            + vec3(0.09, 0.09, 0.10) * (n.x * n.x - n.y * n.y));
+    }
+}
+fragment {
+    #include "car.glsl"
+    #include "display.glsl"
+
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec4 base = materialParams.baseColorFactor;
+        material.baseColor = vec4(display(shade(base, materialParams.roughnessFactor, materialParams.metallicFactor,
+                variable_normal.xyz, variable_ambient.rgb)), base.a);
+    }
+}

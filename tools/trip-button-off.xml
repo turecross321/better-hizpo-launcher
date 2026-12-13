@@ -1,0 +1,5 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <!-- The CAN app's learned stalk buttons: raw code 0x80 (-128, the trip button) does nothing (0) -->
+    <string name="swc_map_json">{&quot;study0&quot;:&quot;-128:0&quot;}</string>
+</map>

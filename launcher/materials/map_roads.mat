@@ -1,0 +1,52 @@
+// The road map under the car in the driving view (MapStageLayer). Flat ribbons coloured from a 16 x 1 palette
+// (u picks the slot). OPAQUE and depth-writing: every ribbon sits on its own tiny height (MapMesh), so a fill always
+// covers the casings and a bigger road covers a smaller one, whatever the draw order, and no pixel is ever blended twice
+// (that double blending was the "seams" where ribbons overlap). The fade towards the edge of the view and the
+// parked fade are done by mixing the colour with the background colour (`bg`, the clear colour), not with alpha.
+//
+// Roads that have just arrived (a tile loaded) grow in: v carries each vertex's delay (v = (delay + 2) / 3 seconds,
+// 0 for roads that were there already), `age` is the seconds since the mesh was swapped in. The reveal is worked out
+// per vertex: roads rise up from below the ground and fade in, the farther ones a little later.
+material {
+    name : map_roads,
+    shadingModel : unlit,
+    blending : opaque,
+    depthWrite : true,
+    doubleSided : true,
+    culling : none,
+    quality : low,
+    requires : [ uv0 ],
+    variables : [ reveal ],
+    parameters : [
+        { type : float,     name : alpha },
+        { type : float,     name : age },
+        { type : float3,    name : bg },
+        { type : sampler2d, name : palette }
+    ]
+}
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        float delay = material.uv0.y * 3.0 - 2.0;
+        float e = clamp((materialParams.age - delay) * 2.2, 0.0, 1.0);
+        e = e * e * (3.0 - 2.0 * e);
+        material.reveal = vec4(e, 0.0, 0.0, 0.0);
+        material.worldPosition.y = material.worldPosition.y - (1.0 - e) * 1.4;
+    }
+}
+fragment {
+    // The palette holds display colours (sRGB values in a plain RGBA8 texture, not decoded), so nothing is graded here:
+    // the head unit is limited by pixel work and this covers much of the screen.
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float u = getUV0().x;
+        vec3 c = texture(materialParams_palette, vec2(u, 0.5)).rgb;
+        highp vec3 p = getWorldPosition();
+        highp float dist = length(p.xz);
+        float far = 1.0 - smoothstep(68.0, 152.0, dist);
+        // Slots 1 and 2 (PAL_CASING / PAL_CASING_MAJOR) fade out early so sub-pixel dark casings never strobe at distance.
+        float isCasing = step(0.0625, u) * (1.0 - step(0.1875, u));
+        float casingFade = mix(1.0, 1.0 - smoothstep(38.0, 82.0, dist), isCasing);
+        float a = materialParams.alpha * far * casingFade * variable_reveal.x;
+        material.baseColor = vec4(mix(materialParams.bg, c, a), 1.0);
+    }
+}

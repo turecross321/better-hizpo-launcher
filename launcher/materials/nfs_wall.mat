@@ -1,0 +1,45 @@
+// The glowing arrow wall that marks a turn or an exit (MapStageLayer). A chevron texture slides along the wall
+// (u is in chevron periods along the path) so the arrows run the way to go. Faded close to the car, so the wall
+// never hides it, and far away. It also fades out towards its top and at both ends, so it has no hard edges.
+material {
+    name : nfs_wall,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    doubleSided : false,
+    culling : back,
+    quality : low,
+    requires : [ uv0 ],
+    parameters : [
+        { type : float,     name : scroll },
+        { type : float,     name : alpha },
+        { type : float,     name : wallLength },
+        { type : float,     name : endFade },
+        { type : float,     name : period },
+        { type : sampler2d, name : chevrons }
+    ]
+}
+fragment {
+    // The chevron texture is premultiplied display colour in a plain RGBA8 texture: no grading, just a fade.
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec2 uv = getUV0();
+        float along = uv.x * materialParams.period; // metres from the start of the wall
+        float up = uv.y;                           // 1 at the foot, 0 at the top
+        uv.x -= materialParams.scroll;
+        vec4 t = texture(materialParams_chevrons, uv);
+        highp vec3 p = getWorldPosition();
+        highp float d = length(p.xz);
+        float fade = smoothstep(4.5, 11.0, d) * (1.0 - smoothstep(105.0, 170.0, d));
+        fade *= smoothstep(0.0, 0.34, up);         // melts away upwards
+        fade *= smoothstep(0.0, materialParams.endFade, along) * smoothstep(0.0, materialParams.endFade, materialParams.wallLength - along); // and at both ends
+        vec3 gp = cross(dFdx(p), dFdy(p));
+        float gLen2 = dot(gp, gp);
+        if (gLen2 > 1e-10) {
+            vec3 n = gp * inversesqrt(gLen2);
+            float ndotv = abs(dot(n, normalize(getWorldCameraPosition() - p)));
+            fade *= mix(0.22, 1.0, smoothstep(0.04, 0.26, ndotv));
+        }
+        material.baseColor = t * (materialParams.alpha * fade);
+    }
+}

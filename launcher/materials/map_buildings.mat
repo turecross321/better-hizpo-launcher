@@ -1,0 +1,49 @@
+// The low buildings of the driving view (MapStageLayer): translucent, drawn after the opaque roads and tested against
+// them (a road in front of a building covers it, a building in front of a road covers that), but they write no depth so
+// the guidance walls are never hidden by one. Same palette and reveal as map_roads.mat.
+//
+// Roads that have just arrived (a tile loaded) grow in: v carries each vertex's delay (v = (delay + 2) / 3 seconds,
+// 0 for roads that were there already), `age` is the seconds since the mesh was swapped in. The reveal is worked out
+// per vertex, so a frame costs nothing extra per pixel: roads rise up from below the ground and fade in, the
+// farther ones a little later. The same material draws the low buildings (`grow` = 1 raises them from the ground).
+material {
+    name : map_buildings,
+    shadingModel : unlit,
+    blending : transparent,
+    depthWrite : false,
+    doubleSided : false,
+    culling : back,
+    quality : low,
+    requires : [ uv0 ],
+    variables : [ reveal ],
+    parameters : [
+        { type : float,     name : alpha },
+        { type : float,     name : age },
+        { type : float,     name : grow },
+        { type : float,     name : fadeNear },
+        { type : sampler2d, name : palette }
+    ]
+}
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        float delay = material.uv0.y * 3.0 - 2.0;
+        float e = clamp((materialParams.age - delay) * 2.2, 0.0, 1.0);
+        e = e * e * (3.0 - 2.0 * e);
+        material.reveal = vec4(e, 0.0, 0.0, 0.0);
+        material.worldPosition.y = mix(material.worldPosition.y - (1.0 - e) * 1.4, material.worldPosition.y * e, materialParams.grow);
+    }
+}
+fragment {
+    // The palette holds display colours (sRGB values in a plain RGBA8 texture, not decoded), so nothing is graded here:
+    // the head unit is limited by pixel work and this covers much of the screen.
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        vec3 c = texture(materialParams_palette, vec2(getUV0().x, 0.5)).rgb;
+        highp vec3 p = getWorldPosition();
+        highp float dist = length(p.xz);
+        float far = 1.0 - smoothstep(95.0, 172.0, dist);
+        float a = materialParams.alpha * far * variable_reveal.x;
+        a *= mix(1.0, smoothstep(materialParams.fadeNear, materialParams.fadeNear + 40.0, dist), step(0.5, materialParams.grow));
+        material.baseColor = vec4(c * a, a);
+    }
+}

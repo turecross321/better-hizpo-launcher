@@ -1,0 +1,1251 @@
+MANEUVER route-01.json 8m Mechelininkatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 106m Hietaniemenkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 222m Väinämöisenkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-01.json 344m Arkadiankatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 426m Mechelininkatu coverage 6/8 (75.0%), wrong 0
+MANEUVER route-01.json 676m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 920m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2642m Helsinginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2655m Kolmas linja coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 2981m Castréninkatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=1 route-01.json junctions 38/93 (40.9%), guards 83, violations 0
+SCREEN seed=1 route-01.json visible 814/913 (89.2%), matcher 852, wrong 0
+ROUTE seed=1 route-01.json coverage 87/94 (92.6%), wrong 0, toggles 12
+MANEUVER route-01.json 8m Mechelininkatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 106m Hietaniemenkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 222m Väinämöisenkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-01.json 344m Arkadiankatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 426m Mechelininkatu coverage 7/8 (87.5%), wrong 0
+MANEUVER route-01.json 676m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 920m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2642m Helsinginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2655m Kolmas linja coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 2981m Castréninkatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=2 route-01.json junctions 38/93 (40.9%), guards 80, violations 0
+SCREEN seed=2 route-01.json visible 814/913 (89.2%), matcher 862, wrong 0
+ROUTE seed=2 route-01.json coverage 88/94 (93.6%), wrong 0, toggles 12
+MANEUVER route-01.json 8m Mechelininkatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 106m Hietaniemenkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 222m Väinämöisenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 344m Arkadiankatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 426m Mechelininkatu coverage 5/8 (62.5%), wrong 0
+MANEUVER route-01.json 676m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 920m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2642m Helsinginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2655m Kolmas linja coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 2981m Castréninkatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=3 route-01.json junctions 38/93 (40.9%), guards 81, violations 0
+SCREEN seed=3 route-01.json visible 806/913 (88.3%), matcher 844, wrong 0
+ROUTE seed=3 route-01.json coverage 87/94 (92.6%), wrong 0, toggles 13
+MANEUVER route-01.json 8m Mechelininkatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 106m Hietaniemenkatu coverage 10/11 (90.9%), wrong 0
+MANEUVER route-01.json 222m Väinämöisenkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-01.json 344m Arkadiankatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 426m Mechelininkatu coverage 5/8 (62.5%), wrong 0
+MANEUVER route-01.json 676m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 920m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2642m Helsinginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2655m Kolmas linja coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 2981m Castréninkatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=4 route-01.json junctions 38/93 (40.9%), guards 81, violations 0
+SCREEN seed=4 route-01.json visible 795/913 (87.1%), matcher 830, wrong 0
+ROUTE seed=4 route-01.json coverage 85/94 (90.4%), wrong 0, toggles 13
+MANEUVER route-01.json 8m Mechelininkatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 106m Hietaniemenkatu coverage 10/11 (90.9%), wrong 0
+MANEUVER route-01.json 222m Väinämöisenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 344m Arkadiankatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-01.json 426m Mechelininkatu coverage 6/8 (75.0%), wrong 0
+MANEUVER route-01.json 676m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 920m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2642m Helsinginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-01.json 2655m Kolmas linja coverage 0/2 (0.0%), wrong 0
+MANEUVER route-01.json 2981m Castréninkatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=5 route-01.json junctions 38/93 (40.9%), guards 81, violations 0
+SCREEN seed=5 route-01.json visible 817/913 (89.5%), matcher 852, wrong 0
+ROUTE seed=5 route-01.json coverage 87/94 (92.6%), wrong 0, toggles 12
+MANEUVER route-02.json 508m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 1302m Eteläranta coverage 11/11 (100.0%), wrong 0
+MANEUVER route-02.json 1335m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-02.json 1878m Mannerheimintie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3209m Pohjoinen Hesperiankatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-02.json 3315m Töölönkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3526m Tykistönkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-02.json 3653m Topeliuksenkatu coverage 1/10 (10.0%), wrong 0
+MANEUVER route-02.json 3994m Sibeliuksenkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=1 route-02.json junctions 31/69 (44.9%), guards 54, violations 0
+SCREEN seed=1 route-02.json visible 776/973 (79.8%), matcher 828, wrong 0
+ROUTE seed=1 route-02.json coverage 84/98 (85.7%), wrong 0, toggles 11
+MANEUVER route-02.json 508m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 1302m Eteläranta coverage 11/11 (100.0%), wrong 0
+MANEUVER route-02.json 1335m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-02.json 1878m Mannerheimintie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3209m Pohjoinen Hesperiankatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-02.json 3315m Töölönkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3526m Tykistönkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-02.json 3653m Topeliuksenkatu coverage 6/10 (60.0%), wrong 0
+MANEUVER route-02.json 3994m Sibeliuksenkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=2 route-02.json junctions 34/69 (49.3%), guards 62, violations 0
+SCREEN seed=2 route-02.json visible 799/973 (82.1%), matcher 881, wrong 0
+ROUTE seed=2 route-02.json coverage 90/98 (91.8%), wrong 0, toggles 14
+MANEUVER route-02.json 508m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 1302m Eteläranta coverage 11/11 (100.0%), wrong 0
+MANEUVER route-02.json 1335m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-02.json 1878m Mannerheimintie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3209m Pohjoinen Hesperiankatu coverage 10/12 (83.3%), wrong 0
+MANEUVER route-02.json 3315m Töölönkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3526m Tykistönkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-02.json 3653m Topeliuksenkatu coverage 3/10 (30.0%), wrong 0
+MANEUVER route-02.json 3994m Sibeliuksenkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=3 route-02.json junctions 32/69 (46.4%), guards 57, violations 0
+SCREEN seed=3 route-02.json visible 792/973 (81.4%), matcher 850, wrong 0
+ROUTE seed=3 route-02.json coverage 86/98 (87.8%), wrong 0, toggles 12
+MANEUVER route-02.json 508m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 1302m Eteläranta coverage 11/11 (100.0%), wrong 0
+MANEUVER route-02.json 1335m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-02.json 1878m Mannerheimintie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3209m Pohjoinen Hesperiankatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-02.json 3315m Töölönkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3526m Tykistönkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-02.json 3653m Topeliuksenkatu coverage 1/10 (10.0%), wrong 0
+MANEUVER route-02.json 3994m Sibeliuksenkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=4 route-02.json junctions 32/69 (46.4%), guards 55, violations 0
+SCREEN seed=4 route-02.json visible 799/973 (82.1%), matcher 837, wrong 0
+ROUTE seed=4 route-02.json coverage 85/98 (86.7%), wrong 0, toggles 10
+MANEUVER route-02.json 508m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 1302m Eteläranta coverage 11/11 (100.0%), wrong 0
+MANEUVER route-02.json 1335m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-02.json 1878m Mannerheimintie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3209m Pohjoinen Hesperiankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3315m Töölönkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-02.json 3526m Tykistönkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-02.json 3653m Topeliuksenkatu coverage 1/10 (10.0%), wrong 0
+MANEUVER route-02.json 3994m Sibeliuksenkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=5 route-02.json junctions 34/69 (49.3%), guards 57, violations 0
+SCREEN seed=5 route-02.json visible 807/973 (82.9%), matcher 838, wrong 0
+ROUTE seed=5 route-02.json coverage 85/98 (86.7%), wrong 0, toggles 9
+MANEUVER route-03.json 1507m Eteläesplanadi coverage 4/12 (33.3%), wrong 0
+MANEUVER route-03.json 1948m Unioninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-03.json 2220m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-03.json 2281m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-03.json 2741m Ehrenströmintie coverage 12/12 (100.0%), wrong 0
+GUARD seed=1 route-03.json junctions 16/21 (76.2%), guards 42, violations 0
+SCREEN seed=1 route-03.json visible 428/562 (76.2%), matcher 476, wrong 0
+ROUTE seed=1 route-03.json coverage 48/56 (85.7%), wrong 0, toggles 5
+MANEUVER route-03.json 1507m Eteläesplanadi coverage 3/12 (25.0%), wrong 0
+MANEUVER route-03.json 1948m Unioninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-03.json 2220m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-03.json 2281m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-03.json 2741m Ehrenströmintie coverage 12/12 (100.0%), wrong 0
+GUARD seed=2 route-03.json junctions 16/21 (76.2%), guards 42, violations 0
+SCREEN seed=2 route-03.json visible 429/562 (76.3%), matcher 466, wrong 0
+ROUTE seed=2 route-03.json coverage 47/56 (83.9%), wrong 0, toggles 5
+MANEUVER route-03.json 1507m Eteläesplanadi coverage 3/12 (25.0%), wrong 0
+MANEUVER route-03.json 1948m Unioninkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-03.json 2220m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-03.json 2281m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-03.json 2741m Ehrenströmintie coverage 12/12 (100.0%), wrong 0
+GUARD seed=3 route-03.json junctions 16/21 (76.2%), guards 42, violations 0
+SCREEN seed=3 route-03.json visible 410/562 (73.0%), matcher 465, wrong 0
+ROUTE seed=3 route-03.json coverage 46/56 (82.1%), wrong 0, toggles 6
+MANEUVER route-03.json 1507m Eteläesplanadi coverage 3/12 (25.0%), wrong 0
+MANEUVER route-03.json 1948m Unioninkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-03.json 2220m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-03.json 2281m Eteläranta coverage 6/7 (85.7%), wrong 0
+MANEUVER route-03.json 2741m Ehrenströmintie coverage 12/12 (100.0%), wrong 0
+GUARD seed=4 route-03.json junctions 17/21 (81.0%), guards 44, violations 0
+SCREEN seed=4 route-03.json visible 413/562 (73.5%), matcher 455, wrong 0
+ROUTE seed=4 route-03.json coverage 45/56 (80.4%), wrong 0, toggles 7
+MANEUVER route-03.json 1507m Eteläesplanadi coverage 4/12 (33.3%), wrong 0
+MANEUVER route-03.json 1948m Unioninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-03.json 2220m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-03.json 2281m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-03.json 2741m Ehrenströmintie coverage 12/12 (100.0%), wrong 0
+GUARD seed=5 route-03.json junctions 17/21 (81.0%), guards 44, violations 0
+SCREEN seed=5 route-03.json visible 429/562 (76.3%), matcher 476, wrong 0
+ROUTE seed=5 route-03.json coverage 48/56 (85.7%), wrong 0, toggles 5
+MANEUVER route-04.json 72m Mariankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-04.json 621m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2363m Hietalahdenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2783m Punavuorenkatu coverage 0/13 (0.0%), wrong 0
+GUARD seed=1 route-04.json junctions 12/46 (26.1%), guards 28, violations 0
+SCREEN seed=1 route-04.json visible 240/459 (52.3%), matcher 249, wrong 0
+ROUTE seed=1 route-04.json coverage 26/47 (55.3%), wrong 0, toggles 2
+MANEUVER route-04.json 72m Mariankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-04.json 621m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2363m Hietalahdenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2783m Punavuorenkatu coverage 0/13 (0.0%), wrong 0
+GUARD seed=2 route-04.json junctions 12/46 (26.1%), guards 28, violations 0
+SCREEN seed=2 route-04.json visible 230/459 (50.1%), matcher 249, wrong 0
+ROUTE seed=2 route-04.json coverage 26/47 (55.3%), wrong 0, toggles 2
+MANEUVER route-04.json 72m Mariankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-04.json 621m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2363m Hietalahdenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2783m Punavuorenkatu coverage 0/13 (0.0%), wrong 0
+GUARD seed=3 route-04.json junctions 13/46 (28.3%), guards 30, violations 0
+SCREEN seed=3 route-04.json visible 240/459 (52.3%), matcher 249, wrong 0
+ROUTE seed=3 route-04.json coverage 26/47 (55.3%), wrong 0, toggles 2
+MANEUVER route-04.json 72m Mariankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-04.json 621m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2363m Hietalahdenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2783m Punavuorenkatu coverage 0/13 (0.0%), wrong 0
+GUARD seed=4 route-04.json junctions 12/46 (26.1%), guards 28, violations 0
+SCREEN seed=4 route-04.json visible 243/459 (52.9%), matcher 249, wrong 0
+ROUTE seed=4 route-04.json coverage 26/47 (55.3%), wrong 0, toggles 2
+MANEUVER route-04.json 72m Mariankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-04.json 621m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-04.json 2363m Hietalahdenkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-04.json 2783m Punavuorenkatu coverage 0/13 (0.0%), wrong 0
+GUARD seed=5 route-04.json junctions 11/46 (23.9%), guards 26, violations 0
+SCREEN seed=5 route-04.json visible 204/459 (44.4%), matcher 239, wrong 0
+ROUTE seed=5 route-04.json coverage 25/47 (53.2%), wrong 0, toggles 4
+MANEUVER route-05.json 519m Jätkäsaarenlaituri coverage 11/11 (100.0%), wrong 0
+MANEUVER route-05.json 799m Mechelininkatu coverage 0/14 (0.0%), wrong 0
+MANEUVER route-05.json 2012m Sammonkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-05.json 2082m Ilmarinkatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-05.json 2167m  coverage 0/10 (0.0%), wrong 0
+GUARD seed=1 route-05.json junctions 5/15 (33.3%), guards 8, violations 0
+SCREEN seed=1 route-05.json visible 305/547 (55.8%), matcher 314, wrong 0
+ROUTE seed=1 route-05.json coverage 31/55 (56.4%), wrong 0, toggles 3
+MANEUVER route-05.json 519m Jätkäsaarenlaituri coverage 11/11 (100.0%), wrong 0
+MANEUVER route-05.json 799m Mechelininkatu coverage 0/14 (0.0%), wrong 0
+MANEUVER route-05.json 2012m Sammonkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-05.json 2082m Ilmarinkatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-05.json 2167m  coverage 0/10 (0.0%), wrong 0
+GUARD seed=2 route-05.json junctions 5/15 (33.3%), guards 8, violations 0
+SCREEN seed=2 route-05.json visible 305/547 (55.8%), matcher 314, wrong 0
+ROUTE seed=2 route-05.json coverage 31/55 (56.4%), wrong 0, toggles 3
+MANEUVER route-05.json 519m Jätkäsaarenlaituri coverage 11/11 (100.0%), wrong 0
+MANEUVER route-05.json 799m Mechelininkatu coverage 0/14 (0.0%), wrong 0
+MANEUVER route-05.json 2012m Sammonkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-05.json 2082m Ilmarinkatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-05.json 2167m  coverage 0/10 (0.0%), wrong 0
+GUARD seed=3 route-05.json junctions 5/15 (33.3%), guards 8, violations 0
+SCREEN seed=3 route-05.json visible 304/547 (55.6%), matcher 313, wrong 0
+ROUTE seed=3 route-05.json coverage 30/55 (54.5%), wrong 0, toggles 4
+MANEUVER route-05.json 519m Jätkäsaarenlaituri coverage 11/11 (100.0%), wrong 0
+MANEUVER route-05.json 799m Mechelininkatu coverage 0/14 (0.0%), wrong 0
+MANEUVER route-05.json 2012m Sammonkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-05.json 2082m Ilmarinkatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-05.json 2167m  coverage 0/10 (0.0%), wrong 0
+GUARD seed=4 route-05.json junctions 5/15 (33.3%), guards 8, violations 0
+SCREEN seed=4 route-05.json visible 305/547 (55.8%), matcher 314, wrong 0
+ROUTE seed=4 route-05.json coverage 31/55 (56.4%), wrong 0, toggles 3
+MANEUVER route-05.json 519m Jätkäsaarenlaituri coverage 11/11 (100.0%), wrong 0
+MANEUVER route-05.json 799m Mechelininkatu coverage 0/14 (0.0%), wrong 0
+MANEUVER route-05.json 2012m Sammonkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-05.json 2082m Ilmarinkatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-05.json 2167m  coverage 0/10 (0.0%), wrong 0
+GUARD seed=5 route-05.json junctions 5/15 (33.3%), guards 7, violations 0
+SCREEN seed=5 route-05.json visible 305/547 (55.8%), matcher 314, wrong 0
+ROUTE seed=5 route-05.json coverage 31/55 (56.4%), wrong 0, toggles 3
+MANEUVER route-06.json 69m Neitsytpolku coverage 8/8 (100.0%), wrong 0
+MANEUVER route-06.json 127m Puistokatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-06.json 801m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-06.json 1616m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-06.json 1939m Kanavakatu coverage 13/14 (92.9%), wrong 0
+MANEUVER route-06.json 2817m  coverage 13/13 (100.0%), wrong 0
+GUARD seed=1 route-06.json junctions 28/90 (31.1%), guards 42, violations 0
+SCREEN seed=1 route-06.json visible 589/662 (89.0%), matcher 657, wrong 0
+ROUTE seed=1 route-06.json coverage 66/67 (98.5%), wrong 0, toggles 7
+MANEUVER route-06.json 69m Neitsytpolku coverage 8/8 (100.0%), wrong 0
+MANEUVER route-06.json 127m Puistokatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-06.json 801m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-06.json 1616m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-06.json 1939m Kanavakatu coverage 13/14 (92.9%), wrong 0
+MANEUVER route-06.json 2817m  coverage 12/13 (92.3%), wrong 0
+GUARD seed=2 route-06.json junctions 29/90 (32.2%), guards 43, violations 0
+SCREEN seed=2 route-06.json visible 623/662 (94.1%), matcher 652, wrong 0
+ROUTE seed=2 route-06.json coverage 65/67 (97.0%), wrong 0, toggles 8
+MANEUVER route-06.json 69m Neitsytpolku coverage 8/8 (100.0%), wrong 0
+MANEUVER route-06.json 127m Puistokatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-06.json 801m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-06.json 1616m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-06.json 1939m Kanavakatu coverage 14/14 (100.0%), wrong 0
+MANEUVER route-06.json 2817m  coverage 13/13 (100.0%), wrong 0
+GUARD seed=3 route-06.json junctions 27/90 (30.0%), guards 41, violations 0
+SCREEN seed=3 route-06.json visible 629/662 (95.0%), matcher 658, wrong 0
+ROUTE seed=3 route-06.json coverage 67/67 (100.0%), wrong 0, toggles 6
+MANEUVER route-06.json 69m Neitsytpolku coverage 8/8 (100.0%), wrong 0
+MANEUVER route-06.json 127m Puistokatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-06.json 801m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-06.json 1616m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-06.json 1939m Kanavakatu coverage 13/14 (92.9%), wrong 0
+MANEUVER route-06.json 2817m  coverage 13/13 (100.0%), wrong 0
+GUARD seed=4 route-06.json junctions 29/90 (32.2%), guards 43, violations 0
+SCREEN seed=4 route-06.json visible 628/662 (94.9%), matcher 657, wrong 0
+ROUTE seed=4 route-06.json coverage 66/67 (98.5%), wrong 0, toggles 7
+MANEUVER route-06.json 69m Neitsytpolku coverage 8/8 (100.0%), wrong 0
+MANEUVER route-06.json 127m Puistokatu coverage 7/7 (100.0%), wrong 0
+MANEUVER route-06.json 801m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-06.json 1616m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-06.json 1939m Kanavakatu coverage 14/14 (100.0%), wrong 0
+MANEUVER route-06.json 2817m  coverage 13/13 (100.0%), wrong 0
+GUARD seed=5 route-06.json junctions 29/90 (32.2%), guards 43, violations 0
+SCREEN seed=5 route-06.json visible 603/662 (91.1%), matcher 658, wrong 0
+ROUTE seed=5 route-06.json coverage 67/67 (100.0%), wrong 0, toggles 6
+MANEUVER route-07.json 2361m Pohjoisesplanadi coverage 9/13 (69.2%), wrong 0
+MANEUVER route-07.json 2704m Unioninkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-07.json 3025m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-07.json 3086m Eteläranta coverage 8/8 (100.0%), wrong 0
+MANEUVER route-07.json 3545m Laivasillankatu coverage 11/12 (91.7%), wrong 0
+GUARD seed=1 route-07.json junctions 13/26 (50.0%), guards 26, violations 0
+SCREEN seed=1 route-07.json visible 468/570 (82.1%), matcher 524, wrong 0
+ROUTE seed=1 route-07.json coverage 52/57 (91.2%), wrong 0, toggles 8
+MANEUVER route-07.json 2361m Pohjoisesplanadi coverage 9/13 (69.2%), wrong 0
+MANEUVER route-07.json 2704m Unioninkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-07.json 3025m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-07.json 3086m Eteläranta coverage 7/8 (87.5%), wrong 0
+MANEUVER route-07.json 3545m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=2 route-07.json junctions 13/26 (50.0%), guards 26, violations 0
+SCREEN seed=2 route-07.json visible 471/570 (82.6%), matcher 514, wrong 0
+ROUTE seed=2 route-07.json coverage 51/57 (89.5%), wrong 0, toggles 10
+MANEUVER route-07.json 2361m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-07.json 2704m Unioninkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-07.json 3025m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-07.json 3086m Eteläranta coverage 7/8 (87.5%), wrong 0
+MANEUVER route-07.json 3545m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=3 route-07.json junctions 13/26 (50.0%), guards 26, violations 0
+SCREEN seed=3 route-07.json visible 465/570 (81.6%), matcher 564, wrong 0
+ROUTE seed=3 route-07.json coverage 56/57 (98.2%), wrong 0, toggles 6
+MANEUVER route-07.json 2361m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-07.json 2704m Unioninkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-07.json 3025m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-07.json 3086m Eteläranta coverage 6/8 (75.0%), wrong 0
+MANEUVER route-07.json 3545m Laivasillankatu coverage 11/12 (91.7%), wrong 0
+GUARD seed=4 route-07.json junctions 13/26 (50.0%), guards 26, violations 0
+SCREEN seed=4 route-07.json visible 476/570 (83.5%), matcher 532, wrong 0
+ROUTE seed=4 route-07.json coverage 53/57 (93.0%), wrong 0, toggles 9
+MANEUVER route-07.json 2361m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-07.json 2704m Unioninkatu coverage 10/12 (83.3%), wrong 0
+MANEUVER route-07.json 3025m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-07.json 3086m Eteläranta coverage 7/8 (87.5%), wrong 0
+MANEUVER route-07.json 3545m Laivasillankatu coverage 11/12 (91.7%), wrong 0
+GUARD seed=5 route-07.json junctions 13/26 (50.0%), guards 26, violations 0
+SCREEN seed=5 route-07.json visible 502/570 (88.1%), matcher 542, wrong 0
+ROUTE seed=5 route-07.json coverage 53/57 (93.0%), wrong 0, toggles 9
+MANEUVER route-08.json 41m Pohjoinen Hesperiankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-08.json 76m Mannerheimintie coverage 5/5 (100.0%), wrong 0
+MANEUVER route-08.json 1105m Simonkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-08.json 1355m Annankatu coverage 7/12 (58.3%), wrong 0
+MANEUVER route-08.json 1571m Kalevankatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=1 route-08.json junctions 14/47 (29.8%), guards 33, violations 0
+SCREEN seed=1 route-08.json visible 256/467 (54.8%), matcher 284, wrong 0
+ROUTE seed=1 route-08.json coverage 29/46 (63.0%), wrong 0, toggles 3
+MANEUVER route-08.json 41m Pohjoinen Hesperiankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-08.json 76m Mannerheimintie coverage 5/5 (100.0%), wrong 0
+MANEUVER route-08.json 1105m Simonkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-08.json 1355m Annankatu coverage 7/12 (58.3%), wrong 0
+MANEUVER route-08.json 1571m Kalevankatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=2 route-08.json junctions 14/47 (29.8%), guards 33, violations 0
+SCREEN seed=2 route-08.json visible 256/467 (54.8%), matcher 284, wrong 0
+ROUTE seed=2 route-08.json coverage 29/46 (63.0%), wrong 0, toggles 3
+MANEUVER route-08.json 41m Pohjoinen Hesperiankatu coverage 3/5 (60.0%), wrong 0
+MANEUVER route-08.json 76m Mannerheimintie coverage 4/5 (80.0%), wrong 0
+MANEUVER route-08.json 1105m Simonkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-08.json 1355m Annankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-08.json 1571m Kalevankatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=3 route-08.json junctions 14/47 (29.8%), guards 38, violations 0
+SCREEN seed=3 route-08.json visible 300/467 (64.2%), matcher 323, wrong 0
+ROUTE seed=3 route-08.json coverage 31/46 (67.4%), wrong 0, toggles 6
+MANEUVER route-08.json 41m Pohjoinen Hesperiankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-08.json 76m Mannerheimintie coverage 4/5 (80.0%), wrong 0
+MANEUVER route-08.json 1105m Simonkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-08.json 1355m Annankatu coverage 10/12 (83.3%), wrong 0
+MANEUVER route-08.json 1571m Kalevankatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=4 route-08.json junctions 14/47 (29.8%), guards 36, violations 0
+SCREEN seed=4 route-08.json visible 312/467 (66.8%), matcher 335, wrong 0
+ROUTE seed=4 route-08.json coverage 31/46 (67.4%), wrong 0, toggles 4
+MANEUVER route-08.json 41m Pohjoinen Hesperiankatu coverage 4/5 (80.0%), wrong 0
+MANEUVER route-08.json 76m Mannerheimintie coverage 4/5 (80.0%), wrong 0
+MANEUVER route-08.json 1105m Simonkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-08.json 1355m Annankatu coverage 7/12 (58.3%), wrong 0
+MANEUVER route-08.json 1571m Kalevankatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=5 route-08.json junctions 14/47 (29.8%), guards 33, violations 0
+SCREEN seed=5 route-08.json visible 252/467 (54.0%), matcher 275, wrong 0
+ROUTE seed=5 route-08.json coverage 27/46 (58.7%), wrong 0, toggles 6
+MANEUVER route-09.json 614m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 762m Vilhonvuorenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 1188m Sörnäisten rantatie coverage 0/11 (0.0%), wrong 0
+MANEUVER route-09.json 3625m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 3968m Unioninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4191m Pohjoinen Makasiinikatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-09.json 4385m Kasarmikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 5053m Vuorimiehenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 5300m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=1 route-09.json junctions 45/104 (43.3%), guards 48, violations 0
+SCREEN seed=1 route-09.json visible 831/1130 (73.5%), matcher 880, wrong 0
+ROUTE seed=1 route-09.json coverage 88/112 (78.6%), wrong 0, toggles 9
+MANEUVER route-09.json 614m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 762m Vilhonvuorenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 1188m Sörnäisten rantatie coverage 0/11 (0.0%), wrong 0
+MANEUVER route-09.json 3625m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 3968m Unioninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4191m Pohjoinen Makasiinikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4385m Kasarmikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 5053m Vuorimiehenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 5300m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=2 route-09.json junctions 45/104 (43.3%), guards 48, violations 0
+SCREEN seed=2 route-09.json visible 839/1130 (74.2%), matcher 885, wrong 0
+ROUTE seed=2 route-09.json coverage 89/112 (79.5%), wrong 0, toggles 7
+MANEUVER route-09.json 614m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 762m Vilhonvuorenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 1188m Sörnäisten rantatie coverage 0/11 (0.0%), wrong 0
+MANEUVER route-09.json 3625m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 3968m Unioninkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-09.json 4191m Pohjoinen Makasiinikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4385m Kasarmikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 5053m Vuorimiehenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 5300m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=3 route-09.json junctions 45/104 (43.3%), guards 48, violations 0
+SCREEN seed=3 route-09.json visible 844/1130 (74.7%), matcher 890, wrong 0
+ROUTE seed=3 route-09.json coverage 88/112 (78.6%), wrong 0, toggles 7
+MANEUVER route-09.json 614m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 762m Vilhonvuorenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 1188m Sörnäisten rantatie coverage 0/11 (0.0%), wrong 0
+MANEUVER route-09.json 3625m Pohjoisesplanadi coverage 11/13 (84.6%), wrong 0
+MANEUVER route-09.json 3968m Unioninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4191m Pohjoinen Makasiinikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4385m Kasarmikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 5053m Vuorimiehenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 5300m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=4 route-09.json junctions 44/104 (42.3%), guards 47, violations 0
+SCREEN seed=4 route-09.json visible 803/1130 (71.1%), matcher 865, wrong 0
+ROUTE seed=4 route-09.json coverage 87/112 (77.7%), wrong 0, toggles 9
+MANEUVER route-09.json 614m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 762m Vilhonvuorenkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 1188m Sörnäisten rantatie coverage 0/11 (0.0%), wrong 0
+MANEUVER route-09.json 3625m Pohjoisesplanadi coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 3968m Unioninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4191m Pohjoinen Makasiinikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 4385m Kasarmikatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-09.json 5053m Vuorimiehenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-09.json 5300m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=5 route-09.json junctions 44/104 (42.3%), guards 47, violations 0
+SCREEN seed=5 route-09.json visible 827/1130 (73.2%), matcher 885, wrong 0
+ROUTE seed=5 route-09.json coverage 89/112 (79.5%), wrong 0, toggles 7
+MANEUVER route-10.json 47m Eteläranta coverage 5/5 (100.0%), wrong 0
+MANEUVER route-10.json 79m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-10.json 908m Annankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 1197m Kansakoulukatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-10.json 1432m Runeberginkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-10.json 1479m Malminkatu coverage 4/6 (66.7%), wrong 0
+MANEUVER route-10.json 1644m Salomonkatu coverage 14/15 (93.3%), wrong 0
+MANEUVER route-10.json 1891m Eteläinen Rautatiekatu coverage 15/15 (100.0%), wrong 0
+MANEUVER route-10.json 2004m Fredrikinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 2148m Arkadiankatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-10.json 2228m Aurorankatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=1 route-10.json junctions 36/202 (17.8%), guards 44, violations 0
+SCREEN seed=1 route-10.json visible 865/1155 (74.9%), matcher 956, wrong 0
+ROUTE seed=1 route-10.json coverage 96/116 (82.8%), wrong 0, toggles 11
+MANEUVER route-10.json 47m Eteläranta coverage 5/5 (100.0%), wrong 0
+MANEUVER route-10.json 79m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-10.json 908m Annankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 1197m Kansakoulukatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-10.json 1432m Runeberginkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-10.json 1479m Malminkatu coverage 4/6 (66.7%), wrong 0
+MANEUVER route-10.json 1644m Salomonkatu coverage 14/15 (93.3%), wrong 0
+MANEUVER route-10.json 1891m Eteläinen Rautatiekatu coverage 15/15 (100.0%), wrong 0
+MANEUVER route-10.json 2004m Fredrikinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 2148m Arkadiankatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-10.json 2228m Aurorankatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=2 route-10.json junctions 35/202 (17.3%), guards 43, violations 0
+SCREEN seed=2 route-10.json visible 875/1155 (75.8%), matcher 943, wrong 0
+ROUTE seed=2 route-10.json coverage 97/116 (83.6%), wrong 0, toggles 10
+MANEUVER route-10.json 47m Eteläranta coverage 5/5 (100.0%), wrong 0
+MANEUVER route-10.json 79m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-10.json 908m Annankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 1197m Kansakoulukatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-10.json 1432m Runeberginkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-10.json 1479m Malminkatu coverage 4/6 (66.7%), wrong 0
+MANEUVER route-10.json 1644m Salomonkatu coverage 14/15 (93.3%), wrong 0
+MANEUVER route-10.json 1891m Eteläinen Rautatiekatu coverage 15/15 (100.0%), wrong 0
+MANEUVER route-10.json 2004m Fredrikinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 2148m Arkadiankatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-10.json 2228m Aurorankatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=3 route-10.json junctions 36/202 (17.8%), guards 44, violations 0
+SCREEN seed=3 route-10.json visible 870/1155 (75.3%), matcher 943, wrong 0
+ROUTE seed=3 route-10.json coverage 97/116 (83.6%), wrong 0, toggles 10
+MANEUVER route-10.json 47m Eteläranta coverage 5/5 (100.0%), wrong 0
+MANEUVER route-10.json 79m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-10.json 908m Annankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 1197m Kansakoulukatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-10.json 1432m Runeberginkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-10.json 1479m Malminkatu coverage 3/6 (50.0%), wrong 0
+MANEUVER route-10.json 1644m Salomonkatu coverage 14/15 (93.3%), wrong 0
+MANEUVER route-10.json 1891m Eteläinen Rautatiekatu coverage 15/15 (100.0%), wrong 0
+MANEUVER route-10.json 2004m Fredrikinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 2148m Arkadiankatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-10.json 2228m Aurorankatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=4 route-10.json junctions 36/202 (17.8%), guards 44, violations 0
+SCREEN seed=4 route-10.json visible 834/1155 (72.2%), matcher 943, wrong 0
+ROUTE seed=4 route-10.json coverage 96/116 (82.8%), wrong 0, toggles 11
+MANEUVER route-10.json 47m Eteläranta coverage 5/5 (100.0%), wrong 0
+MANEUVER route-10.json 79m Pohjoisesplanadi coverage 0/3 (0.0%), wrong 0
+MANEUVER route-10.json 908m Annankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 1197m Kansakoulukatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-10.json 1432m Runeberginkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-10.json 1479m Malminkatu coverage 3/6 (50.0%), wrong 0
+MANEUVER route-10.json 1644m Salomonkatu coverage 14/15 (93.3%), wrong 0
+MANEUVER route-10.json 1891m Eteläinen Rautatiekatu coverage 15/15 (100.0%), wrong 0
+MANEUVER route-10.json 2004m Fredrikinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-10.json 2148m Arkadiankatu coverage 11/13 (84.6%), wrong 0
+MANEUVER route-10.json 2228m Aurorankatu coverage 9/10 (90.0%), wrong 0
+GUARD seed=5 route-10.json junctions 34/202 (16.8%), guards 42, violations 0
+SCREEN seed=5 route-10.json visible 851/1155 (73.7%), matcher 922, wrong 0
+ROUTE seed=5 route-10.json coverage 94/116 (81.0%), wrong 0, toggles 14
+MANEUVER route-11.json 2057m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-11.json 2119m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-11.json 2578m Ehrenströmintie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-11.json 3030m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=1 route-11.json junctions 13/15 (86.7%), guards 26, violations 0
+SCREEN seed=1 route-11.json visible 301/438 (68.7%), matcher 310, wrong 0
+ROUTE seed=1 route-11.json coverage 30/42 (71.4%), wrong 0, toggles 3
+MANEUVER route-11.json 2057m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-11.json 2119m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-11.json 2578m Ehrenströmintie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-11.json 3030m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=2 route-11.json junctions 12/15 (80.0%), guards 24, violations 0
+SCREEN seed=2 route-11.json visible 296/438 (67.6%), matcher 310, wrong 0
+ROUTE seed=2 route-11.json coverage 30/42 (71.4%), wrong 0, toggles 3
+MANEUVER route-11.json 2057m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-11.json 2119m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-11.json 2578m Ehrenströmintie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-11.json 3030m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=3 route-11.json junctions 13/15 (86.7%), guards 26, violations 0
+SCREEN seed=3 route-11.json visible 301/438 (68.7%), matcher 310, wrong 0
+ROUTE seed=3 route-11.json coverage 30/42 (71.4%), wrong 0, toggles 3
+MANEUVER route-11.json 2057m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-11.json 2119m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-11.json 2578m Ehrenströmintie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-11.json 3030m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=4 route-11.json junctions 13/15 (86.7%), guards 26, violations 0
+SCREEN seed=4 route-11.json visible 301/438 (68.7%), matcher 310, wrong 0
+ROUTE seed=4 route-11.json coverage 30/42 (71.4%), wrong 0, toggles 3
+MANEUVER route-11.json 2057m Eteläinen Makasiinikatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-11.json 2119m Eteläranta coverage 7/7 (100.0%), wrong 0
+MANEUVER route-11.json 2578m Ehrenströmintie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-11.json 3030m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=5 route-11.json junctions 12/15 (80.0%), guards 24, violations 0
+SCREEN seed=5 route-11.json visible 301/438 (68.7%), matcher 310, wrong 0
+ROUTE seed=5 route-11.json coverage 30/42 (71.4%), wrong 0, toggles 3
+MANEUVER route-12.json 35m Mannerheimintie coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2396m Uudenmaankatu coverage 9/12 (75.0%), wrong 0
+MANEUVER route-12.json 2446m Yrjönkatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2584m Pieni Roobertinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-12.json 2792m Kasarmikatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=1 route-12.json junctions 24/82 (29.3%), guards 26, violations 0
+SCREEN seed=1 route-12.json visible 425/473 (89.9%), matcher 451, wrong 0
+ROUTE seed=1 route-12.json coverage 43/46 (93.5%), wrong 0, toggles 5
+MANEUVER route-12.json 35m Mannerheimintie coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2396m Uudenmaankatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-12.json 2446m Yrjönkatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2584m Pieni Roobertinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-12.json 2792m Kasarmikatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=2 route-12.json junctions 24/82 (29.3%), guards 26, violations 0
+SCREEN seed=2 route-12.json visible 435/473 (92.0%), matcher 461, wrong 0
+ROUTE seed=2 route-12.json coverage 45/46 (97.8%), wrong 0, toggles 5
+MANEUVER route-12.json 35m Mannerheimintie coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2396m Uudenmaankatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-12.json 2446m Yrjönkatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2584m Pieni Roobertinkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-12.json 2792m Kasarmikatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=3 route-12.json junctions 25/82 (30.5%), guards 28, violations 0
+SCREEN seed=3 route-12.json visible 418/473 (88.4%), matcher 444, wrong 0
+ROUTE seed=3 route-12.json coverage 44/46 (95.7%), wrong 0, toggles 6
+MANEUVER route-12.json 35m Mannerheimintie coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2396m Uudenmaankatu coverage 7/12 (58.3%), wrong 0
+MANEUVER route-12.json 2446m Yrjönkatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2584m Pieni Roobertinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-12.json 2792m Kasarmikatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=4 route-12.json junctions 24/82 (29.3%), guards 26, violations 0
+SCREEN seed=4 route-12.json visible 372/473 (78.6%), matcher 411, wrong 0
+ROUTE seed=4 route-12.json coverage 41/46 (89.1%), wrong 0, toggles 5
+MANEUVER route-12.json 35m Mannerheimintie coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2396m Uudenmaankatu coverage 9/12 (75.0%), wrong 0
+MANEUVER route-12.json 2446m Yrjönkatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-12.json 2584m Pieni Roobertinkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-12.json 2792m Kasarmikatu coverage 12/12 (100.0%), wrong 0
+GUARD seed=5 route-12.json junctions 25/82 (30.5%), guards 28, violations 0
+SCREEN seed=5 route-12.json visible 422/473 (89.2%), matcher 451, wrong 0
+ROUTE seed=5 route-12.json coverage 43/46 (93.5%), wrong 0, toggles 5
+MANEUVER route-13.json 38m Tehtaankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 610m Pyhän Henrikin aukio coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 649m Puistokatu coverage 4/5 (80.0%), wrong 0
+MANEUVER route-13.json 853m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 1668m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-13.json 2723m Tervasaarenkannas coverage 13/13 (100.0%), wrong 0
+GUARD seed=1 route-13.json junctions 14/83 (16.9%), guards 26, violations 0
+SCREEN seed=1 route-13.json visible 562/600 (93.7%), matcher 591, wrong 0
+ROUTE seed=1 route-13.json coverage 60/61 (98.4%), wrong 0, toggles 6
+MANEUVER route-13.json 38m Tehtaankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 610m Pyhän Henrikin aukio coverage 12/13 (92.3%), wrong 0
+MANEUVER route-13.json 649m Puistokatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 853m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 1668m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-13.json 2723m Tervasaarenkannas coverage 13/13 (100.0%), wrong 0
+GUARD seed=2 route-13.json junctions 13/83 (15.7%), guards 25, violations 0
+SCREEN seed=2 route-13.json visible 564/600 (94.0%), matcher 593, wrong 0
+ROUTE seed=2 route-13.json coverage 60/61 (98.4%), wrong 0, toggles 7
+MANEUVER route-13.json 38m Tehtaankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 610m Pyhän Henrikin aukio coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 649m Puistokatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 853m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 1668m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-13.json 2723m Tervasaarenkannas coverage 13/13 (100.0%), wrong 0
+GUARD seed=3 route-13.json junctions 13/83 (15.7%), guards 25, violations 0
+SCREEN seed=3 route-13.json visible 565/600 (94.2%), matcher 594, wrong 0
+ROUTE seed=3 route-13.json coverage 61/61 (100.0%), wrong 0, toggles 5
+MANEUVER route-13.json 38m Tehtaankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 610m Pyhän Henrikin aukio coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 649m Puistokatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 853m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 1668m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-13.json 2723m Tervasaarenkannas coverage 13/13 (100.0%), wrong 0
+GUARD seed=4 route-13.json junctions 14/83 (16.9%), guards 26, violations 0
+SCREEN seed=4 route-13.json visible 552/600 (92.0%), matcher 594, wrong 0
+ROUTE seed=4 route-13.json coverage 61/61 (100.0%), wrong 0, toggles 5
+MANEUVER route-13.json 38m Tehtaankatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 610m Pyhän Henrikin aukio coverage 12/13 (92.3%), wrong 0
+MANEUVER route-13.json 649m Puistokatu coverage 5/5 (100.0%), wrong 0
+MANEUVER route-13.json 853m Laivasillankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-13.json 1668m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-13.json 2723m Tervasaarenkannas coverage 13/13 (100.0%), wrong 0
+GUARD seed=5 route-13.json junctions 13/83 (15.7%), guards 25, violations 0
+SCREEN seed=5 route-13.json visible 564/600 (94.0%), matcher 593, wrong 0
+ROUTE seed=5 route-13.json coverage 60/61 (98.4%), wrong 0, toggles 7
+MANEUVER route-14.json 696m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 1490m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4178m Vilhonvuorenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4603m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4922m Aallonhalkoja coverage 13/13 (100.0%), wrong 0
+GUARD seed=1 route-14.json junctions 21/42 (50.0%), guards 41, violations 0
+SCREEN seed=1 route-14.json visible 590/613 (96.2%), matcher 607, wrong 0
+ROUTE seed=1 route-14.json coverage 61/61 (100.0%), wrong 0, toggles 5
+MANEUVER route-14.json 696m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 1490m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4178m Vilhonvuorenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4603m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4922m Aallonhalkoja coverage 13/13 (100.0%), wrong 0
+GUARD seed=2 route-14.json junctions 21/42 (50.0%), guards 41, violations 0
+SCREEN seed=2 route-14.json visible 592/613 (96.6%), matcher 607, wrong 0
+ROUTE seed=2 route-14.json coverage 61/61 (100.0%), wrong 0, toggles 5
+MANEUVER route-14.json 696m Laivasillankatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-14.json 1490m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4178m Vilhonvuorenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4603m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4922m Aallonhalkoja coverage 13/13 (100.0%), wrong 0
+GUARD seed=3 route-14.json junctions 21/42 (50.0%), guards 41, violations 0
+SCREEN seed=3 route-14.json visible 590/613 (96.2%), matcher 605, wrong 0
+ROUTE seed=3 route-14.json coverage 60/61 (98.4%), wrong 0, toggles 6
+MANEUVER route-14.json 696m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 1490m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4178m Vilhonvuorenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4603m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4922m Aallonhalkoja coverage 13/13 (100.0%), wrong 0
+GUARD seed=4 route-14.json junctions 21/42 (50.0%), guards 41, violations 0
+SCREEN seed=4 route-14.json visible 592/613 (96.6%), matcher 607, wrong 0
+ROUTE seed=4 route-14.json coverage 61/61 (100.0%), wrong 0, toggles 5
+MANEUVER route-14.json 696m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 1490m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4178m Vilhonvuorenkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-14.json 4603m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-14.json 4922m Aallonhalkoja coverage 13/13 (100.0%), wrong 0
+GUARD seed=5 route-14.json junctions 21/42 (50.0%), guards 41, violations 0
+SCREEN seed=5 route-14.json visible 585/613 (95.4%), matcher 600, wrong 0
+ROUTE seed=5 route-14.json coverage 60/61 (98.4%), wrong 0, toggles 6
+MANEUVER route-15.json 131m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-15.json 377m Sörnäisten rantatie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-15.json 1219m Tervasaarenkannas coverage 0/12 (0.0%), wrong 0
+GUARD seed=1 route-15.json junctions 0/34 (0.0%), guards 0, violations 0
+SCREEN seed=1 route-15.json visible 121/364 (33.2%), matcher 124, wrong 0
+ROUTE seed=1 route-15.json coverage 13/37 (35.1%), wrong 0, toggles 1
+MANEUVER route-15.json 131m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-15.json 377m Sörnäisten rantatie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-15.json 1219m Tervasaarenkannas coverage 0/12 (0.0%), wrong 0
+GUARD seed=2 route-15.json junctions 0/34 (0.0%), guards 0, violations 0
+SCREEN seed=2 route-15.json visible 121/364 (33.2%), matcher 124, wrong 0
+ROUTE seed=2 route-15.json coverage 13/37 (35.1%), wrong 0, toggles 1
+MANEUVER route-15.json 131m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-15.json 377m Sörnäisten rantatie coverage 12/13 (92.3%), wrong 0
+MANEUVER route-15.json 1219m Tervasaarenkannas coverage 0/12 (0.0%), wrong 0
+GUARD seed=3 route-15.json junctions 0/34 (0.0%), guards 0, violations 0
+SCREEN seed=3 route-15.json visible 117/364 (32.1%), matcher 120, wrong 0
+ROUTE seed=3 route-15.json coverage 12/37 (32.4%), wrong 0, toggles 2
+MANEUVER route-15.json 131m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-15.json 377m Sörnäisten rantatie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-15.json 1219m Tervasaarenkannas coverage 0/12 (0.0%), wrong 0
+GUARD seed=4 route-15.json junctions 0/34 (0.0%), guards 0, violations 0
+SCREEN seed=4 route-15.json visible 121/364 (33.2%), matcher 124, wrong 0
+ROUTE seed=4 route-15.json coverage 13/37 (35.1%), wrong 0, toggles 1
+MANEUVER route-15.json 131m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-15.json 377m Sörnäisten rantatie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-15.json 1219m Tervasaarenkannas coverage 0/12 (0.0%), wrong 0
+GUARD seed=5 route-15.json junctions 0/34 (0.0%), guards 0, violations 0
+SCREEN seed=5 route-15.json visible 121/364 (33.2%), matcher 124, wrong 0
+ROUTE seed=5 route-15.json coverage 13/37 (35.1%), wrong 0, toggles 1
+MANEUVER route-16.json 10m Arkadiankatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-16.json 111m Mechelininkatu coverage 7/13 (53.8%), wrong 0
+MANEUVER route-16.json 343m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 586m Runeberginkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-16.json 2308m Helsinginkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-16.json 3772m Pääskylänkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4121m Sörnäisten rantatie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4362m Vilhonvuorenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-16.json 4810m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4958m Sompasaarenlaituri coverage 13/13 (100.0%), wrong 0
+GUARD seed=1 route-16.json junctions 20/60 (33.3%), guards 37, violations 0
+SCREEN seed=1 route-16.json visible 871/1104 (78.9%), matcher 898, wrong 0
+ROUTE seed=1 route-16.json coverage 90/111 (81.1%), wrong 0, toggles 11
+MANEUVER route-16.json 10m Arkadiankatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-16.json 111m Mechelininkatu coverage 7/13 (53.8%), wrong 0
+MANEUVER route-16.json 343m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 586m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 2308m Helsinginkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-16.json 3772m Pääskylänkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4121m Sörnäisten rantatie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4362m Vilhonvuorenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-16.json 4810m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4958m Sompasaarenlaituri coverage 13/13 (100.0%), wrong 0
+GUARD seed=2 route-16.json junctions 20/60 (33.3%), guards 37, violations 0
+SCREEN seed=2 route-16.json visible 864/1104 (78.3%), matcher 901, wrong 0
+ROUTE seed=2 route-16.json coverage 91/111 (82.0%), wrong 0, toggles 10
+MANEUVER route-16.json 10m Arkadiankatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-16.json 111m Mechelininkatu coverage 7/13 (53.8%), wrong 0
+MANEUVER route-16.json 343m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 586m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 2308m Helsinginkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-16.json 3772m Pääskylänkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4121m Sörnäisten rantatie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4362m Vilhonvuorenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-16.json 4810m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4958m Sompasaarenlaituri coverage 13/13 (100.0%), wrong 0
+GUARD seed=3 route-16.json junctions 20/60 (33.3%), guards 37, violations 0
+SCREEN seed=3 route-16.json visible 819/1104 (74.2%), matcher 901, wrong 0
+ROUTE seed=3 route-16.json coverage 91/111 (82.0%), wrong 0, toggles 10
+MANEUVER route-16.json 10m Arkadiankatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-16.json 111m Mechelininkatu coverage 8/13 (61.5%), wrong 0
+MANEUVER route-16.json 343m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 586m Runeberginkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-16.json 2308m Helsinginkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-16.json 3772m Pääskylänkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4121m Sörnäisten rantatie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4362m Vilhonvuorenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-16.json 4810m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4958m Sompasaarenlaituri coverage 13/13 (100.0%), wrong 0
+GUARD seed=4 route-16.json junctions 19/60 (31.7%), guards 35, violations 0
+SCREEN seed=4 route-16.json visible 870/1104 (78.8%), matcher 901, wrong 0
+ROUTE seed=4 route-16.json coverage 91/111 (82.0%), wrong 0, toggles 12
+MANEUVER route-16.json 10m Arkadiankatu coverage 0/2 (0.0%), wrong 0
+MANEUVER route-16.json 111m Mechelininkatu coverage 8/13 (61.5%), wrong 0
+MANEUVER route-16.json 343m Caloniuksenkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 586m Runeberginkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 2308m Helsinginkatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-16.json 3772m Pääskylänkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4121m Sörnäisten rantatie coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4362m Vilhonvuorenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-16.json 4810m Parrulaituri coverage 12/12 (100.0%), wrong 0
+MANEUVER route-16.json 4958m Sompasaarenlaituri coverage 13/13 (100.0%), wrong 0
+GUARD seed=5 route-16.json junctions 20/60 (33.3%), guards 37, violations 0
+SCREEN seed=5 route-16.json visible 860/1104 (77.9%), matcher 911, wrong 0
+ROUTE seed=5 route-16.json coverage 92/111 (82.9%), wrong 0, toggles 10
+MANEUVER route-17.json 941m Meritullintori coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 2512m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-17.json 2768m Hämeentie coverage 8/11 (72.7%), wrong 0
+MANEUVER route-17.json 2897m Neljäs linja coverage 12/13 (92.3%), wrong 0
+MANEUVER route-17.json 3472m Castréninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 3530m Kirstinkatu coverage 6/6 (100.0%), wrong 0
+MANEUVER route-17.json 3665m Helsinginkatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=1 route-17.json junctions 29/143 (20.3%), guards 43, violations 0
+SCREEN seed=1 route-17.json visible 565/786 (71.9%), matcher 618, wrong 0
+ROUTE seed=1 route-17.json coverage 62/78 (79.5%), wrong 0, toggles 8
+MANEUVER route-17.json 941m Meritullintori coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 2512m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-17.json 2768m Hämeentie coverage 10/11 (90.9%), wrong 0
+MANEUVER route-17.json 2897m Neljäs linja coverage 12/13 (92.3%), wrong 0
+MANEUVER route-17.json 3472m Castréninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 3530m Kirstinkatu coverage 6/6 (100.0%), wrong 0
+MANEUVER route-17.json 3665m Helsinginkatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=2 route-17.json junctions 28/143 (19.6%), guards 41, violations 0
+SCREEN seed=2 route-17.json visible 595/786 (75.7%), matcher 638, wrong 0
+ROUTE seed=2 route-17.json coverage 64/78 (82.1%), wrong 0, toggles 8
+MANEUVER route-17.json 941m Meritullintori coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 2512m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-17.json 2768m Hämeentie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-17.json 2897m Neljäs linja coverage 12/13 (92.3%), wrong 0
+MANEUVER route-17.json 3472m Castréninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 3530m Kirstinkatu coverage 6/6 (100.0%), wrong 0
+MANEUVER route-17.json 3665m Helsinginkatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=3 route-17.json junctions 28/143 (19.6%), guards 41, violations 0
+SCREEN seed=3 route-17.json visible 598/786 (76.1%), matcher 648, wrong 0
+ROUTE seed=3 route-17.json coverage 65/78 (83.3%), wrong 0, toggles 6
+MANEUVER route-17.json 941m Meritullintori coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 2512m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-17.json 2768m Hämeentie coverage 6/11 (54.5%), wrong 0
+MANEUVER route-17.json 2897m Neljäs linja coverage 12/13 (92.3%), wrong 0
+MANEUVER route-17.json 3472m Castréninkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 3530m Kirstinkatu coverage 6/6 (100.0%), wrong 0
+MANEUVER route-17.json 3665m Helsinginkatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=4 route-17.json junctions 28/143 (19.6%), guards 41, violations 0
+SCREEN seed=4 route-17.json visible 544/786 (69.2%), matcher 598, wrong 0
+ROUTE seed=4 route-17.json coverage 60/78 (76.9%), wrong 0, toggles 8
+MANEUVER route-17.json 941m Meritullintori coverage 13/13 (100.0%), wrong 0
+MANEUVER route-17.json 2512m Haapaniemenkatu coverage 0/12 (0.0%), wrong 0
+MANEUVER route-17.json 2768m Hämeentie coverage 9/11 (81.8%), wrong 0
+MANEUVER route-17.json 2897m Neljäs linja coverage 12/13 (92.3%), wrong 0
+MANEUVER route-17.json 3472m Castréninkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-17.json 3530m Kirstinkatu coverage 6/6 (100.0%), wrong 0
+MANEUVER route-17.json 3665m Helsinginkatu coverage 10/10 (100.0%), wrong 0
+GUARD seed=5 route-17.json junctions 29/143 (20.3%), guards 43, violations 0
+SCREEN seed=5 route-17.json visible 588/786 (74.8%), matcher 628, wrong 0
+ROUTE seed=5 route-17.json coverage 62/78 (79.5%), wrong 0, toggles 8
+MANEUVER route-18.json 700m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-18.json 933m Tehtaankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-18.json 1636m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=1 route-18.json junctions 18/32 (56.3%), guards 18, violations 0
+SCREEN seed=1 route-18.json visible 239/377 (63.4%), matcher 252, wrong 0
+ROUTE seed=1 route-18.json coverage 25/37 (67.6%), wrong 0, toggles 2
+MANEUVER route-18.json 700m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-18.json 933m Tehtaankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-18.json 1636m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=2 route-18.json junctions 19/32 (59.4%), guards 19, violations 0
+SCREEN seed=2 route-18.json visible 246/377 (65.3%), matcher 252, wrong 0
+ROUTE seed=2 route-18.json coverage 25/37 (67.6%), wrong 0, toggles 2
+MANEUVER route-18.json 700m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-18.json 933m Tehtaankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-18.json 1636m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=3 route-18.json junctions 18/32 (56.3%), guards 18, violations 0
+SCREEN seed=3 route-18.json visible 246/377 (65.3%), matcher 252, wrong 0
+ROUTE seed=3 route-18.json coverage 25/37 (67.6%), wrong 0, toggles 2
+MANEUVER route-18.json 700m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-18.json 933m Tehtaankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-18.json 1636m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=4 route-18.json junctions 18/32 (56.3%), guards 18, violations 0
+SCREEN seed=4 route-18.json visible 246/377 (65.3%), matcher 252, wrong 0
+ROUTE seed=4 route-18.json coverage 25/37 (67.6%), wrong 0, toggles 2
+MANEUVER route-18.json 700m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-18.json 933m Tehtaankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-18.json 1636m  coverage 0/12 (0.0%), wrong 0
+GUARD seed=5 route-18.json junctions 18/32 (56.3%), guards 18, violations 0
+SCREEN seed=5 route-18.json visible 239/377 (63.4%), matcher 252, wrong 0
+ROUTE seed=5 route-18.json coverage 25/37 (67.6%), wrong 0, toggles 2
+MANEUVER route-19.json 116m Satamakatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-19.json 181m Kanavakatu coverage 8/8 (100.0%), wrong 0
+MANEUVER route-19.json 193m Satamakatu coverage 0/1 (0.0%), wrong 0
+MANEUVER route-19.json 242m Katajanokanlaituri coverage 6/6 (100.0%), wrong 0
+MANEUVER route-19.json 381m  coverage 14/14 (100.0%), wrong 0
+MANEUVER route-19.json 426m  coverage 6/6 (100.0%), wrong 0
+GUARD seed=1 route-19.json junctions 11/75 (14.7%), guards 16, violations 0
+SCREEN seed=1 route-19.json visible 382/460 (83.0%), matcher 443, wrong 0
+ROUTE seed=1 route-19.json coverage 45/46 (97.8%), wrong 0, toggles 5
+MANEUVER route-19.json 116m Satamakatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-19.json 181m Kanavakatu coverage 8/8 (100.0%), wrong 0
+MANEUVER route-19.json 193m Satamakatu coverage 0/1 (0.0%), wrong 0
+MANEUVER route-19.json 242m Katajanokanlaituri coverage 6/6 (100.0%), wrong 0
+MANEUVER route-19.json 381m  coverage 14/14 (100.0%), wrong 0
+MANEUVER route-19.json 426m  coverage 6/6 (100.0%), wrong 0
+GUARD seed=2 route-19.json junctions 11/75 (14.7%), guards 16, violations 0
+SCREEN seed=2 route-19.json visible 345/460 (75.0%), matcher 443, wrong 0
+ROUTE seed=2 route-19.json coverage 45/46 (97.8%), wrong 0, toggles 5
+MANEUVER route-19.json 116m Satamakatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-19.json 181m Kanavakatu coverage 8/8 (100.0%), wrong 0
+MANEUVER route-19.json 193m Satamakatu coverage 0/1 (0.0%), wrong 0
+MANEUVER route-19.json 242m Katajanokanlaituri coverage 6/6 (100.0%), wrong 0
+MANEUVER route-19.json 381m  coverage 13/14 (92.9%), wrong 0
+MANEUVER route-19.json 426m  coverage 6/6 (100.0%), wrong 0
+GUARD seed=3 route-19.json junctions 10/75 (13.3%), guards 15, violations 0
+SCREEN seed=3 route-19.json visible 355/460 (77.2%), matcher 433, wrong 0
+ROUTE seed=3 route-19.json coverage 44/46 (95.7%), wrong 0, toggles 7
+MANEUVER route-19.json 116m Satamakatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-19.json 181m Kanavakatu coverage 8/8 (100.0%), wrong 0
+MANEUVER route-19.json 193m Satamakatu coverage 0/1 (0.0%), wrong 0
+MANEUVER route-19.json 242m Katajanokanlaituri coverage 5/6 (83.3%), wrong 0
+MANEUVER route-19.json 381m  coverage 13/14 (92.9%), wrong 0
+MANEUVER route-19.json 426m  coverage 6/6 (100.0%), wrong 0
+GUARD seed=4 route-19.json junctions 10/75 (13.3%), guards 15, violations 0
+SCREEN seed=4 route-19.json visible 375/460 (81.5%), matcher 426, wrong 0
+ROUTE seed=4 route-19.json coverage 43/46 (93.5%), wrong 0, toggles 8
+MANEUVER route-19.json 116m Satamakatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-19.json 181m Kanavakatu coverage 7/8 (87.5%), wrong 0
+MANEUVER route-19.json 193m Satamakatu coverage 0/1 (0.0%), wrong 0
+MANEUVER route-19.json 242m Katajanokanlaituri coverage 6/6 (100.0%), wrong 0
+MANEUVER route-19.json 381m  coverage 13/14 (92.9%), wrong 0
+MANEUVER route-19.json 426m  coverage 6/6 (100.0%), wrong 0
+GUARD seed=5 route-19.json junctions 11/75 (14.7%), guards 16, violations 0
+SCREEN seed=5 route-19.json visible 380/460 (82.6%), matcher 438, wrong 0
+ROUTE seed=5 route-19.json coverage 43/46 (93.5%), wrong 0, toggles 7
+MANEUVER route-20.json 182m  coverage 13/13 (100.0%), wrong 0
+MANEUVER route-20.json 220m  coverage 5/6 (83.3%), wrong 0
+MANEUVER route-20.json 3099m  coverage 0/18 (0.0%), wrong 0
+MANEUVER route-20.json 3174m Pohjoisesplanadi coverage 7/7 (100.0%), wrong 0
+MANEUVER route-20.json 3505m Fabianinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-20.json 3534m Fabianinkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-20.json 3635m Aleksanterinkatu coverage 9/9 (100.0%), wrong 0
+MANEUVER route-20.json 3952m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-20.json 3997m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=1 route-20.json junctions 17/126 (13.5%), guards 32, violations 0
+SCREEN seed=1 route-20.json visible 606/874 (69.3%), matcher 630, wrong 0
+ROUTE seed=1 route-20.json coverage 62/87 (71.3%), wrong 0, toggles 7
+MANEUVER route-20.json 182m  coverage 13/13 (100.0%), wrong 0
+MANEUVER route-20.json 220m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-20.json 3099m  coverage 0/18 (0.0%), wrong 0
+MANEUVER route-20.json 3174m Pohjoisesplanadi coverage 7/7 (100.0%), wrong 0
+MANEUVER route-20.json 3505m Fabianinkatu coverage 11/13 (84.6%), wrong 0
+MANEUVER route-20.json 3534m Fabianinkatu coverage 2/3 (66.7%), wrong 0
+MANEUVER route-20.json 3635m Aleksanterinkatu coverage 9/9 (100.0%), wrong 0
+MANEUVER route-20.json 3952m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-20.json 3997m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=2 route-20.json junctions 17/126 (13.5%), guards 29, violations 0
+SCREEN seed=2 route-20.json visible 592/874 (67.7%), matcher 620, wrong 0
+ROUTE seed=2 route-20.json coverage 60/87 (69.0%), wrong 0, toggles 8
+MANEUVER route-20.json 182m  coverage 13/13 (100.0%), wrong 0
+MANEUVER route-20.json 220m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-20.json 3099m  coverage 0/18 (0.0%), wrong 0
+MANEUVER route-20.json 3174m Pohjoisesplanadi coverage 7/7 (100.0%), wrong 0
+MANEUVER route-20.json 3505m Fabianinkatu coverage 11/13 (84.6%), wrong 0
+MANEUVER route-20.json 3534m Fabianinkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-20.json 3635m Aleksanterinkatu coverage 9/9 (100.0%), wrong 0
+MANEUVER route-20.json 3952m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-20.json 3997m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=3 route-20.json junctions 17/126 (13.5%), guards 29, violations 0
+SCREEN seed=3 route-20.json visible 586/874 (67.0%), matcher 623, wrong 0
+ROUTE seed=3 route-20.json coverage 61/87 (70.1%), wrong 0, toggles 6
+MANEUVER route-20.json 182m  coverage 13/13 (100.0%), wrong 0
+MANEUVER route-20.json 220m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-20.json 3099m  coverage 0/18 (0.0%), wrong 0
+MANEUVER route-20.json 3174m Pohjoisesplanadi coverage 7/7 (100.0%), wrong 0
+MANEUVER route-20.json 3505m Fabianinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-20.json 3534m Fabianinkatu coverage 2/3 (66.7%), wrong 0
+MANEUVER route-20.json 3635m Aleksanterinkatu coverage 9/9 (100.0%), wrong 0
+MANEUVER route-20.json 3952m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-20.json 3997m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=4 route-20.json junctions 17/126 (13.5%), guards 31, violations 0
+SCREEN seed=4 route-20.json visible 597/874 (68.3%), matcher 630, wrong 0
+ROUTE seed=4 route-20.json coverage 62/87 (71.3%), wrong 0, toggles 8
+MANEUVER route-20.json 182m  coverage 12/13 (92.3%), wrong 0
+MANEUVER route-20.json 220m  coverage 5/6 (83.3%), wrong 0
+MANEUVER route-20.json 3099m  coverage 0/18 (0.0%), wrong 0
+MANEUVER route-20.json 3174m Pohjoisesplanadi coverage 7/7 (100.0%), wrong 0
+MANEUVER route-20.json 3505m Fabianinkatu coverage 11/13 (84.6%), wrong 0
+MANEUVER route-20.json 3534m Fabianinkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-20.json 3635m Aleksanterinkatu coverage 9/9 (100.0%), wrong 0
+MANEUVER route-20.json 3952m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-20.json 3997m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=5 route-20.json junctions 17/126 (13.5%), guards 30, violations 0
+SCREEN seed=5 route-20.json visible 549/874 (62.8%), matcher 610, wrong 0
+ROUTE seed=5 route-20.json coverage 59/87 (67.8%), wrong 0, toggles 11
+MANEUVER route-21.json 322m Pitkäsilta coverage 18/19 (94.7%), wrong 0
+MANEUVER route-21.json 1233m Aleksanterinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-21.json 1457m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1582m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1597m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-21.json 1672m  coverage 8/8 (100.0%), wrong 0
+MANEUVER route-21.json 4586m  coverage 10/17 (58.8%), wrong 0
+MANEUVER route-21.json 4666m Pikku mustasaaren silta coverage 7/7 (100.0%), wrong 0
+GUARD seed=1 route-21.json junctions 23/135 (17.0%), guards 26, violations 0
+SCREEN seed=1 route-21.json visible 736/896 (82.1%), matcher 798, wrong 0
+ROUTE seed=1 route-21.json coverage 80/90 (88.9%), wrong 0, toggles 9
+MANEUVER route-21.json 322m Pitkäsilta coverage 19/19 (100.0%), wrong 0
+MANEUVER route-21.json 1233m Aleksanterinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-21.json 1457m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1582m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1597m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-21.json 1672m  coverage 8/8 (100.0%), wrong 0
+MANEUVER route-21.json 4586m  coverage 6/17 (35.3%), wrong 0
+MANEUVER route-21.json 4666m Pikku mustasaaren silta coverage 7/7 (100.0%), wrong 0
+GUARD seed=2 route-21.json junctions 23/135 (17.0%), guards 27, violations 0
+SCREEN seed=2 route-21.json visible 729/896 (81.4%), matcher 760, wrong 0
+ROUTE seed=2 route-21.json coverage 77/90 (85.6%), wrong 0, toggles 8
+MANEUVER route-21.json 322m Pitkäsilta coverage 18/19 (94.7%), wrong 0
+MANEUVER route-21.json 1233m Aleksanterinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-21.json 1457m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1582m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1597m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-21.json 1672m  coverage 8/8 (100.0%), wrong 0
+MANEUVER route-21.json 4586m  coverage 7/17 (41.2%), wrong 0
+MANEUVER route-21.json 4666m Pikku mustasaaren silta coverage 7/7 (100.0%), wrong 0
+GUARD seed=3 route-21.json junctions 24/135 (17.8%), guards 28, violations 0
+SCREEN seed=3 route-21.json visible 715/896 (79.8%), matcher 768, wrong 0
+ROUTE seed=3 route-21.json coverage 77/90 (85.6%), wrong 0, toggles 11
+MANEUVER route-21.json 322m Pitkäsilta coverage 18/19 (94.7%), wrong 0
+MANEUVER route-21.json 1233m Aleksanterinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-21.json 1457m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1582m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1597m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-21.json 1672m  coverage 7/8 (87.5%), wrong 0
+MANEUVER route-21.json 4586m  coverage 7/17 (41.2%), wrong 0
+MANEUVER route-21.json 4666m Pikku mustasaaren silta coverage 7/7 (100.0%), wrong 0
+GUARD seed=4 route-21.json junctions 24/135 (17.8%), guards 28, violations 0
+SCREEN seed=4 route-21.json visible 720/896 (80.4%), matcher 768, wrong 0
+ROUTE seed=4 route-21.json coverage 76/90 (84.4%), wrong 0, toggles 9
+MANEUVER route-21.json 322m Pitkäsilta coverage 18/19 (94.7%), wrong 0
+MANEUVER route-21.json 1233m Aleksanterinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-21.json 1457m Helenankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1582m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-21.json 1597m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-21.json 1672m  coverage 8/8 (100.0%), wrong 0
+MANEUVER route-21.json 4586m  coverage 7/17 (41.2%), wrong 0
+MANEUVER route-21.json 4666m Pikku mustasaaren silta coverage 7/7 (100.0%), wrong 0
+GUARD seed=5 route-21.json junctions 23/135 (17.0%), guards 27, violations 0
+SCREEN seed=5 route-21.json visible 718/896 (80.1%), matcher 768, wrong 0
+ROUTE seed=5 route-21.json coverage 77/90 (85.6%), wrong 0, toggles 11
+MANEUVER route-22.json 53m Mannerheimintie coverage 7/7 (100.0%), wrong 0
+MANEUVER route-22.json 117m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-22.json 374m Oopperankuja coverage 15/15 (100.0%), wrong 0
+MANEUVER route-22.json 482m Helsinginkatu coverage 2/7 (28.6%), wrong 0
+MANEUVER route-22.json 641m Mannerheimintie coverage 11/14 (78.6%), wrong 0
+MANEUVER route-22.json 2464m Lönnrotinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-22.json 2885m Fredrikinkatu coverage 12/13 (92.3%), wrong 0
+GUARD seed=1 route-22.json junctions 0/10 (0.0%), guards 22, violations 0
+SCREEN seed=1 route-22.json visible 579/738 (78.5%), matcher 652, wrong 0
+ROUTE seed=1 route-22.json coverage 66/75 (88.0%), wrong 0, toggles 10
+MANEUVER route-22.json 53m Mannerheimintie coverage 7/7 (100.0%), wrong 0
+MANEUVER route-22.json 117m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-22.json 374m Oopperankuja coverage 14/15 (93.3%), wrong 0
+MANEUVER route-22.json 482m Helsinginkatu coverage 1/7 (14.3%), wrong 0
+MANEUVER route-22.json 641m Mannerheimintie coverage 10/14 (71.4%), wrong 0
+MANEUVER route-22.json 2464m Lönnrotinkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-22.json 2885m Fredrikinkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=2 route-22.json junctions 0/10 (0.0%), guards 21, violations 0
+SCREEN seed=2 route-22.json visible 543/738 (73.6%), matcher 624, wrong 0
+ROUTE seed=2 route-22.json coverage 63/75 (84.0%), wrong 0, toggles 13
+MANEUVER route-22.json 53m Mannerheimintie coverage 7/7 (100.0%), wrong 0
+MANEUVER route-22.json 117m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-22.json 374m Oopperankuja coverage 15/15 (100.0%), wrong 0
+MANEUVER route-22.json 482m Helsinginkatu coverage 3/7 (42.9%), wrong 0
+MANEUVER route-22.json 641m Mannerheimintie coverage 11/14 (78.6%), wrong 0
+MANEUVER route-22.json 2464m Lönnrotinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-22.json 2885m Fredrikinkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=3 route-22.json junctions 0/10 (0.0%), guards 21, violations 0
+SCREEN seed=3 route-22.json visible 561/738 (76.0%), matcher 652, wrong 0
+ROUTE seed=3 route-22.json coverage 68/75 (90.7%), wrong 0, toggles 11
+MANEUVER route-22.json 53m Mannerheimintie coverage 7/7 (100.0%), wrong 0
+MANEUVER route-22.json 117m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-22.json 374m Oopperankuja coverage 14/15 (93.3%), wrong 0
+MANEUVER route-22.json 482m Helsinginkatu coverage 2/7 (28.6%), wrong 0
+MANEUVER route-22.json 641m Mannerheimintie coverage 12/14 (85.7%), wrong 0
+MANEUVER route-22.json 2464m Lönnrotinkatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-22.json 2885m Fredrikinkatu coverage 12/13 (92.3%), wrong 0
+GUARD seed=4 route-22.json junctions 0/10 (0.0%), guards 22, violations 0
+SCREEN seed=4 route-22.json visible 528/738 (71.5%), matcher 638, wrong 0
+ROUTE seed=4 route-22.json coverage 65/75 (86.7%), wrong 0, toggles 14
+MANEUVER route-22.json 53m Mannerheimintie coverage 7/7 (100.0%), wrong 0
+MANEUVER route-22.json 117m  coverage 6/6 (100.0%), wrong 0
+MANEUVER route-22.json 374m Oopperankuja coverage 14/15 (93.3%), wrong 0
+MANEUVER route-22.json 482m Helsinginkatu coverage 2/7 (28.6%), wrong 0
+MANEUVER route-22.json 641m Mannerheimintie coverage 10/14 (71.4%), wrong 0
+MANEUVER route-22.json 2464m Lönnrotinkatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-22.json 2885m Fredrikinkatu coverage 13/13 (100.0%), wrong 0
+GUARD seed=5 route-22.json junctions 0/10 (0.0%), guards 20, violations 0
+SCREEN seed=5 route-22.json visible 561/738 (76.0%), matcher 634, wrong 0
+ROUTE seed=5 route-22.json coverage 65/75 (86.7%), wrong 0, toggles 11
+MANEUVER route-23.json 928m Mikonkatu coverage 11/12 (91.7%), wrong 0
+MANEUVER route-23.json 1338m Kaivokatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-23.json 1716m Annankatu coverage 10/13 (76.9%), wrong 0
+MANEUVER route-23.json 1746m Kansakoulukatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 1982m Malminrinne coverage 0/12 (0.0%), wrong 0
+MANEUVER route-23.json 2117m Ruoholahdenkatu coverage 9/14 (64.3%), wrong 0
+MANEUVER route-23.json 2145m Lapinlahdenkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 2619m Pohjoinen Rautatiekatu coverage 11/13 (84.6%), wrong 0
+MANEUVER route-23.json 2673m Mechelininkatu coverage 6/8 (75.0%), wrong 0
+GUARD seed=1 route-23.json junctions 0/45 (0.0%), guards 11, violations 0
+SCREEN seed=1 route-23.json visible 557/901 (61.8%), matcher 634, wrong 0
+ROUTE seed=1 route-23.json coverage 64/89 (71.9%), wrong 0, toggles 14
+MANEUVER route-23.json 928m Mikonkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-23.json 1338m Kaivokatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-23.json 1716m Annankatu coverage 10/13 (76.9%), wrong 0
+MANEUVER route-23.json 1746m Kansakoulukatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 1982m Malminrinne coverage 0/12 (0.0%), wrong 0
+MANEUVER route-23.json 2117m Ruoholahdenkatu coverage 9/14 (64.3%), wrong 0
+MANEUVER route-23.json 2145m Lapinlahdenkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 2619m Pohjoinen Rautatiekatu coverage 10/13 (76.9%), wrong 0
+MANEUVER route-23.json 2673m Mechelininkatu coverage 6/8 (75.0%), wrong 0
+GUARD seed=2 route-23.json junctions 0/45 (0.0%), guards 12, violations 0
+SCREEN seed=2 route-23.json visible 574/901 (63.7%), matcher 655, wrong 0
+ROUTE seed=2 route-23.json coverage 64/89 (71.9%), wrong 0, toggles 10
+MANEUVER route-23.json 928m Mikonkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-23.json 1338m Kaivokatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-23.json 1716m Annankatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-23.json 1746m Kansakoulukatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 1982m Malminrinne coverage 0/12 (0.0%), wrong 0
+MANEUVER route-23.json 2117m Ruoholahdenkatu coverage 9/14 (64.3%), wrong 0
+MANEUVER route-23.json 2145m Lapinlahdenkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 2619m Pohjoinen Rautatiekatu coverage 10/13 (76.9%), wrong 0
+MANEUVER route-23.json 2673m Mechelininkatu coverage 6/8 (75.0%), wrong 0
+GUARD seed=3 route-23.json junctions 0/45 (0.0%), guards 13, violations 0
+SCREEN seed=3 route-23.json visible 556/901 (61.7%), matcher 652, wrong 0
+ROUTE seed=3 route-23.json coverage 66/89 (74.2%), wrong 0, toggles 11
+MANEUVER route-23.json 928m Mikonkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-23.json 1338m Kaivokatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-23.json 1716m Annankatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-23.json 1746m Kansakoulukatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 1982m Malminrinne coverage 0/12 (0.0%), wrong 0
+MANEUVER route-23.json 2117m Ruoholahdenkatu coverage 8/14 (57.1%), wrong 0
+MANEUVER route-23.json 2145m Lapinlahdenkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 2619m Pohjoinen Rautatiekatu coverage 10/13 (76.9%), wrong 0
+MANEUVER route-23.json 2673m Mechelininkatu coverage 6/8 (75.0%), wrong 0
+GUARD seed=4 route-23.json junctions 0/45 (0.0%), guards 14, violations 0
+SCREEN seed=4 route-23.json visible 587/901 (65.1%), matcher 654, wrong 0
+ROUTE seed=4 route-23.json coverage 65/89 (73.0%), wrong 0, toggles 14
+MANEUVER route-23.json 928m Mikonkatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-23.json 1338m Kaivokatu coverage 11/11 (100.0%), wrong 0
+MANEUVER route-23.json 1716m Annankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-23.json 1746m Kansakoulukatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 1982m Malminrinne coverage 0/12 (0.0%), wrong 0
+MANEUVER route-23.json 2117m Ruoholahdenkatu coverage 9/14 (64.3%), wrong 0
+MANEUVER route-23.json 2145m Lapinlahdenkatu coverage 3/3 (100.0%), wrong 0
+MANEUVER route-23.json 2619m Pohjoinen Rautatiekatu coverage 12/13 (92.3%), wrong 0
+MANEUVER route-23.json 2673m Mechelininkatu coverage 6/8 (75.0%), wrong 0
+GUARD seed=5 route-23.json junctions 0/45 (0.0%), guards 14, violations 0
+SCREEN seed=5 route-23.json visible 621/901 (68.9%), matcher 692, wrong 0
+ROUTE seed=5 route-23.json coverage 69/89 (77.5%), wrong 0, toggles 9
+MANEUVER route-24.json 46m Annankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-24.json 218m Kalevankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1109m Ruoholahdenranta coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1134m Jätkäsaarenlaituri coverage 3/3 (100.0%), wrong 0
+GUARD seed=1 route-24.json junctions 28/54 (51.9%), guards 44, violations 0
+SCREEN seed=1 route-24.json visible 281/369 (76.2%), matcher 290, wrong 0
+ROUTE seed=1 route-24.json coverage 29/37 (78.4%), wrong 0, toggles 3
+MANEUVER route-24.json 46m Annankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-24.json 218m Kalevankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1109m Ruoholahdenranta coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1134m Jätkäsaarenlaituri coverage 3/3 (100.0%), wrong 0
+GUARD seed=2 route-24.json junctions 29/54 (53.7%), guards 46, violations 0
+SCREEN seed=2 route-24.json visible 281/369 (76.2%), matcher 290, wrong 0
+ROUTE seed=2 route-24.json coverage 29/37 (78.4%), wrong 0, toggles 3
+MANEUVER route-24.json 46m Annankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-24.json 218m Kalevankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1109m Ruoholahdenranta coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1134m Jätkäsaarenlaituri coverage 3/3 (100.0%), wrong 0
+GUARD seed=3 route-24.json junctions 29/54 (53.7%), guards 46, violations 0
+SCREEN seed=3 route-24.json visible 281/369 (76.2%), matcher 290, wrong 0
+ROUTE seed=3 route-24.json coverage 29/37 (78.4%), wrong 0, toggles 3
+MANEUVER route-24.json 46m Annankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-24.json 218m Kalevankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1109m Ruoholahdenranta coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1134m Jätkäsaarenlaituri coverage 3/3 (100.0%), wrong 0
+GUARD seed=4 route-24.json junctions 29/54 (53.7%), guards 46, violations 0
+SCREEN seed=4 route-24.json visible 281/369 (76.2%), matcher 290, wrong 0
+ROUTE seed=4 route-24.json coverage 29/37 (78.4%), wrong 0, toggles 3
+MANEUVER route-24.json 46m Annankatu coverage 0/8 (0.0%), wrong 0
+MANEUVER route-24.json 218m Kalevankatu coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1109m Ruoholahdenranta coverage 13/13 (100.0%), wrong 0
+MANEUVER route-24.json 1134m Jätkäsaarenlaituri coverage 3/3 (100.0%), wrong 0
+GUARD seed=5 route-24.json junctions 28/54 (51.9%), guards 44, violations 0
+SCREEN seed=5 route-24.json visible 281/369 (76.2%), matcher 290, wrong 0
+ROUTE seed=5 route-24.json coverage 29/37 (78.4%), wrong 0, toggles 3
+MANEUVER route-25.json 557m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 1351m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 4148m Junatie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 5291m  coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 6019m Marsalkantie coverage 12/13 (92.3%), wrong 0
+MANEUVER route-25.json 6661m Mustikkamaanpolku coverage 9/13 (69.2%), wrong 0
+MANEUVER route-25.json 7953m  coverage 10/14 (71.4%), wrong 0
+MANEUVER route-25.json 7974m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8022m  coverage 0/6 (0.0%), wrong 0
+MANEUVER route-25.json 8038m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8058m  coverage 0/3 (0.0%), wrong 0
+MANEUVER route-25.json 8067m  coverage 0/1 (0.0%), wrong 0
+MANEUVER route-25.json 8244m  coverage 17/17 (100.0%), wrong 0
+MANEUVER route-25.json 8283m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=1 route-25.json junctions 1/236 (0.4%), guards 17, violations 0
+SCREEN seed=1 route-25.json visible 897/1220 (73.5%), matcher 933, wrong 0
+ROUTE seed=1 route-25.json coverage 94/123 (76.4%), wrong 0, toggles 15
+MANEUVER route-25.json 557m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 1351m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 4148m Junatie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 5291m  coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 6019m Marsalkantie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-25.json 6661m Mustikkamaanpolku coverage 11/13 (84.6%), wrong 0
+MANEUVER route-25.json 7953m  coverage 10/14 (71.4%), wrong 0
+MANEUVER route-25.json 7974m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8022m  coverage 0/6 (0.0%), wrong 0
+MANEUVER route-25.json 8038m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8058m  coverage 0/3 (0.0%), wrong 0
+MANEUVER route-25.json 8067m  coverage 0/1 (0.0%), wrong 0
+MANEUVER route-25.json 8244m  coverage 17/17 (100.0%), wrong 0
+MANEUVER route-25.json 8283m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=2 route-25.json junctions 1/236 (0.4%), guards 17, violations 0
+SCREEN seed=2 route-25.json visible 922/1220 (75.6%), matcher 952, wrong 0
+ROUTE seed=2 route-25.json coverage 97/123 (78.9%), wrong 0, toggles 12
+MANEUVER route-25.json 557m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 1351m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 4148m Junatie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 5291m  coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 6019m Marsalkantie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-25.json 6661m Mustikkamaanpolku coverage 10/13 (76.9%), wrong 0
+MANEUVER route-25.json 7953m  coverage 11/14 (78.6%), wrong 0
+MANEUVER route-25.json 7974m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8022m  coverage 0/6 (0.0%), wrong 0
+MANEUVER route-25.json 8038m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8058m  coverage 0/3 (0.0%), wrong 0
+MANEUVER route-25.json 8067m  coverage 0/1 (0.0%), wrong 0
+MANEUVER route-25.json 8244m  coverage 16/17 (94.1%), wrong 0
+MANEUVER route-25.json 8283m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=3 route-25.json junctions 1/236 (0.4%), guards 17, violations 0
+SCREEN seed=3 route-25.json visible 898/1220 (73.6%), matcher 954, wrong 0
+ROUTE seed=3 route-25.json coverage 96/123 (78.0%), wrong 0, toggles 11
+MANEUVER route-25.json 557m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 1351m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 4148m Junatie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 5291m  coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 6019m Marsalkantie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-25.json 6661m Mustikkamaanpolku coverage 12/13 (92.3%), wrong 0
+MANEUVER route-25.json 7953m  coverage 6/14 (42.9%), wrong 0
+MANEUVER route-25.json 7974m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8022m  coverage 0/6 (0.0%), wrong 0
+MANEUVER route-25.json 8038m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8058m  coverage 0/3 (0.0%), wrong 0
+MANEUVER route-25.json 8067m  coverage 0/1 (0.0%), wrong 0
+MANEUVER route-25.json 8244m  coverage 17/17 (100.0%), wrong 0
+MANEUVER route-25.json 8283m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=4 route-25.json junctions 1/236 (0.4%), guards 16, violations 0
+SCREEN seed=4 route-25.json visible 897/1220 (73.5%), matcher 927, wrong 0
+ROUTE seed=4 route-25.json coverage 94/123 (76.4%), wrong 0, toggles 10
+MANEUVER route-25.json 557m Laivasillankatu coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 1351m Pohjoisesplanadi coverage 12/12 (100.0%), wrong 0
+MANEUVER route-25.json 4148m Junatie coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 5291m  coverage 11/11 (100.0%), wrong 0
+MANEUVER route-25.json 6019m Marsalkantie coverage 13/13 (100.0%), wrong 0
+MANEUVER route-25.json 6661m Mustikkamaanpolku coverage 12/13 (92.3%), wrong 0
+MANEUVER route-25.json 7953m  coverage 4/14 (28.6%), wrong 0
+MANEUVER route-25.json 7974m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8022m  coverage 0/6 (0.0%), wrong 0
+MANEUVER route-25.json 8038m  coverage 0/2 (0.0%), wrong 0
+MANEUVER route-25.json 8058m  coverage 0/3 (0.0%), wrong 0
+MANEUVER route-25.json 8067m  coverage 0/1 (0.0%), wrong 0
+MANEUVER route-25.json 8244m  coverage 17/17 (100.0%), wrong 0
+MANEUVER route-25.json 8283m  coverage 0/6 (0.0%), wrong 0
+GUARD seed=5 route-25.json junctions 1/236 (0.4%), guards 16, violations 0
+SCREEN seed=5 route-25.json visible 878/1220 (72.0%), matcher 902, wrong 0
+ROUTE seed=5 route-25.json coverage 92/123 (74.8%), wrong 0, toggles 8
+TOTAL seed=1 coverage 1431/1768 (80.9%), wrong 0, toggles 175, missing 0
+GUARD TOTAL seed=1 junctions 457/1885 (24.2%), guards 793, violations 0
+SCREEN TOTAL seed=1 visible 13284/17651 (75.3%), matcher 14251, wrong 0
+TOTAL seed=2 coverage 1437/1768 (81.3%), wrong 0, toggles 174, missing 0
+GUARD TOTAL seed=2 junctions 459/1885 (24.4%), guards 794, violations 0
+SCREEN TOTAL seed=2 visible 13340/17651 (75.6%), matcher 14280, wrong 0
+TOTAL seed=3 coverage 1443/1768 (81.6%), wrong 0, toggles 172, missing 0
+GUARD TOTAL seed=3 junctions 458/1885 (24.3%), guards 800, violations 0
+SCREEN TOTAL seed=3 visible 13266/17651 (75.2%), matcher 14345, wrong 0
+TOTAL seed=4 coverage 1421/1768 (80.4%), wrong 0, toggles 182, missing 0
+GUARD TOTAL seed=4 junctions 458/1885 (24.3%), guards 797, violations 0
+SCREEN TOTAL seed=4 visible 13191/17651 (74.7%), matcher 14147, wrong 0
+TOTAL seed=5 coverage 1425/1768 (80.6%), wrong 0, toggles 177, missing 0
+GUARD TOTAL seed=5 junctions 457/1885 (24.2%), guards 789, violations 0
+SCREEN TOTAL seed=5 visible 13265/17651 (75.2%), matcher 14204, wrong 0
+WORST coverage 80.4%, wrong 0
+REFUSAL 285 competing slip-lane approach
+REFUSAL 204 not on a known road
+REFUSAL 159 maneuver too close for new lock
+REFUSAL 125 no matching junction near 0 m
+REFUSAL 82 no matching junction near 10 m
+REFUSAL 80 two roads under the car
+REFUSAL 57 ambiguous junction with unnamed exit
+REFUSAL 48 no matching junction near 20 m
+REFUSAL 48 no matching junction near 30 m
+REFUSAL 45 weak match 0.61
+REFUSAL 41 no matching junction near 40 m
+REFUSAL 40 no matching junction near 50 m
+REFUSAL 40 no matching junction near 90 m
+REFUSAL 39 no matching junction near 80 m
+REFUSAL 38 route ahead ambiguous

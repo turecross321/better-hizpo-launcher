@@ -1,0 +1,30 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'dev.hizpo.launcher'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'dev.hizpo.launcher'
+        minSdk 28
+        targetSdk 28 // allows WifiManager.setWifiEnabled(true) on Android 10 after Z-Link disconnects
+        versionCode 1
+        versionName '0.1'
+        ndk { abiFilters 'armeabi-v7a', 'x86_64' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    buildFeatures { aidl true }
+    androidResources { noCompress 'glb', 'ktx', 'filamat' }
+    lint { checkReleaseBuilds false }
+    testOptions { unitTests.returnDefaultValues = true }
+}
+
+dependencies {
+    implementation 'com.google.android.filament:filament-android:1.70.0'
+    implementation 'com.google.android.filament:gltfio-android:1.70.0'
+    implementation 'com.google.android.filament:filament-utils-android:1.70.0'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    testImplementation 'junit:junit:4.13.2'
+}

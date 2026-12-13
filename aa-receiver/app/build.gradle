@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'dev.hizpo.aa'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'dev.hizpo.aa'
+        minSdk 28
+        targetSdk 28 // allows ConnectivityManager.startTethering / WifiManager.setWifiEnabled on Android 10
+        versionCode 1
+        versionName '0.1'
+        ndk { abiFilters 'armeabi-v7a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    buildFeatures { aidl true }
+    lint { checkReleaseBuilds false }
+    testOptions { unitTests.returnDefaultValues = true }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
