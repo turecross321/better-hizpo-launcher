@@ -5,6 +5,45 @@
 A custom launcher, drive recorder, and wireless Android Auto receiver for Hizpo (NWD K2401,
 Android 10) head units and their CAN box interface. API notes: [docs/can-api.md](docs/can-api.md).
 
+## Installation
+
+### Prerequisites
+
+- **Android SDK:** set `ANDROID_HOME` (or `sdk.dir=...` in `launcher/local.properties`,
+  `aa-receiver/local.properties`, and `recorder/local.properties`).
+- **Head unit over ADB:** connect the head unit to the same Wi-Fi with root ADB enabled. Scripts
+  default to `192.168.1.143:5555` — override with `HEAD_UNIT=<ip>` (`launcher.sh`, `recorder.sh`)
+  and `ADB_DEVICE=<ip>:5555` (`aa-receiver.sh`).
+- **3D car model:** place your `.glb` at `launcher/app/src/main/assets/model/peugeot_206cc_lite.glb`
+  (see [Using your own car model](#using-your-own-car-model)).
+
+### 1. Whitelist packages on the unit (first time only)
+
+NWD firmware kills background apps and pauses audio unless they are in `/data/nwdappconfig/app/`:
+
+    tools/aa-receiver.sh whitelist
+
+### 2. Build & install the Android Auto receiver (`aa-receiver`)
+
+Replaces Z-Link with our native wireless Android Auto receiver (`dev.hizpo.aa`):
+
+    cd aa-receiver && ./gradlew assembleDebug && cd ..
+    tools/aa-receiver.sh install
+    tools/aa-receiver.sh enable     # disables Z-Link and starts AaService (`restore-zlink` to undo)
+
+### 3. Build & install the launcher
+
+    cd launcher && ./gradlew assembleDebug && cd ..
+    tools/launcher.sh install       # installs, grants permissions/appops, compiles AOT, stops ksmd
+    tools/launcher.sh default       # sets default home, disables stock popups, takes over stalk keys (`restore` to undo)
+
+### 4. Reboot
+
+Restart the head unit so the NWD whitelist and stalk-button changes take effect.
+
+> **Optional — Offline maps:** run `tools/map_prefetch.py` to pre-cache OpenStreetMap vector tiles
+> before driving offline (see `docs/navigation-map.md`).
+
 ## Drive recorder
 
 Records raw CAN frames, head unit events, GPS and the vendor service's callbacks to one
