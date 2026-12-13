@@ -1,4 +1,4 @@
-# Session Handoff — 206 Home Launcher
+# Session Handoff — better-hizpo-launcher
 
 _Updated: 2026-12-10_
 

@@ -1,4 +1,4 @@
-# Project Instructions — better-hizpo-launcher (206 Home Launcher)
+# Project Instructions — better-hizpo-launcher
 
 ## Agent Workflow
 - Use **Antigravity** agents by default.
