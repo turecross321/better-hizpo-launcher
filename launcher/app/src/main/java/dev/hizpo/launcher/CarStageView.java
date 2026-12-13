@@ -1086,22 +1086,42 @@ final class CarStageView implements Choreographer.FrameCallback {
         }
     }
 
+    private String findModelAsset() throws java.io.IOException {
+        String[] files = context.getAssets().list("model");
+        if (files == null) return null;
+        java.util.Arrays.sort(files);
+        String fallback = null;
+        for (String name : files) {
+            if (!name.toLowerCase(java.util.Locale.US).endsWith(".glb")) continue;
+            if ("car.glb".equalsIgnoreCase(name)) return "model/" + name;
+            if (fallback == null) fallback = "model/" + name;
+        }
+        return fallback;
+    }
+
     private void loadModelAsync() {
         new Thread(() -> {
-            try (InputStream in = context.getAssets().open("model/peugeot_206cc_lite.glb")) {
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[32768];
-                int n;
-                while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
-                byte[] bytes = baos.toByteArray();
-                ByteBuffer bb = ByteBuffer.allocateDirect(bytes.length).order(ByteOrder.nativeOrder());
-                bb.put(bytes);
-                bb.rewind();
-                HomeActivity.mark("car: GLB read");
-                gl.post(() -> {
-                    modelBytes = bb;
-                    loadWhenShown();
-                });
+            try {
+                String assetPath = findModelAsset();
+                if (assetPath == null) {
+                    Log.w(TAG, "No .glb model found in assets/model/");
+                    return;
+                }
+                try (InputStream in = context.getAssets().open(assetPath)) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+                    byte[] bytes = baos.toByteArray();
+                    ByteBuffer bb = ByteBuffer.allocateDirect(bytes.length).order(ByteOrder.nativeOrder());
+                    bb.put(bytes);
+                    bb.rewind();
+                    HomeActivity.mark("car: GLB read");
+                    gl.post(() -> {
+                        modelBytes = bb;
+                        loadWhenShown();
+                    });
+                }
             } catch (Exception e) {
                 Log.e(TAG, "Failed to load GLB", e);
             }

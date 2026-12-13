@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Makes the lite car model from the full export (dump/model/peugeot_206cc_lite.orig.glb).
+"""Makes a lite car model from a full export (usage: simplify_glb.py [src.glb [dst.glb]]).
 
 The head unit's GPU is slow with triangles, so surfaces are simplified with meshoptimizer for as long
 as they stay within a few millimetres of the original (about 1 cm is one pixel on its screen), taking
 the shading normals into account so curved paint does not crinkle. Morphing and textured parts are
 left alone. Needs: pip install numpy meshoptimizer
 """
-import ctypes, json, struct
+import ctypes, json, struct, sys
 from pathlib import Path
 import numpy as np
 from meshoptimizer._loader import lib
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "dump/model/peugeot_206cc_lite.orig.glb"
-DST = ROOT / "launcher/app/src/main/assets/model/peugeot_206cc_lite.glb"
+SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dump/model/car.orig.glb"
+DST = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "launcher/app/src/main/assets/model/car.glb"
 
 # How far the surface may move, in metres, by material. What is seen close up gets less.
 ERROR = {"paint": 0.006, "chrome": 0.006, "silver": 0.005, "rubber": 0.025, "black_plastic": 0.0015,

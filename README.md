@@ -14,8 +14,8 @@ Android 10) head units and their CAN box interface. API notes: [docs/can-api.md]
 - **Head unit over ADB:** connect the head unit to the same Wi-Fi with root ADB enabled. Scripts
   default to `192.168.1.143:5555` — override with `HEAD_UNIT=<ip>` (`launcher.sh`, `recorder.sh`)
   and `ADB_DEVICE=<ip>:5555` (`aa-receiver.sh`).
-- **3D car model:** place your `.glb` at `launcher/app/src/main/assets/model/peugeot_206cc_lite.glb`
-  (see [Using your own car model](#using-your-own-car-model)).
+- **3D car model:** place your `.glb` in `launcher/app/src/main/assets/model/` (e.g., `car.glb`;
+  see [Using your own car model](#using-your-own-car-model)).
 
 ### 1. Whitelist packages on the unit (first time only)
 
@@ -69,16 +69,16 @@ drawables made by `tools/gen_icons.py`.
 
 ### Using your own car model
 
-The launcher loads `launcher/app/src/main/assets/model/peugeot_206cc_lite.glb` (gitignored due to
-model licensing — provide your own `.glb` locally before building, or change the path in
-`CarStageView.java`). `launcher/app/src/main/assets/ghost.png` is the silhouette placeholder shown
-while the model loads — replace it with a matching silhouette of your car model.
+The launcher automatically loads the `.glb` in `launcher/app/src/main/assets/model/` (e.g.,
+`car.glb`, gitignored due to model licensing — provide your own `.glb` locally before building).
+`launcher/app/src/main/assets/ghost.png` is the silhouette placeholder shown while the model loads
+— replace it with a matching silhouette of your car model.
 
 1. **Optimize textures:** Run `python3 tools/optimize_glb.py your_car.glb` (needs `Pillow`) to
    shrink textures over 1024 px and deduplicate embedded images.
 2. **Simplify geometry (recommended for 60 fps):** Keep the model around ~42,000 triangles. You
-   can copy the optimized export to `dump/model/peugeot_206cc_lite.orig.glb` and run
-   `python3 tools/simplify_glb.py` (needs `numpy` and `meshoptimizer`).
+   can run `python3 tools/simplify_glb.py your_car.glb launcher/app/src/main/assets/model/car.glb`
+   (needs `numpy` and `meshoptimizer`).
 3. **Rigging & material names (optional — missing ones are skipped):**
    - **Wheels:** nodes named `wheel_FL`, `wheel_FR`, `wheel_RL`, `wheel_RR`
    - **Animations:** clips named `open_door_left`, `open_door_right`, `open_bonnet`, `open_boot`
