@@ -32,7 +32,8 @@ drawables made by `tools/gen_icons.py`.
 
 The launcher loads `launcher/app/src/main/assets/model/peugeot_206cc_lite.glb` (gitignored due to
 model licensing — provide your own `.glb` locally before building, or change the path in
-`CarStageView.java`). `assets/ghost.png` is shown while the model loads.
+`CarStageView.java`). `launcher/app/src/main/assets/ghost.png` is the silhouette placeholder shown
+while the model loads — replace it with a matching silhouette of your car model.
 
 1. **Optimize textures:** Run `python3 tools/optimize_glb.py your_car.glb` (needs `Pillow`) to
    shrink textures over 1024 px and deduplicate embedded images.
