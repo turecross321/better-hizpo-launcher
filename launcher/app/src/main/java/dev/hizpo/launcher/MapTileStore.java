@@ -138,6 +138,7 @@ final class MapTileStore {
     private List<HmapPack.PackInfo> packIndex = new ArrayList<>();
     private final Set<Long> requested = new HashSet<>();     // bg thread only
     private final NavMatcher matcher = new NavMatcher();
+    private final NavMatcher.Input matchInput = new NavMatcher.Input();
     private volatile boolean offlineOnly;
     private final Object networkLock = new Object();
     private final java.util.HashMap<Long, Long> bornMs = new java.util.HashMap<>(); // tile -> when a build first used it (bg thread)
@@ -1837,9 +1838,9 @@ final class MapTileStore {
         Snapshot s = snapshot;
         NavMatcher.GuidanceWall wall = null;
         NavMatcher.NavRoute route = null;
-        List<float[]> blockers = new ArrayList<>(0);
+        List<float[]> blockers = Collections.emptyList();
         if (g != null && s != null && g.nav != null && g.nav.active) {
-            NavMatcher.Input in = new NavMatcher.Input();
+            NavMatcher.Input in = matchInput;
             in.graph = s.graph;
             in.originXm = s.originXm;
             in.originYm = s.originYm;
@@ -1989,14 +1990,16 @@ final class MapTileStore {
     }
 
     private static float distToPolyline(float[] xy, float x, float y) {
-        float best = Float.MAX_VALUE;
+        float best2 = Float.MAX_VALUE;
         for (int i = 0; i + 3 < xy.length; i += 2) {
             float ax = xy[i], ay = xy[i + 1], vx = xy[i + 2] - ax, vy = xy[i + 3] - ay;
             float l2 = vx * vx + vy * vy;
             float t = l2 < 1e-6f ? 0f : Math.max(0f, Math.min(1f, ((x - ax) * vx + (y - ay) * vy) / l2));
-            best = Math.min(best, (float) Math.hypot(x - ax - t * vx, y - ay - t * vy));
+            float dx = x - ax - t * vx, dy = y - ay - t * vy;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < best2) best2 = d2;
         }
-        return best;
+        return best2 == Float.MAX_VALUE ? Float.MAX_VALUE : (float) Math.sqrt(best2);
     }
 
     private static boolean wallFarAhead(NavMatcher.GuidanceWall wall, Guidance g) {
@@ -2091,16 +2094,37 @@ final class MapTileStore {
 
     private static boolean sameWall(NavMatcher.GuidanceWall a, NavMatcher.GuidanceWall b) {
         if (a == b) return true;
-        if (a == null || b == null || a.xy.length != b.xy.length) return false;
-        if (a.originXm == b.originXm && a.originYm == b.originYm && Arrays.equals(a.xy, b.xy)) return true;
+        if (a == null || b == null || a.xy == null || b.xy == null || a.xy.length != b.xy.length
+                || a.extraWalls.size() != b.extraWalls.size()) return false;
+        if (a.originXm == b.originXm && a.originYm == b.originYm && Arrays.equals(a.xy, b.xy)) {
+            return sameExtraWalls(a.extraWalls, b.extraWalls, 0.0, 0.0);
+        }
         if (Math.abs(a.cosLat - b.cosLat) > 1e-4) return false;
         double dxOff = (a.originXm - b.originXm) * a.cosLat;
         double dyOff = (a.originYm - b.originYm) * a.cosLat;
-        if (Math.hypot(dxOff, dyOff) > 1500.0) return false;
-        for (int i = 0; i + 1 < a.xy.length; i += 2) {
-            double dx = (a.xy[i] + dxOff) - b.xy[i];
-            double dy = (a.xy[i + 1] + dyOff) - b.xy[i + 1];
-            if (dx * dx + dy * dy > 0.25) return false;
+        if (dxOff * dxOff + dyOff * dyOff > 1500.0 * 1500.0) return false;
+        if (!samePoly(a.xy, b.xy, dxOff, dyOff, 0.25)) return false;
+        return sameExtraWalls(a.extraWalls, b.extraWalls, dxOff, dyOff);
+    }
+
+    private static boolean sameExtraWalls(List<float[]> a, List<float[]> b, double dxOff, double dyOff) {
+        boolean zeroOff = dxOff == 0.0 && dyOff == 0.0;
+        for (int i = 0, n = a.size(); i < n; i++) {
+            float[] ea = a.get(i);
+            float[] eb = b.get(i);
+            if (ea == eb) continue;
+            if (ea == null || eb == null || ea.length != eb.length) return false;
+            if (zeroOff && Arrays.equals(ea, eb)) continue;
+            if (!samePoly(ea, eb, dxOff, dyOff, 4.0)) return false;
+        }
+        return true;
+    }
+
+    private static boolean samePoly(float[] a, float[] b, double dxOff, double dyOff, double maxDistSq) {
+        for (int i = 0; i + 1 < a.length; i += 2) {
+            double dx = (a[i] + dxOff) - b[i];
+            double dy = (a[i + 1] + dyOff) - b[i + 1];
+            if (dx * dx + dy * dy > maxDistSq) return false;
         }
         return true;
     }

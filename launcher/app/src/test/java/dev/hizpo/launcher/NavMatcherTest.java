@@ -1048,4 +1048,152 @@ public class NavMatcherTest {
         NavMatcher.Input onRing = input(rb, 22f, 150f, 0f, turn(NavFeed.TURN_ROUNDABOUT_ENTER_AND_EXIT, NavFeed.SIDE_RIGHT, 300, "", 2));
         assertNull("on roundabout without locked exit must return null", new NavMatcher().route(onRing, null));
     }
+
+    // ------------------------------------------------------------------ multi-step & currentRoad
+
+    @Test public void backToBackTurnsWithUpcomingStepsProduceExtraWallAndExtendedRoute() {
+        RoadGraph g = graph(
+                street("Main", 0, -200, 0, 100),
+                street("Main", 0, 100, 0, 300),
+                street("FirstTurn", 0, 100, 28, 100),
+                street("SecondTurn", 28, 100, 28, 220),
+                street("WrongBranch", 28, 100, 120, 100));
+        NavMatcher m = new NavMatcher();
+        List<NavFeed.Step> steps = Arrays.asList(
+                new NavFeed.Step("SecondTurn", NavFeed.TURN_TURN, 0, -90));
+        NavFeed.NavInfo nav = new NavFeed.NavInfo(
+                true, "FirstTurn", "100 m", 100, NavFeed.SIDE_RIGHT, NavFeed.TURN_TURN, 0, 90,
+                null, -1, null, "Main", null, steps);
+        NavMatcher.Input in = input(g, 0, 0, 0f, nav);
+        NavMatcher.GuidanceWall w = m.match(in);
+        assertNotNull(w);
+        assertEquals(1, w.extraWalls.size());
+        float[] ew = w.extraWalls.get(0);
+        assertTrue(ew.length >= 8);
+        // Second turn goes north from (28, 100) onto SecondTurn (y > 110)
+        assertTrue("extraWall should extend onto SecondTurn, end y=" + ew[ew.length - 1],
+                ew[ew.length - 1] > 110f);
+
+        NavMatcher.NavRoute route = m.route(in, w);
+        assertNotNull(route);
+        assertTrue(route.hasManeuver);
+        float maxY = -Float.MAX_VALUE;
+        for (int i = 1; i < route.xy.length; i += 2) maxY = Math.max(maxY, route.xy[i]);
+        assertTrue("extended route must curve onto SecondTurn (y > 120), saw maxY=" + maxY, maxY > 120f);
+    }
+
+    @Test public void ambiguousOrContradictoryUpcomingStepsFailClosed() {
+        // Two unnamed left turns within 120m -> ambiguous, no extraWall
+        RoadGraph gAmb = graph(
+                street("Main", 0, -200, 0, 100),
+                street("FirstTurn", 0, 100, 30, 100),
+                street("", 30, 100, 80, 100),
+                street("", 30, 100, 30, 200),
+                street("", 80, 100, 80, 200));
+        NavMatcher m1 = new NavMatcher();
+        NavFeed.NavInfo navAmb = new NavFeed.NavInfo(
+                true, "FirstTurn", "100 m", 100, NavFeed.SIDE_RIGHT, NavFeed.TURN_TURN, 0, 90,
+                null, -1, null, "Main", null,
+                Arrays.asList(new NavFeed.Step("", NavFeed.TURN_TURN, 0, -90)));
+        NavMatcher.GuidanceWall w1 = m1.match(input(gAmb, 0, 0, 0f, navAmb));
+        assertNotNull(w1);
+        assertTrue("ambiguous upcoming step must fail closed", w1.extraWalls.isEmpty());
+
+        // Contradictory road name -> no extraWall
+        RoadGraph gContra = graph(
+                street("Main", 0, -200, 0, 100),
+                street("FirstTurn", 0, 100, 28, 100),
+                street("SecondTurn", 28, 100, 28, 220),
+                street("WrongBranch", 28, 100, 120, 100));
+        NavMatcher m2 = new NavMatcher();
+        NavFeed.NavInfo navContra = new NavFeed.NavInfo(
+                true, "FirstTurn", "100 m", 100, NavFeed.SIDE_RIGHT, NavFeed.TURN_TURN, 0, 90,
+                null, -1, null, "Main", null,
+                Arrays.asList(new NavFeed.Step("CompletelyDifferent", NavFeed.TURN_TURN, 0, -90)));
+        NavMatcher.GuidanceWall w2 = m2.match(input(gContra, 0, 0, 0f, navContra));
+        assertNotNull(w2);
+        assertTrue("contradictory upcoming step must fail closed", w2.extraWalls.isEmpty());
+    }
+
+    @Test public void currentRoadPriorDisambiguatesParallelRoads() {
+        RoadGraph g = graph(
+                street("Alpha Ave", -4, -100, -4, 300),
+                street("Beta Ave", 4, -100, 4, 300),
+                street("Cross St", 4, 100, 150, 100));
+        // Equidistant (x = 0) between Alpha Ave (x = -4) and Beta Ave (x = +4): ambiguous without currentRoad
+        NavFeed.NavInfo noRoad = new NavFeed.NavInfo(
+                true, "Cross St", "100 m", 100, NavFeed.SIDE_RIGHT, NavFeed.TURN_TURN, 0, 90,
+                null, -1, null, "", null, null);
+        assertNull(new NavMatcher().match(input(g, 0, 0, 0f, noRoad)));
+
+        // With currentRoad = "Beta Ave", soft prior disambiguates onto Beta Ave and locks the turn onto Cross St
+        NavFeed.NavInfo withRoad = new NavFeed.NavInfo(
+                true, "Cross St", "100 m", 100, NavFeed.SIDE_RIGHT, NavFeed.TURN_TURN, 0, 90,
+                null, -1, null, "Beta Ave", null, null);
+        NavMatcher.GuidanceWall w = new NavMatcher().match(input(g, 0, 0, 0f, withRoad));
+        assertNotNull("currentRoad prior should disambiguate parallel roads", w);
+        assertEquals("Cross St", w.exitEdge.name);
+    }
+
+    @Test public void upcomingStepUnsignedTurnAngle270MatchesLeftTurnAndAmbiguousAnglesFailClosed() {
+        RoadGraph g = graph(
+                street("Main", 0, -200, 0, 100),
+                street("Main", 0, 100, 0, 300),
+                street("FirstTurn", 0, 100, 28, 100),
+                street("SecondTurn", 28, 100, 28, 220),
+                street("WrongBranch", 28, 100, 120, 100));
+        // 270 deg in unsigned AAP protobuf encoding = -90 deg (left turn)
+        NavFeed.NavInfo nav270 = new NavFeed.NavInfo(
+                true, "FirstTurn", "100 m", 100, NavFeed.SIDE_RIGHT, NavFeed.TURN_TURN, 0, 90,
+                null, -1, null, "Main", null,
+                Arrays.asList(new NavFeed.Step("SecondTurn", NavFeed.TURN_TURN, 0, 270)));
+        NavMatcher.GuidanceWall w270 = new NavMatcher().match(input(g, 0, 0, 0f, nav270));
+        assertNotNull(w270);
+        assertEquals("unsigned 270 deg should match left turn", 1, w270.extraWalls.size());
+
+        // 180 deg / 360 deg are ambiguous for regular turns -> must fail closed
+        for (int badAngle : new int[]{0, 180, 360}) {
+            NavFeed.NavInfo navBad = new NavFeed.NavInfo(
+                    true, "FirstTurn", "100 m", 100, NavFeed.SIDE_RIGHT, NavFeed.TURN_TURN, 0, 90,
+                    null, -1, null, "Main", null,
+                    Arrays.asList(new NavFeed.Step("SecondTurn", NavFeed.TURN_TURN, 0, badAngle)));
+            NavMatcher.GuidanceWall wBad = new NavMatcher().match(input(g, 0, 0, 0f, navBad));
+            assertNotNull(wBad);
+            assertTrue("angle " + badAngle + " must fail closed", wBad.extraWalls.isEmpty());
+        }
+    }
+
+    @Test public void buildWallWithExtraWallPreservesUvFadeAndChevronScaleAcrossMismatchedLengths() {
+        float period = MapStageLayer.CHEVRON_PERIOD_M;
+        float[] primary = {0f, 0f, 0f, 20f, 0f, 40f};           // 40 m
+        float[] longerExtra = {10f, 0f, 10f, 30f, 10f, 60f};    // 60 m
+        NavMatcher.GuidanceWall wall = new NavMatcher.GuidanceWall(
+                0.0, 0.0, 1.0, primary, 1f, "multi",
+                java.util.Collections.emptyList(), null, null, 90f, 0f, false, null,
+                java.util.Collections.singletonList(longerExtra));
+
+        MapMesh mesh = MapMesh.buildWall(wall, MapStageLayer.WALL_HEIGHT_M, period);
+        assertEquals("lengthM must cover longest wall so extra wall is not clipped", 60f, mesh.lengthM, 1e-4f);
+        assertTrue(mesh.vertexCount > 0 && mesh.vertexCount <= 60_000);
+
+        java.nio.ByteBuffer vb = mesh.vertices.duplicate().order(java.nio.ByteOrder.nativeOrder());
+        // Primary wall starts at u = 0 and reaches u = 60 / period at its end (smooth fade on both ends)
+        float uPrimaryStart = vb.getFloat(12);
+        assertEquals(0f, uPrimaryStart, 1e-4f);
+        // Find end of primary wall (last vertex with x near 0) and start/end of extra wall (x near -10)
+        float maxPrimaryU = -1f, minExtraU = Float.MAX_VALUE, maxExtraU = -1f;
+        for (int i = 0; i < mesh.vertexCount; i++) {
+            float x = vb.getFloat(i * MapMesh.STRIDE);
+            float u = vb.getFloat(i * MapMesh.STRIDE + 12);
+            if (Math.abs(x) < 1f) {
+                if (u > maxPrimaryU) maxPrimaryU = u;
+            } else if (Math.abs(x + 10f) < 1f) {
+                if (u < minExtraU) minExtraU = u;
+                if (u > maxExtraU) maxExtraU = u;
+            }
+        }
+        assertEquals("primary wall far end must reach longest/period for smooth fade", 60f / period, maxPrimaryU, 1e-3f);
+        assertEquals("extra wall start must begin at u = 0", 0f, minExtraU, 1e-4f);
+        assertEquals("extra wall end must reach longest/period", 60f / period, maxExtraU, 1e-3f);
+    }
 }

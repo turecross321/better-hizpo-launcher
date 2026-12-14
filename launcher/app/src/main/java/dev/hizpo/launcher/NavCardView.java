@@ -15,10 +15,13 @@ import android.graphics.drawable.Drawable;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextPaint;
+import android.text.format.DateFormat;
 import android.view.View;
 
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Locale;
+import java.util.TimeZone;
 
 /**
  * The next-maneuver page of the bottom right card of the home screen (swipe from the trip page): a big picture of the maneuver in a coloured tile
@@ -59,14 +62,16 @@ final class NavCardView extends View implements Theme.Themed {
     private final Paint surfacePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint thenIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private final TextPaint distPaint = Ui.text(Ui.BOLD, 54f, -0.03f);
     private final TextPaint unitPaint = Ui.text(Ui.MEDIUM, 22f);
     private final TextPaint roadPaint = Ui.text(Ui.MEDIUM, 21f);
     private final TextPaint capPaint = Ui.text(Ui.MEDIUM, 15.5f);
     private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f);
-    private final TextPaint eyebrowDest = Ui.text(Ui.MEDIUM, 12.5f);
+    private final TextPaint eyebrowDest = Ui.text(Ui.MEDIUM, 13f);
     private final TextPaint pillPaint = Ui.text(Ui.BOLD, 12f);
+    private final TextPaint thenStep2Paint = Ui.text(Ui.MEDIUM, 11.5f);
     private final TextPaint trayPrimaryPaint = Ui.text(Ui.MEDIUM, 14.5f);
     private final TextPaint traySubPaint = Ui.text(Ui.REGULAR, 12.5f);
     private final TextPaint colValPaint = Ui.text(Ui.BOLD, 20f, -0.02f);
@@ -82,9 +87,16 @@ final class NavCardView extends View implements Theme.Themed {
     private final RectF iconBounds = new RectF();
     private final RectF tmpBounds = new RectF();
     private final Rect dstRect = new Rect();
-    private final Path active = new Path(), dim = new Path(), head = new Path();
+    private final Path active = new Path(), dim = new Path(), head = new Path(), thenIconPath = new Path();
     private float iconOffsetX, iconOffsetY;
     private final Drawable fuelIcon;
+    private int lastFuelTint;
+    private boolean fuelTintSet;
+    private final Calendar arrivalCal = Calendar.getInstance();
+    private final StringBuilder fmtSb = new StringBuilder(32);
+    private boolean is24Hour;
+    private int lastArrivalMinute = -1;
+    private long lastArrivalCheckMs;
 
     private NavFeed.NavInfo info = NavFeed.NavInfo.INACTIVE;
     private byte[] lastPng;
@@ -96,8 +108,9 @@ final class NavCardView extends View implements Theme.Themed {
     private String eyebrowLeftText = "NEXT TURN", eyebrowRightText = "";
     private float eyebrowRightW;
     private String distNum = "", distUnit = "", roadText = "", capText = "";
-    private String thenPillText = "";
+    private String thenPillText = "", thenStep2Text = "";
     private float thenPillW;
+    private boolean hasThenIcon;
     private String trayPrimaryText = "", traySubText = "", reachBadgeText = "";
     private float reachBadgeW;
     private String col1Val = "--", col1Lbl = "ETA", col2Val = "--", col2Lbl = "Remaining", col3Val = "--", col3Lbl = "Fuel";
@@ -123,6 +136,7 @@ final class NavCardView extends View implements Theme.Themed {
     };
     private boolean imperial;
     private int lastImpMeters = -1;
+    private int lastMetricBucket = Integer.MIN_VALUE;
     private boolean smooth = true, ticking, wantTicks;
     private String shownNum = "", shownUnit = "";
     private final Runnable tick = new Runnable() {
@@ -166,8 +180,10 @@ final class NavCardView extends View implements Theme.Themed {
         Context app = c.getApplicationContext();
         prefs = (app != null ? app : c).getSharedPreferences(Units.PREFS_NAME, Context.MODE_PRIVATE);
         imperial = Units.isImperial(c);
+        is24Hour = DateFormat.is24HourFormat(c);
         Drawable d = c.getDrawable(R.drawable.ic_fuel);
         fuelIcon = d != null ? d.mutate() : null;
+        bmpPaint.setColorFilter(new PorterDuffColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN));
 
         distPaint.setFontFeatureSettings("tnum"); // equal width digits: nothing shifts while it counts
         unitPaint.setFontFeatureSettings("tnum");
@@ -196,6 +212,10 @@ final class NavCardView extends View implements Theme.Themed {
         borderPaint.setStrokeWidth(1f);
         strokePaint.setStrokeWidth(10f);
         dimPaint.setStrokeWidth(10f);
+        thenIconPaint.setStyle(Paint.Style.STROKE);
+        thenIconPaint.setStrokeCap(Paint.Cap.ROUND);
+        thenIconPaint.setStrokeJoin(Paint.Join.ROUND);
+        thenIconPaint.setStrokeWidth(1.8f);
         setWillNotDraw(false);
         headPaint.setStrokeWidth(3f);
         applyTheme(Theme.DAY);
@@ -226,7 +246,7 @@ final class NavCardView extends View implements Theme.Themed {
         colValPaint.setColor(t.ink);
         colLblPaint.setColor(t.ink2);
         gasRowPaint.setColor(t.ink);
-        bmpPaint.setColorFilter(new PorterDuffColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN));
+        thenStep2Paint.setColor(t.ink3);
         invalidate();
     }
 
@@ -264,11 +284,30 @@ final class NavCardView extends View implements Theme.Themed {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         prefs.registerOnSharedPreferenceChangeListener(prefListener);
+        arrivalCal.setTimeZone(TimeZone.getDefault());
+        boolean h24 = DateFormat.is24HourFormat(getContext());
+        if (h24 != is24Hour) {
+            is24Hour = h24;
+            refitText();
+            invalidate();
+        }
         refreshUnits();
         schedule();
         if (turnAnimActive && !turnAnimPosted) {
             turnAnimPosted = true;
             postOnAnimation(turnAnimTick);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (hasWindowFocus) {
+            boolean h24 = DateFormat.is24HourFormat(getContext());
+            if (h24 != is24Hour) {
+                is24Hour = h24;
+                refitText();
+                invalidate();
+            }
         }
     }
 
@@ -279,6 +318,7 @@ final class NavCardView extends View implements Theme.Themed {
         imperial = imp;
         shownNum = shownUnit = "";
         lastImpMeters = -1;
+        lastMetricBucket = Integer.MIN_VALUE;
         refitText();
         if (smooth && countdown.known()) applyDistance(countdown.metres());
         invalidate();
@@ -286,8 +326,28 @@ final class NavCardView extends View implements Theme.Themed {
 
     private void step() {
         if (!info.active) return;
-        float m = smooth ? countdown.step(android.os.SystemClock.elapsedRealtime(), speed.mps()) : info.distanceMeters;
+        float m = smooth ? countdown.step(SystemClock.elapsedRealtime(), speed.mps()) : info.distanceMeters;
         applyDistance(m);
+        if (info.tripProgress != null && info.tripProgress.etaSeconds > 0) {
+            long nowMs = System.currentTimeMillis();
+            if (nowMs < lastArrivalCheckMs || nowMs - lastArrivalCheckMs >= 2000L) {
+                lastArrivalCheckMs = nowMs;
+                int mod = arrivalMinuteOfDay(arrivalCal, info.tripProgress.etaSeconds, nowMs);
+                if (mod != lastArrivalMinute) {
+                    refitText();
+                    invalidate();
+                }
+            }
+        }
+    }
+
+    private static int metricBucket(float m) {
+        if (m < 0f) return -1;
+        if (m < 12f) return 0;
+        if (m < 100f) return 1_000 + Math.round(m / 5f);
+        if (m < 1000f) return 2_000 + Math.min(100, Math.round(m / 10f));
+        if (m < 10_000f) return 3_000 + (int) Math.floor(m / 100f);
+        return 100_000 + Math.round(m / 1000f);
     }
 
     private void applyDistance(float m) {
@@ -311,9 +371,16 @@ final class NavCardView extends View implements Theme.Themed {
                     }
                 }
             } else {
-                String[] f = DistanceCountdown.format(m);
-                f0 = f[0];
-                f1 = f[1];
+                int bucket = metricBucket(m);
+                if (bucket == lastMetricBucket && !shownNum.isEmpty()) {
+                    f0 = shownNum;
+                    f1 = shownUnit;
+                } else {
+                    lastMetricBucket = bucket;
+                    String[] f = DistanceCountdown.format(m);
+                    f0 = f[0];
+                    f1 = f[1];
+                }
             }
             if (!f0.equals(shownNum) || !f1.equals(shownUnit)) {
                 shownNum = f0;
@@ -380,6 +447,7 @@ final class NavCardView extends View implements Theme.Themed {
         progress = next.distanceMeters < 0 ? 0f : 1f - Math.max(0f, Math.min(next.distanceMeters / BAR_FULL_M, 1f));
         shownNum = shownUnit = "";
         lastImpMeters = -1;
+        lastMetricBucket = Integer.MIN_VALUE;
         refitText();
         if (smooth && countdown.known()) applyDistance(countdown.metres());
         schedule();
@@ -406,19 +474,32 @@ final class NavCardView extends View implements Theme.Themed {
         unitPaint.setTextSize(compact ? 20f : 22f);
         capPaint.setTextSize(compact ? 15f : 15.5f);
         roadPaint.setTextSize(compact ? 19f : 21f);
+        eyebrowDest.setTextSize(compact ? 12.5f : 13.5f);
 
-        String leftLabel = currentRoad.isEmpty() ? "NEXT TURN" : "ON " + currentRoad.toUpperCase(Locale.US);
-        String rawDest = (info.tripProgress != null && !info.tripProgress.destination.isEmpty())
-                ? "\u2192 " + info.tripProgress.destination : "";
+        String activeRoad = !currentRoad.isEmpty() ? currentRoad : info.currentRoad;
+        String leftLabel = activeRoad.isEmpty() ? "NEXT TURN" : "ON " + activeRoad.toUpperCase(Locale.US);
+        String destName = (info.tripProgress != null && !info.tripProgress.destination.isEmpty())
+                ? info.tripProgress.destination.trim() : "";
+        if (destName.isEmpty() && info.upcomingSteps != null && !info.upcomingSteps.isEmpty()) {
+            String lastRoad = info.upcomingSteps.get(info.upcomingSteps.size() - 1).road.trim();
+            if (!lastRoad.isEmpty()) destName = lastRoad;
+        }
+        String rawDest = !destName.isEmpty() ? "\u2192 " + destName : "";
         float totalEyebrowW = Math.max(40f, w - 2f * TILE_L);
         if (rawDest.isEmpty()) {
             eyebrowRightText = "";
             eyebrowRightW = 0f;
             eyebrowLeftText = Ui.fit(leftLabel, eyebrow, totalEyebrowW);
         } else {
-            eyebrowRightText = Ui.fit(rawDest, eyebrowDest, totalEyebrowW * 0.48f);
-            eyebrowRightW = eyebrowDest.measureText(eyebrowRightText);
-            eyebrowLeftText = Ui.fit(leftLabel, eyebrow, Math.max(30f, totalEyebrowW - eyebrowRightW - 10f));
+            float leftW = eyebrow.measureText(leftLabel);
+            float minLeftW = Math.min(48f, totalEyebrowW * 0.30f);
+            float maxDestW = Math.min(totalEyebrowW * 0.72f,
+                    Math.max(totalEyebrowW * 0.58f, totalEyebrowW - leftW - 10f));
+            maxDestW = Math.max(0f, Math.min(maxDestW, totalEyebrowW - minLeftW - 10f));
+            eyebrowRightText = maxDestW > 0f ? Ui.fit(rawDest, eyebrowDest, maxDestW) : "";
+            eyebrowRightW = eyebrowRightText.isEmpty() ? 0f : eyebrowDest.measureText(eyebrowRightText);
+            float leftAvail = eyebrowRightW > 0f ? Math.max(0f, totalEyebrowW - eyebrowRightW - 10f) : totalEyebrowW;
+            eyebrowLeftText = Ui.fit(leftLabel, eyebrow, leftAvail);
         }
 
         if (imperial && info.distanceMeters > 0) {
@@ -444,15 +525,42 @@ final class NavCardView extends View implements Theme.Themed {
         String combinedCap = rawCaption.isEmpty() ? "" : rawCaption + secSuffix;
         capText = Ui.fit(combinedCap, capPaint, avail);
 
-        String rawThen = (info.tripProgress != null && !info.tripProgress.thenText.isEmpty())
-                ? "Then " + info.tripProgress.thenText : "";
+        NavFeed.Step step0 = (info.upcomingSteps != null && !info.upcomingSteps.isEmpty())
+                ? info.upcomingSteps.get(0) : null;
+        String rawThen;
+        if (step0 != null) {
+            rawThen = "Then " + stepLabelOrVerb(step0);
+            hasThenIcon = buildMiniManeuverPath(thenIconPath, step0);
+        } else {
+            rawThen = (info.tripProgress != null && !info.tripProgress.thenText.isEmpty())
+                    ? "Then " + info.tripProgress.thenText : "";
+            thenIconPath.reset();
+            hasThenIcon = false;
+        }
+        String rawStep2 = (!compact && info.upcomingSteps != null && info.upcomingSteps.size() >= 2)
+                ? stepLabelOrVerb(info.upcomingSteps.get(1)) : "";
         if (!rawThen.isEmpty()) {
-            float maxPillW = compact ? Math.min(150f, totalEyebrowW * 0.48f) : avail;
-            thenPillText = Ui.fit(rawThen, pillPaint, Math.max(24f, maxPillW - 16f));
-            thenPillW = pillPaint.measureText(thenPillText) + 16f;
+            float iconPad = hasThenIcon ? 30f : 16f;
+            float maxPillW;
+            if (compact) {
+                maxPillW = Math.min(150f, totalEyebrowW * 0.48f);
+            } else if (!rawStep2.isEmpty()) {
+                maxPillW = Math.max(60f, avail * 0.62f);
+            } else {
+                maxPillW = avail;
+            }
+            thenPillText = Ui.fit(rawThen, pillPaint, Math.max(24f, maxPillW - iconPad));
+            thenPillW = pillPaint.measureText(thenPillText) + iconPad;
+            float remAfterPill = avail - thenPillW - 6f;
+            if (!compact && !rawStep2.isEmpty() && remAfterPill >= 44f) {
+                thenStep2Text = Ui.fit("\u2192 " + rawStep2, thenStep2Paint, remAfterPill);
+            } else {
+                thenStep2Text = "";
+            }
         } else {
             thenPillText = "";
             thenPillW = 0f;
+            thenStep2Text = "";
         }
 
         float roadAvailW = Math.max(40f, totalEyebrowW - (compact && !thenPillText.isEmpty() ? thenPillW + 8f : 0f));
@@ -467,10 +575,23 @@ final class NavCardView extends View implements Theme.Themed {
         showFuelBadge = reachStatus != FuelFinder.FuelReach.UNKNOWN || lowFuelFallback;
         boolean tightOrShort = reachStatus == FuelFinder.FuelReach.TIGHT || reachStatus == FuelFinder.FuelReach.SHORT || lowFuelFallback;
 
+        long nowMs = System.currentTimeMillis();
+        lastArrivalCheckMs = nowMs;
+        lastArrivalMinute = arrivalMinuteOfDay(arrivalCal, etaS, nowMs);
+        String clockStr = lastArrivalMinute >= 0 ? formatMinuteOfDay(lastArrivalMinute, is24Hour, fmtSb) : "";
         String etaStr = formatEta(etaS);
         String remStr = remainM >= 0 ? (imperial ? Units.formatNavDistance(remainM, true) : FuelFinder.formatMeters(remainM)) : "";
-        String tripStr = !etaStr.isEmpty() && !remStr.isEmpty() ? etaStr + " \u00b7 " + remStr
-                : (!etaStr.isEmpty() ? etaStr : remStr);
+        fmtSb.setLength(0);
+        if (!clockStr.isEmpty()) fmtSb.append(clockStr);
+        if (!etaStr.isEmpty()) {
+            if (fmtSb.length() > 0) fmtSb.append(" \u00b7 ");
+            fmtSb.append(etaStr);
+        }
+        if (!remStr.isEmpty()) {
+            if (fmtSb.length() > 0) fmtSb.append(" \u00b7 ");
+            fmtSb.append(remStr);
+        }
+        String tripStr = fmtSb.toString();
 
         String rawBadge;
         if (reachStatus != FuelFinder.FuelReach.UNKNOWN) {
@@ -504,24 +625,31 @@ final class NavCardView extends View implements Theme.Themed {
                         ? Units.distanceKm(rangeKm, imperial) + " " + Units.distanceKmUnit(imperial) + " range" : "");
         trayPrimaryText = Ui.fit(rawPrimary, trayPrimaryPaint, trayAvailW);
         String rawSub = (!nearestFuelLabel.isEmpty() && (badgeIsFuelReach || tripStr.isEmpty())) ? nearestFuelLabel : "";
-        traySubText = Ui.fit(rawSub, traySubPaint, Math.max(20f, trayAvailW - (fuelIcon != null ? 18f : 0f)));
+        traySubText = Ui.fit(rawSub, traySubPaint, Math.max(20f, trayAvailW - (fuelIcon != null ? 19f : 0f)));
         hasCompactTray = !trayPrimaryText.isEmpty() || !traySubText.isEmpty() || !reachBadgeText.isEmpty();
 
-        col1Val = !etaStr.isEmpty() ? Ui.fit(etaStr, colValPaint, 88f) : "--";
-        col1Lbl = "ETA";
-        col2Val = !remStr.isEmpty() ? Ui.fit(remStr, colValPaint, 88f) : "--";
-        col2Lbl = "Remaining";
+        float colMaxW = Math.max(40f, totalEyebrowW / 3f - 8f);
+        if (!clockStr.isEmpty()) {
+            col1Val = Ui.fit(clockStr, colValPaint, colMaxW);
+            col1Lbl = Ui.fit(!etaStr.isEmpty() ? "Arrive \u00b7 " + etaStr : "Arrive", colLblPaint, colMaxW);
+        } else {
+            col1Val = !etaStr.isEmpty() ? Ui.fit(etaStr, colValPaint, colMaxW) : "--";
+            col1Lbl = Ui.fit("Arrive", colLblPaint, colMaxW);
+        }
+        col2Val = !remStr.isEmpty() ? Ui.fit(remStr, colValPaint, colMaxW) : "--";
+        col2Lbl = Ui.fit("Remaining", colLblPaint, colMaxW);
         if (reachStatus != FuelFinder.FuelReach.UNKNOWN) {
             int dispMargin = Units.distanceKm(reachMarginKm, imperial);
-            col3Val = Ui.fit((dispMargin >= 0 ? "+" : "") + dispMargin + " " + Units.distanceKmUnit(imperial), colValPaint, 88f);
-            col3Lbl = reachStatus == FuelFinder.FuelReach.OK ? "Fuel OK"
+            col3Val = Ui.fit((dispMargin >= 0 ? "+" : "") + dispMargin + " " + Units.distanceKmUnit(imperial), colValPaint, colMaxW);
+            String rawCol3Lbl = reachStatus == FuelFinder.FuelReach.OK ? "Fuel OK"
                     : reachStatus == FuelFinder.FuelReach.TIGHT ? "Tight fuel" : "Refuel";
+            col3Lbl = Ui.fit(rawCol3Lbl, colLblPaint, colMaxW);
         } else if (rangeKm != HomeState.NONE && rangeKm > 0) {
-            col3Val = Ui.fit(Units.distanceKm(rangeKm, imperial) + " " + Units.distanceKmUnit(imperial), colValPaint, 88f);
-            col3Lbl = lowFuelFallback ? "Low fuel" : "Range";
+            col3Val = Ui.fit(Units.distanceKm(rangeKm, imperial) + " " + Units.distanceKmUnit(imperial), colValPaint, colMaxW);
+            col3Lbl = Ui.fit(lowFuelFallback ? "Low fuel" : "Range", colLblPaint, colMaxW);
         } else {
             col3Val = "--";
-            col3Lbl = "Fuel";
+            col3Lbl = Ui.fit("Fuel", colLblPaint, colMaxW);
         }
         hasExpandedCols = !etaStr.isEmpty() || !remStr.isEmpty() || (rangeKm != HomeState.NONE && rangeKm > 0);
 
@@ -544,6 +672,198 @@ final class NavCardView extends View implements Theme.Themed {
         int h = totalMin / 60;
         int m = totalMin % 60;
         return m == 0 ? h + " h" : h + "h " + m + "m";
+    }
+
+    static String formatArrivalTime(int etaSeconds, long nowWallMs, boolean is24Hour) {
+        if (etaSeconds <= 0) return "";
+        int mod = arrivalMinuteOfDay(Calendar.getInstance(), etaSeconds, nowWallMs);
+        return formatMinuteOfDay(mod, is24Hour, new StringBuilder(8));
+    }
+
+    private static int arrivalMinuteOfDay(Calendar cal, int etaSeconds, long nowWallMs) {
+        if (etaSeconds <= 0) return -1;
+        cal.setTimeInMillis(nowWallMs + etaSeconds * 1000L + 30_000L);
+        return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+    }
+
+    private static String formatMinuteOfDay(int minuteOfDay, boolean is24Hour, StringBuilder sb) {
+        int h24 = minuteOfDay / 60;
+        int min = minuteOfDay % 60;
+        sb.setLength(0);
+        if (is24Hour) {
+            if (h24 < 10) sb.append('0');
+            sb.append(h24).append(':');
+            if (min < 10) sb.append('0');
+            sb.append(min);
+        } else {
+            int h12 = h24 % 12;
+            if (h12 == 0) h12 = 12;
+            sb.append(h12).append(':');
+            if (min < 10) sb.append('0');
+            sb.append(min).append(h24 < 12 ? " AM" : " PM");
+        }
+        return sb.toString();
+    }
+
+    private static int stepDir(NavFeed.Step step) {
+        int a = step.turnAngle;
+        if (a < 0) return -1;
+        if (a > 180 && a < 360) return -1;
+        if (a > 0 && a <= 180) return 1;
+        return 0;
+    }
+
+    private static String stepLabelOrVerb(NavFeed.Step step) {
+        String r = step.road != null ? step.road.trim() : "";
+        return !r.isEmpty() ? r : stepManeuverVerb(step);
+    }
+
+    private static String stepManeuverVerb(NavFeed.Step step) {
+        int dir = stepDir(step);
+        String side = dir < 0 ? "left" : dir > 0 ? "right" : "";
+        switch (step.turnEvent) {
+            case NavFeed.TURN_SLIGHT_TURN: return side.isEmpty() ? "bear off" : "slight " + side;
+            case NavFeed.TURN_SHARP_TURN: return side.isEmpty() ? "sharp turn" : "sharp " + side;
+            case NavFeed.TURN_U_TURN: return "U-turn";
+            case NavFeed.TURN_ROUNDABOUT_ENTER:
+            case NavFeed.TURN_ROUNDABOUT_EXIT:
+            case NavFeed.TURN_ROUNDABOUT_ENTER_AND_EXIT:
+                return step.turnNumber > 0 ? "roundabout " + Maneuver.ordinal(step.turnNumber) + " exit" : "roundabout";
+            case NavFeed.TURN_FORK: return side.isEmpty() ? "fork" : "keep " + side;
+            case NavFeed.TURN_OFF_RAMP: return side.isEmpty() ? "exit" : "exit " + side;
+            case NavFeed.TURN_ON_RAMP: return side.isEmpty() ? "ramp" : "ramp " + side;
+            case NavFeed.TURN_MERGE: return side.isEmpty() ? "merge" : "merge " + side;
+            case NavFeed.TURN_DESTINATION: return "arrive";
+            case NavFeed.TURN_STRAIGHT: return "straight";
+            default: return side.isEmpty() ? "continue" : "turn " + side;
+        }
+    }
+
+    /** Builds a 12x12 mini maneuver vector icon for the "Then" pill; returns true if non-empty. */
+    private static boolean buildMiniManeuverPath(Path out, NavFeed.Step step) {
+        out.reset();
+        int dir = stepDir(step);
+        switch (step.turnEvent) {
+            case NavFeed.TURN_ROUNDABOUT_ENTER:
+            case NavFeed.TURN_ROUNDABOUT_EXIT:
+            case NavFeed.TURN_ROUNDABOUT_ENTER_AND_EXIT:
+                out.addCircle(6f, 5.5f, 2.8f, Path.Direction.CW);
+                out.moveTo(6f, 10.8f);
+                out.lineTo(6f, 8.3f);
+                if (dir < 0) {
+                    out.moveTo(3.2f, 5.5f);
+                    out.lineTo(1.5f, 3.8f);
+                } else {
+                    out.moveTo(8.8f, 5.5f);
+                    out.lineTo(10.5f, 3.8f);
+                }
+                return true;
+            case NavFeed.TURN_U_TURN:
+                if (dir <= 0) {
+                    out.moveTo(8.5f, 10f);
+                    out.lineTo(8.5f, 4.5f);
+                    out.quadTo(8.5f, 2f, 6f, 2f);
+                    out.quadTo(3.5f, 2f, 3.5f, 4.5f);
+                    out.lineTo(3.5f, 9f);
+                    out.moveTo(1.7f, 7f);
+                    out.lineTo(3.5f, 9.2f);
+                    out.lineTo(5.3f, 7f);
+                } else {
+                    out.moveTo(3.5f, 10f);
+                    out.lineTo(3.5f, 4.5f);
+                    out.quadTo(3.5f, 2f, 6f, 2f);
+                    out.quadTo(8.5f, 2f, 8.5f, 4.5f);
+                    out.lineTo(8.5f, 9f);
+                    out.moveTo(6.7f, 7f);
+                    out.lineTo(8.5f, 9.2f);
+                    out.lineTo(10.3f, 7f);
+                }
+                return true;
+            case NavFeed.TURN_SLIGHT_TURN:
+                if (dir < 0) {
+                    out.moveTo(7.5f, 10.5f);
+                    out.lineTo(7.5f, 6.5f);
+                    out.lineTo(3.5f, 2.5f);
+                    out.moveTo(3.5f, 5.5f);
+                    out.lineTo(3.5f, 2.5f);
+                    out.lineTo(6.5f, 2.5f);
+                } else if (dir > 0) {
+                    out.moveTo(4.5f, 10.5f);
+                    out.lineTo(4.5f, 6.5f);
+                    out.lineTo(8.5f, 2.5f);
+                    out.moveTo(5.5f, 2.5f);
+                    out.lineTo(8.5f, 2.5f);
+                    out.lineTo(8.5f, 5.5f);
+                } else {
+                    out.moveTo(6f, 10.5f);
+                    out.lineTo(6f, 2f);
+                    out.moveTo(3.5f, 4.5f);
+                    out.lineTo(6f, 2f);
+                    out.lineTo(8.5f, 4.5f);
+                }
+                return true;
+            case NavFeed.TURN_SHARP_TURN:
+                if (dir < 0) {
+                    out.moveTo(8f, 10.5f);
+                    out.lineTo(8f, 3.5f);
+                    out.lineTo(3.5f, 7.5f);
+                    out.moveTo(3.5f, 4.5f);
+                    out.lineTo(3.5f, 7.5f);
+                    out.lineTo(6.5f, 7.5f);
+                } else if (dir > 0) {
+                    out.moveTo(4f, 10.5f);
+                    out.lineTo(4f, 3.5f);
+                    out.lineTo(8.5f, 7.5f);
+                    out.moveTo(5.5f, 7.5f);
+                    out.lineTo(8.5f, 7.5f);
+                    out.lineTo(8.5f, 4.5f);
+                } else {
+                    out.moveTo(6f, 10.5f);
+                    out.lineTo(6f, 2f);
+                    out.moveTo(3.5f, 4.5f);
+                    out.lineTo(6f, 2f);
+                    out.lineTo(8.5f, 4.5f);
+                }
+                return true;
+            case NavFeed.TURN_DESTINATION:
+                out.addCircle(6f, 4.5f, 2.2f, Path.Direction.CW);
+                out.moveTo(4.2f, 6f);
+                out.lineTo(6f, 10f);
+                out.lineTo(7.8f, 6f);
+                return true;
+            case NavFeed.TURN_STRAIGHT:
+            case NavFeed.TURN_DEPART:
+            case NavFeed.TURN_NAME_CHANGE:
+                out.moveTo(6f, 10.5f);
+                out.lineTo(6f, 2f);
+                out.moveTo(3.5f, 4.5f);
+                out.lineTo(6f, 2f);
+                out.lineTo(8.5f, 4.5f);
+                return true;
+            default:
+                if (dir < 0) {
+                    out.moveTo(8f, 10.5f);
+                    out.lineTo(8f, 5f);
+                    out.lineTo(2.8f, 5f);
+                    out.moveTo(5.2f, 2.6f);
+                    out.lineTo(2.5f, 5f);
+                    out.lineTo(5.2f, 7.4f);
+                } else if (dir > 0) {
+                    out.moveTo(4f, 10.5f);
+                    out.lineTo(4f, 5f);
+                    out.lineTo(9.2f, 5f);
+                    out.moveTo(6.8f, 2.6f);
+                    out.lineTo(9.5f, 5f);
+                    out.lineTo(6.8f, 7.4f);
+                } else {
+                    out.moveTo(6f, 10.5f);
+                    out.lineTo(6f, 2f);
+                    out.moveTo(3.5f, 4.5f);
+                    out.lineTo(6f, 2f);
+                    out.lineTo(8.5f, 4.5f);
+                }
+                return true;
+        }
     }
 
     private int reachColor() {
@@ -823,6 +1143,10 @@ final class NavCardView extends View implements Theme.Themed {
         } else {
             if (!thenPillText.isEmpty()) {
                 drawThenPill(c, textX, 121f + textDy, textX + thenPillW, 143f + textDy, e);
+                if (!thenStep2Text.isEmpty()) {
+                    thenStep2Paint.setColor(e < 0.999f ? Theme.alpha(ink3, e) : ink3);
+                    c.drawText(thenStep2Text, textX + thenPillW + 6f, 136f + textDy, thenStep2Paint);
+                }
             }
             if (!roadText.isEmpty()) c.drawText(roadText, left, 172f + textDy, roadPaint);
             if (anim) {
@@ -842,8 +1166,9 @@ final class NavCardView extends View implements Theme.Themed {
                 nextY += 42f;
             }
             if (hasExpandedCols && nextY + 64f <= h - 18f) {
-                drawExpandedCols(c, left, nextY, right, nextY + 72f);
-                nextY += 80f;
+                float colBottom = Math.min(nextY + 72f, h - 18f);
+                drawExpandedCols(c, left, nextY, right, colBottom);
+                nextY = colBottom + 8f;
             }
             if (hasGasRow && nextY + 36f <= h - 16f) {
                 drawGasRow(c, left, nextY, right, Math.min(nextY + 46f, h - 24f));
@@ -899,8 +1224,18 @@ final class NavCardView extends View implements Theme.Themed {
         pillRect.set(l, t, r, b);
         surfacePaint.setColor(alpha < 0.999f ? Theme.alpha(fill, alpha) : fill);
         c.drawRoundRect(pillRect, 11f, 11f, surfacePaint);
-        pillPaint.setColor(alpha < 0.999f ? Theme.alpha(ink2, alpha) : ink2);
-        c.drawText(thenPillText, l + 8f, t + 15f, pillPaint);
+        int txtColor = alpha < 0.999f ? Theme.alpha(ink2, alpha) : ink2;
+        pillPaint.setColor(txtColor);
+        if (hasThenIcon) {
+            thenIconPaint.setColor(txtColor);
+            int save = c.save();
+            c.translate(l + 7f, t + 5f);
+            c.drawPath(thenIconPath, thenIconPaint);
+            c.restoreToCount(save);
+            c.drawText(thenPillText, l + 22f, t + 15f, pillPaint);
+        } else {
+            c.drawText(thenPillText, l + 8f, t + 15f, pillPaint);
+        }
     }
 
     private void drawProgressBar(Canvas c, float left, float barT, float right, float barH) {
@@ -945,7 +1280,8 @@ final class NavCardView extends View implements Theme.Themed {
         }
 
         float textLeft = left + 12f;
-        if (!trayPrimaryText.isEmpty() && !traySubText.isEmpty()) {
+        float trayH = bottom - top;
+        if (!trayPrimaryText.isEmpty() && !traySubText.isEmpty() && trayH >= 48f) {
             c.drawText(trayPrimaryText, textLeft, top + 24f, trayPrimaryPaint);
             drawGasText(c, textLeft, top + 44f, traySubText, traySubPaint);
         } else if (!trayPrimaryText.isEmpty()) {
@@ -967,18 +1303,21 @@ final class NavCardView extends View implements Theme.Themed {
         c.drawRect(left + colW, top + 16f, left + colW + 1f, bottom - 16f, surfacePaint);
         c.drawRect(left + 2f * colW, top + 16f, left + 2f * colW + 1f, bottom - 16f, surfacePaint);
 
+        float colH = bottom - top;
+        float valY = top + colH * 0.47f;
+        float lblY = top + colH * 0.75f;
         colValPaint.setColor(ink);
         colLblPaint.setColor(ink2);
-        c.drawText(col1Val, left + colW * 0.5f, top + 34f, colValPaint);
-        c.drawText(col1Lbl, left + colW * 0.5f, top + 54f, colLblPaint);
-        c.drawText(col2Val, left + colW * 1.5f, top + 34f, colValPaint);
-        c.drawText(col2Lbl, left + colW * 1.5f, top + 54f, colLblPaint);
+        c.drawText(col1Val, left + colW * 0.5f, valY, colValPaint);
+        c.drawText(col1Lbl, left + colW * 0.5f, lblY, colLblPaint);
+        c.drawText(col2Val, left + colW * 1.5f, valY, colValPaint);
+        c.drawText(col2Lbl, left + colW * 1.5f, lblY, colLblPaint);
 
         int fuelColColor = (reachStatus != FuelFinder.FuelReach.UNKNOWN || lowFuelFallback) ? reachColor() : ink;
         colValPaint.setColor(fuelColColor);
         colLblPaint.setColor(reachStatus == FuelFinder.FuelReach.SHORT ? red : ink2);
-        c.drawText(col3Val, left + colW * 2.5f, top + 34f, colValPaint);
-        c.drawText(col3Lbl, left + colW * 2.5f, top + 54f, colLblPaint);
+        c.drawText(col3Val, left + colW * 2.5f, valY, colValPaint);
+        c.drawText(col3Lbl, left + colW * 2.5f, lblY, colLblPaint);
         colValPaint.setColor(ink);
         colLblPaint.setColor(ink2);
     }
@@ -1001,7 +1340,11 @@ final class NavCardView extends View implements Theme.Themed {
         float textX = x;
         if (fuelIcon != null) {
             int iconTop = Math.round(baselineY - 12f);
-            fuelIcon.setTint(tint);
+            if (!fuelTintSet || tint != lastFuelTint) {
+                fuelIcon.setTint(tint);
+                lastFuelTint = tint;
+                fuelTintSet = true;
+            }
             fuelIcon.setBounds(Math.round(x), iconTop, Math.round(x + 14f), iconTop + 14);
             fuelIcon.draw(c);
             textX += 19f;
@@ -1020,6 +1363,7 @@ final class NavCardView extends View implements Theme.Themed {
         if (iconBmp != null) {
             iconBmp.recycle();
             iconBmp = null;
+            lastPng = null;
         }
         super.onDetachedFromWindow();
     }

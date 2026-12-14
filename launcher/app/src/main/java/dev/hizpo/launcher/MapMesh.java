@@ -547,24 +547,48 @@ final class MapMesh {
      * {@link #WALL_TOP_HALF_THICK_M} at top), u in chevron periods along it, v from 1 at the foot to 0 at the top.
      * Outward CCW side faces allow back-face culling without double-chevron ghosting.
      */
+    static final float WALL_END_FADE_M = 7.0f;
+
     static MapMesh buildWall(NavMatcher.GuidanceWall wall, float height, float period) {
-        int n = wall.xy.length / 2;
         Builder b = new Builder();
-        float[] uCoords = new float[n];
-        float acc = 0f;
-        for (int i = 0; i < n; i++) {
-            float x = wall.xy[i * 2], z = wall.xy[i * 2 + 1];
-            if (i > 0) acc += (float) Math.hypot(x - wall.xy[i * 2 - 2], z - wall.xy[i * 2 - 1]);
-            uCoords[i] = acc / period;
+        if (wall == null || wall.xy == null || wall.xy.length < 4 || period <= 1e-4f) {
+            return b.finish(wall != null ? wall.originXm : 0.0, wall != null ? wall.originYm : 0.0,
+                    wall != null ? wall.cosLat : 1.0);
         }
-        extrudeWallPrism(b, wall.xy, uCoords, n, 0.03f, height);
+        int n = wall.xy.length / 2;
+        float primaryLen = polylineLength(wall.xy);
+        List<float[]> extras = wall.extraWalls;
+        float longest = primaryLen;
+        int fitExtraCount = 0;
+        if (extras != null && !extras.isEmpty()) {
+            int budgetVerts = (n + 2) * 4;
+            for (int i = 0, m = extras.size(); i < m; i++) {
+                float[] extra = extras.get(i);
+                if (extra == null || extra.length < 4) continue;
+                int need = (extra.length / 2 + 2) * 4;
+                if (budgetVerts + need > MAX_VERTS) break;
+                budgetVerts += need;
+                fitExtraCount = i + 1;
+                float elen = polylineLength(extra);
+                if (elen > longest) longest = elen;
+            }
+        }
+        extrudeWall(b, wall.xy, height, period, longest, WALL_END_FADE_M);
+        if (extras != null && fitExtraCount > 0) {
+            for (int i = 0; i < fitExtraCount; i++) {
+                float[] extra = extras.get(i);
+                if (extra != null && extra.length >= 4) {
+                    extrudeWall(b, extra, height, period, longest, WALL_END_FADE_M);
+                }
+            }
+        }
         MapMesh mesh = b.finish(wall.originXm, wall.originYm, wall.cosLat);
-        mesh.lengthM = acc;
+        mesh.lengthM = longest;
         if (n >= 1) {
             float sx = wall.xy[0], sz = wall.xy[1];
             float ex = wall.xy[(n - 1) * 2], ez = wall.xy[(n - 1) * 2 + 1];
             float[] midPt = new float[]{sx, sz};
-            if (acc > 1e-4f) RoadGraph.pointAt(wall.xy, acc * 0.5f, midPt);
+            if (primaryLen > 1e-4f) RoadGraph.pointAt(wall.xy, primaryLen * 0.5f, midPt);
             mesh.worldStartXm = wall.originXm + sx / wall.cosLat;
             mesh.worldStartYm = wall.originYm + sz / wall.cosLat;
             mesh.worldMidXm = wall.originXm + midPt[0] / wall.cosLat;
@@ -573,6 +597,104 @@ final class MapMesh {
             mesh.worldEndYm = wall.originYm + ez / wall.cosLat;
         }
         return mesh;
+    }
+
+    private static float polylineLength(float[] xy) {
+        float acc = 0f;
+        for (int i = 2; i + 1 < xy.length; i += 2) {
+            acc += (float) Math.hypot(xy[i] - xy[i - 2], xy[i + 1] - xy[i - 1]);
+        }
+        return acc;
+    }
+
+    /**
+     * Extrudes one wall polyline into {@code b}. When {@code targetLength > len} (multi-wall mesh sharing one
+     * {@code wallLength} shader uniform), inserts an integer-period UV seam before the far fade so the body keeps
+     * exact physical chevron spacing ({@code 1 / period}) while both ends fade smoothly to zero.
+     */
+    private static void extrudeWall(Builder b, float[] xy, float height, float period,
+                                    float targetLength, float endFade) {
+        int n = xy.length / 2;
+        if (n < 2) return;
+        float[] cum = new float[n];
+        for (int i = 1; i < n; i++) {
+            cum[i] = cum[i - 1] + (float) Math.hypot(xy[i * 2] - xy[i * 2 - 2], xy[i * 2 + 1] - xy[i * 2 - 1]);
+        }
+        float len = cum[n - 1];
+        if (len <= 1e-4f) return;
+
+        if (targetLength <= 0f || Math.abs(targetLength - len) < 1e-3f) {
+            if (b.vc + n * 4 > MAX_VERTS) return;
+            float[] uCoords = new float[n];
+            for (int i = 0; i < n; i++) uCoords[i] = cum[i] / period;
+            extrudeWallPrism(b, xy, uCoords, n, 0.03f, height);
+            return;
+        }
+
+        if (b.vc + (n + 2) * 4 > MAX_VERTS) return;
+        float delta = targetLength - len;
+        int nPeriods = Math.max(0, Math.round(delta / period));
+        float edge = endFade + nPeriods * period - delta;
+        if (edge > len * 0.45f && nPeriods > 0) {
+            float prevEdge = edge - period;
+            if (prevEdge >= 1.5f) {
+                edge = prevEdge;
+                nPeriods--;
+            }
+        }
+        boolean useIntegerSeam = len > 2f * endFade && edge >= 1.5f && edge <= len - endFade;
+        float sCut = useIntegerSeam ? (len - edge) : (len * 0.5f);
+        float uAfter = useIntegerSeam ? ((targetLength - endFade) / period) : ((targetLength - sCut) / period);
+        float fadeSpan = len - sCut;
+
+        float[] outPts = new float[(n + 2) * 2];
+        float[] outU = new float[n + 2];
+        int oc = 0;
+        int i = 0;
+        while (i < n && cum[i] < sCut - 1e-4f) {
+            outPts[oc * 2] = xy[i * 2];
+            outPts[oc * 2 + 1] = xy[i * 2 + 1];
+            outU[oc] = cum[i] / period;
+            oc++;
+            i++;
+        }
+        float cx, cy;
+        if (i < n && Math.abs(cum[i] - sCut) <= 1e-4f) {
+            cx = xy[i * 2];
+            cy = xy[i * 2 + 1];
+            i++;
+        } else if (i > 0 && i < n) {
+            float seg = cum[i] - cum[i - 1];
+            float t = seg > 1e-6f ? (sCut - cum[i - 1]) / seg : 0f;
+            cx = xy[(i - 1) * 2] + (xy[i * 2] - xy[(i - 1) * 2]) * t;
+            cy = xy[(i - 1) * 2 + 1] + (xy[i * 2 + 1] - xy[(i - 1) * 2 + 1]) * t;
+        } else {
+            cx = xy[(n - 1) * 2];
+            cy = xy[(n - 1) * 2 + 1];
+        }
+        float uBefore = sCut / period;
+        outPts[oc * 2] = cx;
+        outPts[oc * 2 + 1] = cy;
+        outU[oc] = uBefore;
+        oc++;
+        if (Math.abs(uAfter - uBefore) > 1e-5f) {
+            outPts[oc * 2] = cx;
+            outPts[oc * 2 + 1] = cy;
+            outU[oc] = uAfter;
+            oc++;
+        }
+        for (; i < n; i++) {
+            outPts[oc * 2] = xy[i * 2];
+            outPts[oc * 2 + 1] = xy[i * 2 + 1];
+            if (useIntegerSeam) {
+                float frac = fadeSpan > 1e-4f ? Math.max(0f, Math.min(1f, (cum[i] - sCut) / fadeSpan)) : 1f;
+                outU[oc] = uAfter + frac * (endFade / period);
+            } else {
+                outU[oc] = (targetLength - (len - cum[i])) / period;
+            }
+            oc++;
+        }
+        extrudeWallPrism(b, outPts, outU, oc, 0.03f, height);
     }
 
     static final float GUARD_END_FADE_M = 0.55f;
@@ -665,7 +787,7 @@ final class MapMesh {
      * Consecutive coincident points (length &lt;= 1e-4 m) act as UV seams without emitting interior faces.
      */
     private static void extrudeWallPrism(Builder b, float[] pts, float[] uCoords, int count, float yBot, float height) {
-        if (count < 2) return;
+        if (count < 2 || b.vc + count * 4 > MAX_VERTS) return;
         float[] segDx = new float[count - 1];
         float[] segDz = new float[count - 1];
         boolean[] segValid = new boolean[count - 1];

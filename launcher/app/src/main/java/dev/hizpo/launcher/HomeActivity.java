@@ -772,7 +772,8 @@ public class HomeActivity extends Activity {
     }
 
     private boolean carWanted() {
-        return state.reverse || ((screen == Screen.HOME || screen == Screen.SETTINGS)
+        return (state.reverse && !cameraFull) || (!state.reverse
+                && (screen == Screen.HOME || screen == Screen.SETTINGS)
                 && !cinemaOn && !auxCdOpen && !aaProjectionOn
                 && !offlineMapOpen() && !searchOpen() && !aaPreviewOpen());
     }
@@ -1504,6 +1505,10 @@ public class HomeActivity extends Activity {
     private void syncCamera() {
         if (cameraFull && state.reverse) reverseCamera.setRect(0, 0, W, H, true);
         else reverseCamera.setRect(CAM_L, CAM_T, CAM_W, CAM_H, false);
+        if (carStage != null) {
+            if (resumed && carWanted()) carStage.resume();
+            else carStage.pause();
+        }
     }
 
     // ---- the rest -----------------------------------------------------------------------------
@@ -2286,8 +2291,29 @@ public class HomeActivity extends Activity {
         int secToTurn = roadSpeed > 0.5f ? Math.max(1, Math.round(remainToTurn / roadSpeed)) : -1;
         int remainTotalM = Math.max(0, Math.round(sim.lengthM - d));
         int etaSec = Math.max(0, Math.round(sim.duration() - elapsedSec));
-        NavFeed.TripProgress tp = new NavFeed.TripProgress(remainTotalM, etaSec, destination, "");
-        return new NavFeed.NavInfo(true, m.road, dist, meters, m.side, m.event, m.number, 0, null, secToTurn, tp);
+        List<NavFeed.Step> upcomingSteps = new ArrayList<>(3);
+        for (RouteSim.Maneuver future : sim.maneuvers) {
+            if (future.atM > m.atM) {
+                int angle = simStepAngle(future.event, future.side);
+                upcomingSteps.add(new NavFeed.Step(future.road, future.event, future.number, angle));
+                if (upcomingSteps.size() >= 3) break;
+            }
+        }
+        String thenText = upcomingSteps.isEmpty() ? "" : upcomingSteps.get(0).road;
+        NavFeed.TripProgress tp = new NavFeed.TripProgress(remainTotalM, etaSec, destination, thenText);
+        return new NavFeed.NavInfo(true, m.road, dist, meters, m.side, m.event, m.number, 0, null,
+                secToTurn, tp, "", Collections.emptyList(), upcomingSteps);
+    }
+
+    private static int simStepAngle(int event, int side) {
+        int sign = side == NavFeed.SIDE_LEFT ? -1 : (side == NavFeed.SIDE_RIGHT ? 1 : 0);
+        if (sign == 0) return 0;
+        switch (event) {
+            case NavFeed.TURN_SLIGHT_TURN: return sign * 45;
+            case NavFeed.TURN_SHARP_TURN: return sign * 135;
+            case NavFeed.TURN_U_TURN: return sign * 180;
+            default: return sign * 90;
+        }
     }
 
     private void setRouteHudHidden(boolean hidden) {

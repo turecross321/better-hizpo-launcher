@@ -33,6 +33,7 @@ final class NavMatcher {
     static final float KEEP_ACCURACY_M = 20f;
     private static final int MAX_WALK_EDGES = 30;
     private static final float APPROACH_M = 18f, EXIT_M = 26f, WALL_OFFSET_M = 3.2f;
+    private static final float NEXT_STEP_MAX_SEARCH_M = 120f;
 
     // Road-surface route highlight extraction constants
     static final float ROUTE_TRAIL_M = 14f;
@@ -66,15 +67,24 @@ final class NavMatcher {
         final float exitBearingDeg;
         final boolean complexJunction;
         final RoadGraph graph;
+        final List<float[]> extraWalls;
 
         GuidanceWall(double originXm, double originYm, double cosLat, float[] xy, float confidence, String what) {
             this(originXm, originYm, cosLat, xy, confidence, what,
-                    Collections.emptyList(), null, null, 0f, Float.NaN, false, null);
+                    Collections.emptyList(), null, null, 0f, Float.NaN, false, null, Collections.emptyList());
         }
 
         GuidanceWall(double originXm, double originYm, double cosLat, float[] xy, float confidence, String what,
                      List<RoadGraph.Edge> routeEdges, RoadGraph.Edge exitEdge, RoadGraph.Node turnNode,
                      float turnAngleDeg, float exitBearingDeg, boolean complexJunction, RoadGraph graph) {
+            this(originXm, originYm, cosLat, xy, confidence, what,
+                    routeEdges, exitEdge, turnNode, turnAngleDeg, exitBearingDeg, complexJunction, graph, Collections.emptyList());
+        }
+
+        GuidanceWall(double originXm, double originYm, double cosLat, float[] xy, float confidence, String what,
+                     List<RoadGraph.Edge> routeEdges, RoadGraph.Edge exitEdge, RoadGraph.Node turnNode,
+                     float turnAngleDeg, float exitBearingDeg, boolean complexJunction, RoadGraph graph,
+                     List<float[]> extraWalls) {
             this.originXm = originXm;
             this.originYm = originYm;
             this.cosLat = cosLat;
@@ -90,6 +100,9 @@ final class NavMatcher {
             this.exitBearingDeg = exitBearingDeg;
             this.complexJunction = complexJunction;
             this.graph = graph;
+            this.extraWalls = extraWalls != null && !extraWalls.isEmpty()
+                    ? Collections.unmodifiableList(new ArrayList<>(extraWalls))
+                    : Collections.emptyList();
         }
     }
 
@@ -153,6 +166,9 @@ final class NavMatcher {
     private long lastFixMs = Long.MIN_VALUE;
     private double lastFixXm = Double.NaN, lastFixYm;
     private float lastHeading = Float.NaN;
+    private String lastCurrentRoadNorm = "";
+    private String lastRawCurrentRoad = "", lastNormCurrentRoad = "";
+    private final List<RoadGraph.Edge> nearBuf = new ArrayList<>(32);
     private RoadGraph.Edge predictedExitEdge; // route-chain continuity from previous locked maneuver
     private final List<RoadGraph.Edge> hmmTrail = new ArrayList<>(4);
 
@@ -171,6 +187,8 @@ final class NavMatcher {
     private float lockExitBearing;
     private GuidanceWall lastLockedWall;
     private Candidate lastCandidate;
+    private Candidate lastNextCandidate;
+    private NavFeed.Step lastNextStepSearched;
     private RoadGraph candidateGraph;
     private final Map<Long, HypTrack> hypTracks = new HashMap<>();
     private int matchTick;
@@ -184,6 +202,8 @@ final class NavMatcher {
         lockRoad = "";
         lastLockedWall = null;
         lastCandidate = null;
+        lastNextCandidate = null;
+        lastNextStepSearched = null;
         candidateGraph = null;
         hypTracks.clear();
         hmmState.clear();
@@ -191,6 +211,10 @@ final class NavMatcher {
         hmmOriginXm = Double.NaN;
         lastFixMs = Long.MIN_VALUE;
         lastFixXm = Double.NaN;
+        lastHeading = Float.NaN;
+        lastCurrentRoadNorm = "";
+        lastRawCurrentRoad = "";
+        lastNormCurrentRoad = "";
         predictedExitEdge = null;
         hmmTrail.clear();
         lastBlockerLimitM = Float.NaN;
@@ -203,6 +227,14 @@ final class NavMatcher {
         return null;
     }
 
+    private String normalizeCurrentRoad(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (raw.equals(lastRawCurrentRoad)) return lastNormCurrentRoad;
+        lastRawCurrentRoad = raw;
+        lastNormCurrentRoad = normalize(raw);
+        return lastNormCurrentRoad;
+    }
+
     /** Feed GPS observation even when no maneuver wall is active (keeps HMM car-edge belief warm). */
     void observe(Input in) {
         if (in == null || in.graph == null || in.graph.edges.isEmpty()) return;
@@ -210,14 +242,15 @@ final class NavMatcher {
         long fixAge = in.nowMs - in.fixMs, headingAge = in.nowMs - in.headingMs;
         if (fixAge > MAX_FIX_AGE_MS || Float.isNaN(in.headingDeg) || headingAge > MAX_HEADING_AGE_MS) return;
         float cx = (float) ((in.carXm - in.originXm) * in.cosLat), cy = (float) ((in.carYm - in.originYm) * in.cosLat);
-        updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, Math.max(0f, in.speedMps), in.fixMs);
+        String currentRoadNorm = in.nav != null ? normalizeCurrentRoad(in.nav.currentRoad) : "";
+        updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, Math.max(0f, in.speedMps), in.fixMs, currentRoadNorm);
     }
 
     GuidanceWall match(Input in) {
         NavFeed.NavInfo nav = in.nav;
         if (in.graph == null || in.graph.edges.isEmpty()) return refuse("no map");
         if (nav == null || !nav.active) {
-            lockKey = ""; lastLockedWall = null; hypTracks.clear();
+            lockKey = ""; lastLockedWall = null; lastNextCandidate = null; lastNextStepSearched = null; hypTracks.clear();
             return refuse("no navigation");
         }
         int ev = nav.turnEvent;
@@ -258,6 +291,8 @@ final class NavMatcher {
                 lockXm = Double.NaN;
                 lastLockedWall = null;
                 lastCandidate = null;
+                lastNextCandidate = null;
+                lastNextStepSearched = null;
                 candidateGraph = null;
                 hypTracks.clear();
                 matchTick = 0;
@@ -269,7 +304,8 @@ final class NavMatcher {
         matchTick++;
 
         float cx = (float) ((in.carXm - in.originXm) * in.cosLat), cy = (float) ((in.carYm - in.originYm) * in.cosLat);
-        Snap snap = updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs);
+        String currentRoadNorm = normalizeCurrentRoad(nav.currentRoad);
+        Snap snap = updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs, currentRoadNorm);
         if (snap == null || snap.ambiguous) {
             if (lastLockedWall != null && nav.distanceMeters <= 28
                     && WallHold.holds(lastLockedWall, in.carXm, in.carYm, in.headingDeg, in.accuracyM, fixAge)) {
@@ -467,10 +503,25 @@ final class NavMatcher {
         routeEdges.add(best.exit);
         float turnAngleDeg = RoadGraph.angleDiff(best.approach.endBearingDeg, best.exit.startBearingDeg);
         boolean complex = computeComplexJunction(best, turnAngleDeg);
+        List<float[]> extraWalls = Collections.emptyList();
+        Candidate nextCand = null;
+        NavFeed.Step nextStep = !nav.upcomingSteps.isEmpty() ? nav.upcomingSteps.get(0) : null;
+        if (nextStep != null) {
+            Candidate cand2 = findNextStepCandidate(in.graph, best.exit, nextStep, NEXT_STEP_MAX_SEARCH_M);
+            if (cand2 != null && cand2.node != best.node && !best.chain.contains(cand2.exit)) {
+                float[] nextWallXy = buildPath(cand2, cand2.chain);
+                if (nextWallXy != null) {
+                    extraWalls = Collections.singletonList(nextWallXy);
+                    nextCand = cand2;
+                }
+            }
+        }
         GuidanceWall wall = new GuidanceWall(in.originXm, in.originYm, in.cosLat, path, best.posterior, best.what,
-                routeEdges, best.exit, best.node, turnAngleDeg, best.exit.startBearingDeg, complex, in.graph);
+                routeEdges, best.exit, best.node, turnAngleDeg, best.exit.startBearingDeg, complex, in.graph, extraWalls);
         lastLockedWall = wall;
         lastCandidate = best;
+        lastNextCandidate = nextCand;
+        lastNextStepSearched = nextStep;
         candidateGraph = in.graph;
         return wall;
     }
@@ -525,11 +576,12 @@ final class NavMatcher {
     }
 
     private Snap updateHmm(RoadGraph g, float cx, float cy, double carXm, double carYm, double cosLat,
-                           float heading, float accuracy, float speedMps, long fixMs) {
+                           float heading, float accuracy, float speedMps, long fixMs, String currentRoadNorm) {
+        String roadNorm = currentRoadNorm != null ? currentRoadNorm : "";
         // Idempotent if called twice for the same fix on the same graph
         if (g == hmmGraph && fixMs == lastFixMs && !Double.isNaN(lastFixXm)
                 && Math.abs(carXm - lastFixXm) < 1e-6 && Math.abs(carYm - lastFixYm) < 1e-6
-                && heading == lastHeading && !hmmState.isEmpty()) {
+                && heading == lastHeading && roadNorm.equals(lastCurrentRoadNorm) && !hmmState.isEmpty()) {
             return snapFromState();
         }
 
@@ -539,14 +591,15 @@ final class NavMatcher {
         double originXm = carXm - cx / cosLat, originYm = carYm - cy / cosLat;
 
         float radius = Math.max(12f, Math.min(28f, 8f + 1.5f * accuracy));
-        List<RoadGraph.Edge> near = new ArrayList<>(32);
-        g.nearEdges(cx, cy, radius, near);
+        nearBuf.clear();
+        g.nearEdges(cx, cy, radius, nearBuf);
 
         float sigmaP = Math.max(4.0f, accuracy);
         float sigmaH = speedMps < 4.0f ? 32f : 20f;
         List<EdgeHyp> curr = new ArrayList<>(12);
         RoadGraph.Edge prevBestEdge = (!useTransition || hmmState.isEmpty()) ? null : hmmState.get(0).edge;
-        for (RoadGraph.Edge e : near) {
+        for (int ni = 0, nn = nearBuf.size(); ni < nn; ni++) {
+            RoadGraph.Edge e = nearBuf.get(ni);
             boolean turnEdge = useTransition && (e == predictedExitEdge
                     || e == prevBestEdge
                     || (prevBestEdge != null && prevBestEdge.to == e.from && e != prevBestEdge.reverse)
@@ -579,6 +632,9 @@ final class NavMatcher {
                 acc += seg;
             }
             if (bestEmit > Float.NEGATIVE_INFINITY) {
+                if (!roadNorm.isEmpty()) {
+                    bestEmit += computeRoadPrior(roadNorm, e);
+                }
                 curr.add(new EdgeHyp(e, bestAlong, bestD, bestH, bestEmit));
             }
         }
@@ -591,6 +647,8 @@ final class NavMatcher {
             lastFixMs = fixMs;
             lastFixXm = carXm;
             lastFixYm = carYm;
+            lastHeading = heading;
+            lastCurrentRoadNorm = roadNorm;
             return null;
         }
 
@@ -689,7 +747,25 @@ final class NavMatcher {
         lastFixXm = carXm;
         lastFixYm = carYm;
         lastHeading = heading;
+        lastCurrentRoadNorm = roadNorm;
         return snapFromState();
+    }
+
+    private static float computeRoadPrior(String roadNorm, RoadGraph.Edge e) {
+        String edgeNameNorm = normalize(e.name);
+        if (!edgeNameNorm.isEmpty()) {
+            if (edgeNameNorm.contains(roadNorm) || roadNorm.contains(edgeNameNorm)) return 0.8f;
+            String edgeRefNorm = normalize(e.ref);
+            if (!edgeRefNorm.isEmpty() && (edgeRefNorm.contains(roadNorm) || roadNorm.contains(edgeRefNorm))) {
+                return 0.8f;
+            }
+            return -0.4f;
+        }
+        String edgeRefNorm = normalize(e.ref);
+        if (!edgeRefNorm.isEmpty() && (edgeRefNorm.contains(roadNorm) || roadNorm.contains(edgeRefNorm))) {
+            return 0.8f;
+        }
+        return 0f;
     }
 
     private static boolean connectedToState(List<EdgeHyp> state, RoadGraph.Edge e) {
@@ -1128,6 +1204,108 @@ final class NavMatcher {
         out.add(new Candidate(entry, in, picked, exitArcs.get(nav.turnNumber - 1), chain, dist, err, 0.85f, Math.max(0, nm), viaSlip, describe(nav, dist, picked)));
     }
 
+    private static boolean isManeuverWithChoice(int ev) {
+        return ev == NavFeed.TURN_TURN || ev == NavFeed.TURN_SLIGHT_TURN || ev == NavFeed.TURN_SHARP_TURN
+                || ev == NavFeed.TURN_ON_RAMP || ev == NavFeed.TURN_FORK || ev == NavFeed.TURN_OFF_RAMP
+                || ev == NavFeed.TURN_ROUNDABOUT_ENTER || ev == NavFeed.TURN_ROUNDABOUT_EXIT
+                || ev == NavFeed.TURN_ROUNDABOUT_ENTER_AND_EXIT;
+    }
+
+    private static float scoreNextStepCandidate(Candidate c, NavFeed.Step step, boolean roundabout, int signedAngle) {
+        float dirLL = 1.6f * (c.dirScore - 0.5f);
+        if (!roundabout && c.ring.isEmpty() && signedAngle != 0) {
+            float turnDeg = RoadGraph.angleDiff(c.approach.endBearingDeg, c.exit.startBearingDeg);
+            float angleDiff = Math.abs(RoadGraph.angleDiff(turnDeg, signedAngle));
+            if (angleDiff > 55f) dirLL -= 1.5f;
+            else dirLL -= 0.015f * angleDiff;
+        }
+        float nameLL = c.nameMatch == 2 ? 1.9f : (c.nameMatch == 1 ? 1.4f : 0f);
+        float clsLL = 0f;
+        if (c.exit.roadClass == MvtDecoder.CLS_SERVICE && c.nameMatch == 0) clsLL -= 0.6f;
+        if (c.exit.ramp && (step.turnEvent == NavFeed.TURN_ON_RAMP || step.turnEvent == NavFeed.TURN_OFF_RAMP)) clsLL += 0.7f;
+        return dirLL + nameLL + clsLL;
+    }
+
+    /**
+     * Fail-closed lookahead for an upcoming maneuver starting from {@code startEdge}.
+     * Walks unambiguous continuations up to {@code maxSearchM} and returns the matched {@link Candidate}
+     * (whose {@code chain} begins at {@code startEdge}) only when unambiguous; otherwise returns {@code null}.
+     */
+    private static Candidate findNextStepCandidate(RoadGraph graph, RoadGraph.Edge startEdge,
+                                                   NavFeed.Step step, float maxSearchM) {
+        if (graph == null || startEdge == null || step == null) return null;
+        int ev = step.turnEvent;
+        if (!isManeuverWithChoice(ev)) return null;
+        boolean roundabout = ev == NavFeed.TURN_ROUNDABOUT_ENTER || ev == NavFeed.TURN_ROUNDABOUT_EXIT
+                || ev == NavFeed.TURN_ROUNDABOUT_ENTER_AND_EXIT;
+        boolean branch = ev == NavFeed.TURN_FORK || ev == NavFeed.TURN_OFF_RAMP;
+        int signedAngle = step.turnAngle;
+        if (signedAngle > 180 && signedAngle < 360) signedAngle -= 360;
+        if (!roundabout && (signedAngle == 0 || Math.abs(signedAngle) >= 180)) return null;
+        int turnSide = signedAngle < 0 ? NavFeed.SIDE_LEFT : (signedAngle > 0 ? NavFeed.SIDE_RIGHT : 0);
+        String target = normalize(step.road);
+        NavFeed.NavInfo stepNav = new NavFeed.NavInfo(true, step.road, "", 0, turnSide,
+                ev, step.turnNumber, signedAngle, null);
+
+        List<RoadGraph.Edge> chain = new ArrayList<>(6);
+        Set<RoadGraph.Node> visited = new HashSet<>(8);
+        List<Candidate> cands = new ArrayList<>(4);
+        RoadGraph.Edge cur = startEdge;
+        float dist = cur.lengthM;
+        for (int i = 0; i < MAX_WALK_EDGES && dist <= maxSearchM; i++) {
+            chain.add(cur);
+            RoadGraph.Node node = cur.to;
+            if (!visited.add(node)) break;
+            int before = cands.size();
+            if (roundabout) {
+                evalRoundabout(node, cur, chain, dist, 0f, 0f, stepNav, target, false, cands);
+            } else {
+                evalNode(node, cur, chain, dist, 0f, 0f, stepNav, target, branch, false, cands);
+            }
+            RoadGraph.Edge next = continuation(node, cur);
+            if (next == null || next == AMBIGUOUS) break;
+            if (next.roundabout && !cur.roundabout) break;
+            if (cands.size() > before) chain = new ArrayList<>(chain);
+            cur = next;
+            dist += cur.lengthM;
+        }
+        if (cands.isEmpty()) return null;
+        if (cands.size() == 1) {
+            Candidate c0 = cands.get(0);
+            if (c0.exit.roadClass == MvtDecoder.CLS_SERVICE && c0.nameMatch == 0) return null;
+            if (!roundabout && c0.ring.isEmpty() && signedAngle != 0) {
+                float turnDeg = RoadGraph.angleDiff(c0.approach.endBearingDeg, c0.exit.startBearingDeg);
+                if (Math.abs(RoadGraph.angleDiff(turnDeg, signedAngle)) > 65f) return null;
+            }
+            return c0;
+        }
+        Candidate c0 = null, c1 = null;
+        float s0 = Float.NEGATIVE_INFINITY, s1 = Float.NEGATIVE_INFINITY;
+        for (int i = 0, n = cands.size(); i < n; i++) {
+            Candidate c = cands.get(i);
+            float sc = scoreNextStepCandidate(c, step, roundabout, signedAngle);
+            if (sc > s0) {
+                c1 = c0; s1 = s0;
+                c0 = c; s0 = sc;
+            } else if (sc > s1) {
+                c1 = c; s1 = sc;
+            }
+        }
+        if (c0 == null || (c0.exit.roadClass == MvtDecoder.CLS_SERVICE && c0.nameMatch == 0)) return null;
+        if (!roundabout && c0.ring.isEmpty() && signedAngle != 0) {
+            float turnDeg = RoadGraph.angleDiff(c0.approach.endBearingDeg, c0.exit.startBearingDeg);
+            if (Math.abs(RoadGraph.angleDiff(turnDeg, signedAngle)) > 65f) return null;
+        }
+        if (c0.node != c1.node) {
+            if (c0.nameMatch >= 1 && c1.nameMatch == 0 && (s0 - s1) >= 1.2f
+                    && (c1.exit.roadClass == MvtDecoder.CLS_SERVICE || c0.dist < c1.dist)) {
+                return c0;
+            }
+            return null;
+        }
+        return (s0 - s1) >= 1.0f ? c0 : null;
+    }
+
     /** -1 if not matching turn type; 0..1 fit score. Allow 18..30 deg on TURN_TURN only when name matches. */
     private static float directionScore(int event, boolean right, float delta, boolean nameConfirmed) {
         float d = right ? delta : -delta;
@@ -1179,8 +1357,16 @@ final class NavMatcher {
         return best;
     }
 
+    private static boolean hasAlphaNum(String s) {
+        if (s == null) return false;
+        for (int i = 0, n = s.length(); i < n; i++) {
+            if (Character.isLetterOrDigit(s.charAt(i))) return true;
+        }
+        return false;
+    }
+
     private static boolean unnamed(RoadGraph.Edge e) {
-        return normalize(e.name).isEmpty() && normalize(e.ref).isEmpty();
+        return !hasAlphaNum(e.name) && !hasAlphaNum(e.ref);
     }
 
     private static boolean nameMatches(String normTarget, RoadGraph.Edge e) {
@@ -1221,7 +1407,38 @@ final class NavMatcher {
     static final float BLOCK_MAX_ACCURACY_M = MAX_ACCURACY_M;
 
     static boolean nearWall(GuidanceWall wall, float x, float y, float minDist) {
-        return wall != null && distToRoute(Collections.singletonList(wall.xy), x, y) < minDist;
+        if (wall == null) return false;
+        float minDistSq = minDist * minDist;
+        if (distSqToPolyline(wall.xy, x, y) < minDistSq) return true;
+        List<float[]> extras = wall.extraWalls;
+        for (int i = 0, n = extras.size(); i < n; i++) {
+            float[] ew = extras.get(i);
+            if (ew != null && distSqToPolyline(ew, x, y) < minDistSq) return true;
+        }
+        return false;
+    }
+
+    private static void addCandidateRouteEdges(Candidate cand, List<float[]> route, Set<RoadGraph.Edge> routeEdges) {
+        if (cand == null) return;
+        for (RoadGraph.Edge e : cand.chain) {
+            route.add(e.xy);
+            routeEdges.add(e);
+            if (e.reverse != null) routeEdges.add(e.reverse);
+        }
+        for (RoadGraph.Edge r : cand.ring) {
+            route.add(r.xy);
+            routeEdges.add(r);
+            if (r.reverse != null) routeEdges.add(r.reverse);
+        }
+        route.add(cand.exit.xy);
+        routeEdges.add(cand.exit);
+        if (cand.exit.reverse != null) routeEdges.add(cand.exit.reverse);
+        RoadGraph.Edge beyond = continuation(cand.exit.to, cand.exit);
+        if (beyond != null && beyond != AMBIGUOUS) {
+            route.add(headOf(beyond.xy, 60f));
+            routeEdges.add(beyond);
+            if (beyond.reverse != null) routeEdges.add(beyond.reverse);
+        }
     }
 
     private static int forwardOutCount(RoadGraph.Node node, RoadGraph.Edge in) {
@@ -1263,7 +1480,8 @@ final class NavMatcher {
         float v = Math.max(0f, in.speedMps);
         if (navStale(navAge, nav.distanceMeters, v)){ blockReason = "r5"; return out; }
         float cx = (float) ((in.carXm - in.originXm) * in.cosLat), cy = (float) ((in.carYm - in.originYm) * in.cosLat);
-        Snap snap = updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs);
+        String currentRoadNorm = normalizeCurrentRoad(nav.currentRoad);
+        Snap snap = updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs, currentRoadNorm);
         if (snap == null || snap.ambiguous){ blockReason = "r6"; return out; }
         float expect = nav.distanceMeters + v * (fixAge - navAge) / 1000f;
         float tol = 8f + 0.10f * Math.max(0f, expect) + in.accuracyM + 0.35f * v;
@@ -1309,6 +1527,9 @@ final class NavMatcher {
             for (RoadGraph.Edge eo : bprev.to.out) {
                 if (eo != bprev.reverse) route.add(headOf(eo.xy, brem));
             }
+        }
+        if (wall != null && wall == lastLockedWall && candidateGraph == in.graph && lastNextCandidate != null) {
+            addCandidateRouteEdges(lastNextCandidate, route, routeEdges);
         }
         Set<RoadGraph.Edge> newlyGuarded = new HashSet<>(8);
         for (int i = 0; i < chain.size() && out.size() < MAX_BLOCKERS; i++) {
@@ -1356,7 +1577,7 @@ final class NavMatcher {
         if (navStale(navAge, in.nav.distanceMeters, v)) return out;
 
         float x = (float) ((in.carXm - in.originXm) * in.cosLat), y = (float) ((in.carYm - in.originYm) * in.cosLat);
-        Snap snap = updateHmm(in.graph, x, y, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs);
+        Snap snap = updateHmm(in.graph, x, y, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs, normalizeCurrentRoad(in.nav.currentRoad));
         if (snap == null || snap.ambiguous || c.chain.isEmpty()) return out;
         int startIdx = c.chain.indexOf(snap.edge);
         int ringStartIdx = (startIdx < 0 && !c.ring.isEmpty()) ? c.ring.indexOf(snap.edge) : -1;
@@ -1391,6 +1612,9 @@ final class NavMatcher {
                 if (eo == c.exit.reverse) continue;
                 route.add(headOf(eo.xy, rem));
             }
+        }
+        if (lastNextCandidate != null) {
+            addCandidateRouteEdges(lastNextCandidate, route, routeEdges);
         }
 
         float dist = snap.distToEnd;
@@ -1627,17 +1851,26 @@ final class NavMatcher {
         return new float[]{x0, y0, x1, y1, jx, jy};
     }
 
-    private static float distToRoute(List<float[]> route, float x, float y) {
-        float best = Float.MAX_VALUE;
-        for (float[] xy : route) {
-            for (int i = 0; i + 3 < xy.length; i += 2) {
-                float ax = xy[i], ay = xy[i + 1], vx = xy[i + 2] - ax, vy = xy[i + 3] - ay;
-                float l2 = vx * vx + vy * vy;
-                float t = l2 < 1e-6f ? 0f : Math.max(0f, Math.min(1f, ((x - ax) * vx + (y - ay) * vy) / l2));
-                best = Math.min(best, (float) Math.hypot(x - ax - t * vx, y - ay - t * vy));
-            }
+    private static float distSqToPolyline(float[] xy, float x, float y) {
+        float best2 = Float.MAX_VALUE;
+        for (int i = 0; i + 3 < xy.length; i += 2) {
+            float ax = xy[i], ay = xy[i + 1], vx = xy[i + 2] - ax, vy = xy[i + 3] - ay;
+            float l2 = vx * vx + vy * vy;
+            float t = l2 < 1e-6f ? 0f : Math.max(0f, Math.min(1f, ((x - ax) * vx + (y - ay) * vy) / l2));
+            float dx = x - ax - t * vx, dy = y - ay - t * vy;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < best2) best2 = d2;
         }
-        return best;
+        return best2;
+    }
+
+    private static float distToRoute(List<float[]> route, float x, float y) {
+        float best2 = Float.MAX_VALUE;
+        for (int j = 0, m = route.size(); j < m; j++) {
+            float d2 = distSqToPolyline(route.get(j), x, y);
+            if (d2 < best2) best2 = d2;
+        }
+        return best2 == Float.MAX_VALUE ? Float.MAX_VALUE : (float) Math.sqrt(best2);
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1759,7 +1992,8 @@ final class NavMatcher {
         if (navStale(navAge, nav.distanceMeters, v)) return null;
 
         float cx = (float) ((in.carXm - in.originXm) * in.cosLat), cy = (float) ((in.carYm - in.originYm) * in.cosLat);
-        Snap snap = updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs);
+        String currentRoadNorm = normalizeCurrentRoad(nav.currentRoad);
+        Snap snap = updateHmm(in.graph, cx, cy, in.carXm, in.carYm, in.cosLat, in.headingDeg, in.accuracyM, v, in.fixMs, currentRoadNorm);
         if (snap == null || snap.ambiguous) return null;
         if (!inLockedHold && snap.posterior < MIN_POSTERIOR) return null;
 
@@ -1811,8 +2045,8 @@ final class NavMatcher {
                 float take = Math.min(e.lengthM, fwdRem);
                 if (take > 0.05f) pieces.add(new RoutePiece(headOf(e.xy, take), routeHalfWidth(e)));
                 fwdRem -= take;
-                if (take < e.lengthM - 0.05f || fwdRem <= 0.05f) {
-                    if (take < e.lengthM - 0.05f) clippedEarly = true;
+                if (take < e.lengthM - 0.05f || (fwdRem <= 0.05f && i + 1 < c.chain.size())) {
+                    clippedEarly = true;
                     break;
                 }
             }
@@ -1820,35 +2054,82 @@ final class NavMatcher {
                 for (RoadGraph.Edge r : c.ring) {
                     if (r == c.approach) continue;
                     pieces.add(new RoutePiece(r.xy, routeHalfWidth(r)));
+                    fwdRem = Math.max(0f, fwdRem - r.lengthM);
                 }
             }
         } else if (!clippedEarly && ringStartIdx >= 0) {
             for (int i = ringStartIdx + 1; i < c.ring.size(); i++) {
                 RoadGraph.Edge r = c.ring.get(i);
                 pieces.add(new RoutePiece(r.xy, routeHalfWidth(r)));
+                fwdRem = Math.max(0f, fwdRem - r.lengthM);
             }
         }
 
         if (!clippedEarly) {
-            float exitTake = ROUTE_EXIT_M;
-            float take0 = Math.min(c.exit.lengthM, exitTake);
-            if (take0 > 0.05f) pieces.add(new RoutePiece(headOf(c.exit.xy, take0), routeHalfWidth(c.exit)));
-            float remAfterExit = exitTake - take0;
-            if (remAfterExit > 0.5f && c.exit.lengthM < 18f) {
-                // Strict no-guess rule across c.exit.to: only cross if c.exit.to has a single non-service straight continuation and no other exits
-                int outCount = 0;
-                RoadGraph.Edge singleNext = null;
-                for (RoadGraph.Edge o : c.exit.to.out) {
-                    if (o == c.exit.reverse || o.suspectWrongWay) continue;
-                    outCount++;
-                    singleNext = o;
+            Candidate nextCand = null;
+            if (in.nav != null && !in.nav.upcomingSteps.isEmpty()) {
+                NavFeed.Step step0 = in.nav.upcomingSteps.get(0);
+                if (c == lastCandidate && candidateGraph == in.graph && step0.equals(lastNextStepSearched)) {
+                    nextCand = lastNextCandidate;
+                } else {
+                    Candidate cand2 = findNextStepCandidate(in.graph, c.exit, step0, NEXT_STEP_MAX_SEARCH_M);
+                    if (cand2 != null && cand2.node != c.node && !c.chain.contains(cand2.exit)) {
+                        nextCand = cand2;
+                    }
                 }
-                if (outCount == 1 && singleNext != null && !singleNext.roundabout
-                        && singleNext.roadClass != MvtDecoder.CLS_SERVICE
-                        && Math.abs(RoadGraph.angleDiff(c.exit.endBearingDeg, singleNext.startBearingDeg)) <= 20f
-                        && singleNext == continuation(c.exit.to, c.exit)) {
-                    float take1 = Math.min(singleNext.lengthM, remAfterExit);
-                    if (take1 > 0.05f) pieces.add(new RoutePiece(headOf(singleNext.xy, take1), routeHalfWidth(singleNext)));
+            }
+            if (nextCand != null) {
+                float rem = Math.min(ROUTE_MAX_AHEAD_M, Math.max(fwdRem, ROUTE_EXIT_M));
+                for (int i = 0; i < nextCand.chain.size() && rem > 0.05f; i++) {
+                    RoadGraph.Edge e = nextCand.chain.get(i);
+                    float take = Math.min(e.lengthM, rem);
+                    if (take > 0.05f) pieces.add(new RoutePiece(headOf(e.xy, take), routeHalfWidth(e)));
+                    rem -= take;
+                    if (take < e.lengthM - 0.05f || (rem <= 0.05f && i + 1 < nextCand.chain.size())) {
+                        clippedEarly = true;
+                        break;
+                    }
+                }
+                if (!clippedEarly) {
+                    for (int ri = 0, rn = nextCand.ring.size(); ri < rn; ri++) {
+                        RoadGraph.Edge r = nextCand.ring.get(ri);
+                        if (r == nextCand.approach) continue;
+                        float take = Math.min(r.lengthM, rem);
+                        if (take > 0.05f) pieces.add(new RoutePiece(headOf(r.xy, take), routeHalfWidth(r)));
+                        rem -= take;
+                        if (take < r.lengthM - 0.05f || (rem <= 0.05f && ri + 1 < rn)) {
+                            clippedEarly = true;
+                            break;
+                        }
+                    }
+                }
+                if (!clippedEarly && rem > 0.05f) {
+                    float takeExit = Math.min(nextCand.exit.lengthM, Math.min(ROUTE_EXIT_M, rem));
+                    if (takeExit > 0.05f) {
+                        pieces.add(new RoutePiece(headOf(nextCand.exit.xy, takeExit), routeHalfWidth(nextCand.exit)));
+                    }
+                }
+            } else {
+                float exitTake = ROUTE_EXIT_M;
+                float take0 = Math.min(c.exit.lengthM, exitTake);
+                if (take0 > 0.05f) pieces.add(new RoutePiece(headOf(c.exit.xy, take0), routeHalfWidth(c.exit)));
+                float remAfterExit = exitTake - take0;
+                if (remAfterExit > 0.5f && c.exit.lengthM < 18f) {
+                    // Strict no-guess rule across c.exit.to: only cross if c.exit.to has a single non-service straight continuation and no other exits
+                    int outCount = 0;
+                    RoadGraph.Edge singleNext = null;
+                    for (RoadGraph.Edge o : c.exit.to.out) {
+                        if (o == c.exit.reverse || o.suspectWrongWay) continue;
+                        outCount++;
+                        singleNext = o;
+                    }
+                    if (outCount == 1 && singleNext != null && !singleNext.roundabout
+                            && singleNext.roadClass != MvtDecoder.CLS_SERVICE
+                            && Math.abs(RoadGraph.angleDiff(c.exit.endBearingDeg, singleNext.startBearingDeg)) <= 20f
+                            && singleNext == continuation(c.exit.to, c.exit)) {
+                        float take1 = Math.min(singleNext.lengthM, remAfterExit);
+                        if (take1 > 0.05f) pieces.add(new RoutePiece(headOf(singleNext.xy, take1), routeHalfWidth(singleNext)));
+                    }
                 }
             }
         }
@@ -2022,12 +2303,14 @@ final class NavMatcher {
                         continue;
                     }
                     if (needPostRamp) {
-                        if (postAcc + seg >= 3.2f) {
+                        if (postAcc + seg >= 3.0f) {
                             float rem = 3.0f - postAcc;
-                            float tPost = rem / seg;
-                            pts.add(lx + (nx - lx) * tPost);
-                            pts.add(ly + (ny - ly) * tPost);
-                            ws.add(w);
+                            if (rem > 0.25f && rem < seg - 0.25f) {
+                                float tPost = rem / seg;
+                                pts.add(lx + (nx - lx) * tPost);
+                                pts.add(ly + (ny - ly) * tPost);
+                                ws.add(w);
+                            }
                             needPostRamp = false;
                         } else {
                             postAcc += seg;
