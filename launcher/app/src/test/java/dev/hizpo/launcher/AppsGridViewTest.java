@@ -27,6 +27,25 @@ public class AppsGridViewTest {
         assertTrue(AppsGridView.isRedundantApp("dev.hizpo.aa", "AA Receiver"));
     }
 
+    @Test public void builtInHeadUnitSoftwareAppsAreRedundant() {
+        assertTrue(AppsGridView.isRedundantApp("com.android.launcher", "SW Learning"));
+        assertTrue(AppsGridView.isRedundantApp("com.android.launcher", "Tool box"));
+        assertTrue(AppsGridView.isRedundantApp("com.android.launcher", "Wallpaper"));
+        assertTrue(AppsGridView.isRedundantApp("com.android.launchertheme", "UI style"));
+        assertTrue(AppsGridView.isRedundantApp("com.android.launchertheme", "Wallpaper"));
+        assertTrue(AppsGridView.isRedundantApp("com.nwd.mycar", "My Car"));
+        assertTrue(AppsGridView.isRedundantApp("com.nwd.audioset", "EQ"));
+        assertTrue(AppsGridView.isRedundantApp("com.nwd.android.phone", "Phone"));
+        assertTrue(AppsGridView.isRedundantApp("com.nwd.bt.music", "BT Music"));
+        assertTrue(AppsGridView.isRedundantApp("com.nwd.guidebookskin", "Instruction"));
+        assertTrue(AppsGridView.isRedundantApp("com.nwd.can.setting", "Car Info"));
+        assertTrue(AppsGridView.isRedundantApp("com.example.unknown", "SW Learning"));
+        assertTrue(AppsGridView.isRedundantApp("com.example.unknown", "Tool box"));
+        assertTrue(AppsGridView.isRedundantApp("com.example.unknown", "UI style"));
+        assertTrue(AppsGridView.isRedundantApp("com.example.unknown", "Wallpaper"));
+        assertTrue(AppsGridView.isRedundantApp("com.example.unknown", "My Car"));
+    }
+
     @Test public void nonRedundantAppsAreNotFlagged() {
         assertFalse(AppsGridView.isRedundantApp("com.spotify.music", "Spotify"));
         assertFalse(AppsGridView.isRedundantApp("com.google.android.apps.maps", "Maps"));

@@ -572,7 +572,6 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         }
         userAction();
         actions.tune(row.freq, bandFor(row.am), -1);
-        if (!playing) actions.togglePlay();
     }
 
     private void onRowLong(Row row) {
@@ -859,7 +858,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         String rt = previewFreq > 0 ? "" : state.rt;
         if (rt.isEmpty() && previewFreq == 0) {
             if (state.scanning) rt = "Searching for stations\u2026";
-            else if (!am && f > 0 && !state.stereo && state.ps.isEmpty()) {
+            else if (f <= 0) rt = state.connected ? "Starting radio\u2026" : "Connecting to tuner\u2026";
+            else if (!am && !state.stereo && state.ps.isEmpty()) {
                 rt = "Weak signal \u00b7 tap Seek or Scan for nearby stations";
             }
         }
@@ -1175,7 +1175,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         private boolean bindLogo() {
             Bitmap next = null;
             if (logoFreq > 0) {
-                RadioLogoStore.LogoResult res = logos.resolveNow(logoAm, logoFreq, logoPs);
+                RadioLogoStore.LogoResult res = logos.resolveOrEnqueue(logoAm, logoFreq, logoPs);
                 if (res != null) next = res.bitmap;
             }
             if (next == boundLogoBmp) return false;
@@ -1794,8 +1794,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
         @Override protected void onDetachedFromWindow() {
             songStore.removeListener(storeObserver);
-            ui.removeCallbacks(eqAnim);
-        super.onDetachedFromWindow();
+            super.onDetachedFromWindow();
         }
 
         void refresh() {
@@ -2073,8 +2072,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
         @Override protected void onDetachedFromWindow() {
             if (anim != null) anim.cancel();
-            ui.removeCallbacks(eqAnim);
-        super.onDetachedFromWindow();
+            super.onDetachedFromWindow();
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
@@ -2330,7 +2328,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         }
 
         private boolean bindLogo() {
-            RadioLogoStore.LogoResult res = logos.resolveNow(am, freq, stationName);
+            RadioLogoStore.LogoResult res = logos.resolveOrEnqueue(am, freq, stationName);
             Bitmap next = res != null ? res.bitmap : null;
             if (next == boundBmp) return false;
             boundBmp = next;
@@ -2383,8 +2381,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         @Override protected void onDetachedFromWindow() {
             removeCallbacks(dismissConfirm);
             if (confirmAnim != null) confirmAnim.cancel();
-            ui.removeCallbacks(eqAnim);
-        super.onDetachedFromWindow();
+            super.onDetachedFromWindow();
         }
 
         @Override public void applyTheme(Theme t) {
@@ -2442,6 +2439,10 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                         c.drawRoundRect(thumbRect, THUMB_R, THUMB_R, thumbPaint);
                         borderPaint.setColor(Theme.alpha(theme.hairline, normA));
                         c.drawRoundRect(borderRect, THUMB_R - 0.5f, THUMB_R - 0.5f, borderPaint);
+                    } else if (freq > 0) {
+                        paint.setStyle(Paint.Style.FILL);
+                        paint.setColor(Theme.alpha(theme.fill, normA));
+                        c.drawRoundRect(thumbRect, THUMB_R, THUMB_R, paint);
                     }
 
                     rowNameP.setColor(Theme.alpha(active ? theme.accent : theme.ink, normA));

@@ -346,8 +346,9 @@ class NowPlaying {
     }
 
     private boolean isRadioOn() {
+        RadioController tuner = radio;
         return Settings.System.getInt(context.getContentResolver(), "mcu_current_source", 0) == 4
-                && Settings.System.getInt(context.getContentResolver(), "nwd_radio_state", 0) == 1;
+                && (tuner == null || !tuner.isPaused());
     }
 
     private boolean radioPlaying() {

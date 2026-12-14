@@ -67,7 +67,14 @@ public final class AudioSink {
     }
 
     public void onAudioFocusRelease() {
-        queue.offer(new PcmChunk(ServiceDiscovery.CH_AUDIO_GUIDANCE, null, true));
+        offerControlChunk(new PcmChunk(ServiceDiscovery.CH_AUDIO_GUIDANCE, null, true));
+    }
+
+    private void offerControlChunk(PcmChunk chunk) {
+        if (queue.offer(chunk)) return;
+        while (!queue.offer(chunk)) {
+            if (queue.poll() == null) break;
+        }
     }
 
     public void release() {
@@ -210,10 +217,12 @@ public final class AudioSink {
 
     public void onChannelStop(int ch) {
         if (released) return;
-        queue.offer(new PcmChunk(ch, null, true));
+        offerControlChunk(new PcmChunk(ch, null, true));
     }
 
     private void requestMediaFocus() {
+        app.sendBroadcast(new Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE")
+                .putExtra("extra_source_id", (byte) 0));
         if (am == null) return;
         if (mediaFocus == null) {
             mediaFocus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)

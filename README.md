@@ -47,7 +47,12 @@ Replaces Z-Link with our native wireless Android Auto receiver (`dev.hizpo.aa`):
 
     cd aa-receiver && ./gradlew assembleDebug && cd ..
     tools/aa-receiver.sh install
-    tools/aa-receiver.sh enable     # disables Z-Link and starts AaService (`restore-zlink` to undo)
+    tools/aa-receiver.sh enable     # required: disables Z-Link and starts AaService
+
+> **Important:** Make sure to run `tools/aa-receiver.sh enable` so stock Z-Link (`com.zjinnova.zlink`)
+> is disabled and does not fight `aa-receiver` for Bluetooth/SoftAP/Android Auto connections. Do
+> **not** uninstall or delete Z-Link from the head unit — disabling it with `pm disable-user` keeps
+> it intact so you can revert anytime with `tools/aa-receiver.sh restore-zlink`.
 
 ### 3. Build & install the launcher
 

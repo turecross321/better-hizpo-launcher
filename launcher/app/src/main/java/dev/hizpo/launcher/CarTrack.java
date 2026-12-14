@@ -54,6 +54,7 @@ final class CarTrack {
     private RoadGraph.Edge prevEdge;   // the road just left (for the smoothing behind the car), null if unknown
     private RoadGraph.Edge prevPrevEdge; // one edge further back (smooths short U-turn connectors)
     private RoadGraph.Edge lockEdge;   // the road the navigation sent the car onto: GPS may not move it to a sibling for a while
+    private boolean lockVerified;      // true if lockEdge came from verified NavMatcher exit/route (not raw intentSide)
     private float lockTravel;          // metres driven since
     private float sinceNodeM = 1e9f;   // metres driven since the car last passed a junction
     private RoadGraph.Edge candidate;
@@ -100,6 +101,7 @@ final class CarTrack {
         prevEdge = null;
         prevPrevEdge = null;
         lockEdge = null;
+        lockVerified = false;
         lockTravel = 0f;
         sinceNodeM = 1e9f;
         intentSide = 0;
@@ -315,18 +317,21 @@ final class CarTrack {
             }
         }
         if (hasPos && oldEdge != null && oldGraph != null && oldGraph != g) {
+            RoadGraph.pointAt(oldEdge.xy, oldS, pt);
+            double roadXm = oldOx + pt[0] / oldCos, roadYm = oldOy + pt[1] / oldCos;
+            float rx = (float) ((roadXm - ox) * cosLat), ry = (float) ((roadYm - oy) * cosLat);
             RoadGraph.Edge mapped = remapEdge(g, oldOx, oldOy, oldCos, oldEdge);
+            if (mapped == null) {
+                mapped = remapEdgeAt(g, oldEdge, roadBearing(oldEdge, oldS), rx, ry);
+            }
             if (mapped != null) {
-                RoadGraph.pointAt(oldEdge.xy, oldS, pt);
-                double roadXm = oldOx + pt[0] / oldCos, roadYm = oldOy + pt[1] / oldCos;
-                float rx = (float) ((roadXm - ox) * cosLat), ry = (float) ((roadYm - oy) * cosLat);
                 if (polyDist(mapped.xy, rx, ry) <= 3.5f) {
                     double curE = (outXm - ox) * cosLat, curN = (outYm - oy) * cosLat;
                     this.edge = mapped;
                     this.s = Math.max(0f, Math.min(projectAlong(mapped.xy, rx, ry), mapped.lengthM));
                     this.prevEdge = remapEdge(g, oldOx, oldOy, oldCos, oldPrevEdge);
                     this.prevPrevEdge = remapEdge(g, oldOx, oldOy, oldCos, oldPrevPrevEdge);
-                    this.lockEdge = remapEdge(g, oldOx, oldOy, oldCos, oldLockEdge);
+                    this.lockEdge = oldLockEdge == oldEdge ? mapped : remapEdge(g, oldOx, oldOy, oldCos, oldLockEdge);
                     RoadGraph.pointAt(mapped.xy, this.s, pt);
                     buildAhead(pt[0], pt[1]);
                     double sx = pt[0], sy = pt[1];
@@ -447,7 +452,7 @@ final class CarTrack {
             freeYm = ym;
             outXm = xm;
             outYm = ym;
-            speed = Math.max(0f, speedMps);
+            speed = speedMps >= MIN_HEADING_MPS ? speedMps : 0f;
             hasPos = true;
         }
         if (Float.isNaN(heading) && fixHeadingOk) {
@@ -476,8 +481,13 @@ final class CarTrack {
         float adv = speed > 0.3f ? speed * dt : 0f;
 
         if (edge != null) {
-            float c = pendingAlong * (1f - (float) Math.exp(-dt / ALONG_TAU));
-            pendingAlong -= c;
+            float c = 0f;
+            if (adv > 0f) {
+                c = pendingAlong * (1f - (float) Math.exp(-dt / ALONG_TAU));
+                pendingAlong -= c;
+            } else if (speed <= 0f) {
+                pendingAlong = 0f;
+            }
             // Build the road chain at the current position first so window sizing and arc pacing use a single,
             // fixed smoothing width without 1-frame lag or overshoot when entering/exiting tight hairpins.
             RoadGraph.pointAt(edge.xy, s, pt);
@@ -525,6 +535,7 @@ final class CarTrack {
                 sinceNodeM = 0f;
                 if (intentUsed) {
                     lockEdge = next;
+                    lockVerified = (explicitPredictedExit && next == predictedExitEdge) || isNavRouteEdge(next);
                     lockTravel = 0f;
                     intentUsed = false;
                 } else if (lockEdge == prevEdge && lockTravel < 35f) {
@@ -534,6 +545,7 @@ final class CarTrack {
                         lockEdge = next;
                     } else {
                         lockEdge = null;
+                        lockVerified = false;
                     }
                 }
                 if (explicitPredictedExit && predictedExitEdge != null
@@ -583,12 +595,16 @@ final class CarTrack {
                 freeXm += Math.sin(rad) * adv / cosLat;
                 freeYm += Math.cos(rad) * adv / cosLat;
             }
-            double k = 1.0 - Math.exp(-dt / ALONG_TAU);
-            double cx = pendXm * k, cy = pendYm * k;
-            pendXm -= cx;
-            pendYm -= cy;
-            freeXm += cx;
-            freeYm += cy;
+            if (adv > 0f) {
+                double k = 1.0 - Math.exp(-dt / ALONG_TAU);
+                double cx = pendXm * k, cy = pendYm * k;
+                pendXm -= cx;
+                pendYm -= cy;
+                freeXm += cx;
+                freeYm += cy;
+            } else if (speed <= 0f) {
+                pendXm = pendYm = 0.0;
+            }
             outXm = freeXm;
             outYm = freeYm;
             if (!Float.isNaN(freeHeading)) followHeading(freeHeading, dt);
@@ -950,6 +966,8 @@ final class CarTrack {
             freeHeading = fixHeading;
         }
         if (!moving) return; // standing still GPS only wanders: the car stays where it is
+        if (edge != null && fixAccuracy > 25f) return; // ignore severe multipath spikes while already road-locked
+        if (edge != null && speed < 0.3f && v < MIN_HEADING_MPS) return; // stopped on a road: ignore low-speed GPS creep
         float h = headingTrusted ? fixHeading : heading;
         if (Float.isNaN(h)) return;
 
@@ -1042,21 +1060,80 @@ final class CarTrack {
             return;
         }
         divergeCount = 0;
-        // GPS says another road. A neighbour of the one we are on is believed at once unless it just looks like
-        // lagging GPS course pulling back the way we came right after a junction; anything else twice running.
-        boolean laggingBack = false;
-        if (edge != null && connected(edge, hit.edge) && sinceNodeM < 35f && prevEdge != null
-                && hit.edge.from != edge.to) {
-            boolean leavingRoundabout = edge.roundabout && !hit.edge.roundabout
-                    && hit.edge != prevEdge && hit.edge != prevEdge.reverse;
-            if (!leavingRoundabout) {
-                float fromPrev = Math.abs(RoadGraph.angleDiff(prevEdge.endBearingDeg, hit.edge.startBearingDeg));
-                float fromEdge = Math.abs(RoadGraph.angleDiff(edge.startBearingDeg, hit.edge.startBearingDeg));
-                laggingBack = hit.edge == prevEdge || hit.edge == prevEdge.reverse
-                        || fromPrev < 45f || fromEdge < 35f;
+        // GPS says another road. Distinguish true forward turns, recent junction sibling corrections,
+        // and disconnected parallel roads so free-drive never jumps across medians/frontage roads on GPS drift.
+        int needed;
+        if (edge == null) {
+            needed = 1;
+        } else {
+            float dStay = polyDist(edge.xy, (float) lx, (float) ly);
+            float projStay = projectAlong(edge.xy, (float) lx, (float) ly);
+            float stayB = roadBearing(edge, projStay);
+            float hStay = Math.abs(RoadGraph.angleDiff(h, stayB));
+            float dHit = polyDist(hit.edge.xy, (float) lx, (float) ly);
+            float hitB = roadBearing(hit.edge, hit.along);
+            float hHit = Math.abs(RoadGraph.angleDiff(h, hitB));
+
+            boolean fwdDirect = edge.to == hit.edge.from && hit.edge != edge.reverse;
+            boolean fwdShort = !fwdDirect && isForwardReachable(edge, hit.edge);
+            // Only treat a shared-origin edge as a turn-sibling right after the junction and at a real turn angle;
+            // parallel frontage/service roads sharing an upstream node are treated as parallel roads, not 1-fix turns.
+            boolean sibling = edge.from == hit.edge.from && hit.edge != edge.reverse
+                    && sinceNodeM < 35f
+                    && Math.abs(RoadGraph.angleDiff(edge.startBearingDeg, hit.edge.startBearingDeg)) >= 25f;
+            boolean reverseFlip = hit.edge == edge.reverse;
+            boolean isParallelUnconn = !fwdDirect && !fwdShort && !sibling && !reverseFlip
+                    && Math.abs(RoadGraph.angleDiff(stayB, hitB)) < 35f;
+
+            if (!fwdDirect && !fwdShort && !sibling) {
+                // While crawling without a trusted heading, never jump sideways onto an unconnected road.
+                if (!headingTrusted && topV < MIN_HEADING_MPS) {
+                    candidate = null;
+                    candidateCount = 0;
+                    return;
+                }
+                // Current road is still comfortably inside the GPS error circle and heading aligns with it:
+                // ignore parallel-road GPS drift completely and stay smoothly on the current road.
+                if (isParallelUnconn && dStay <= Math.max(8.5f, 1.25f * fixAccuracy) && hStay <= 22f
+                        && (dStay - dHit) < 6.0f) {
+                    float err = Math.min(edge.lengthM, projStay + v * age) - (s + pendingAlong);
+                    if (Math.abs(err) <= MAX_CORRECTION_M) pendingAlong += 0.15f * err;
+                    candidate = null;
+                    candidateCount = 0;
+                    return;
+                }
+            }
+
+            if (reverseFlip) {
+                needed = (headingTrusted && hHit < 35f) ? 2 : 3;
+            } else if (fwdDirect) {
+                float turnAng = Math.abs(RoadGraph.angleDiff(edge.endBearingDeg, hit.edge.startBearingDeg));
+                boolean prematureTurn = turnAng >= 25f
+                        && ((edge.lengthM - s > 10f && hStay < 18f && hHit > 25f)
+                            || (hStay + 12f < hHit && hStay < 20f && hHit > 22f));
+                needed = prematureTurn ? 2 : 1;
+            } else if (fwdShort) {
+                needed = (hHit < 30f && hStay > 30f) ? 1 : 2;
+            } else if (sibling) {
+                boolean laggingBack = false;
+                if (sinceNodeM < 35f && prevEdge != null) {
+                    boolean leavingRoundabout = edge.roundabout && !hit.edge.roundabout
+                            && hit.edge != prevEdge && hit.edge != prevEdge.reverse;
+                    if (!leavingRoundabout) {
+                        float fromPrev = Math.abs(RoadGraph.angleDiff(prevEdge.endBearingDeg, hit.edge.startBearingDeg));
+                        float fromEdge = Math.abs(RoadGraph.angleDiff(edge.startBearingDeg, hit.edge.startBearingDeg));
+                        laggingBack = hit.edge == prevEdge || hit.edge == prevEdge.reverse
+                                || fromPrev < 45f || fromEdge < 35f;
+                    }
+                }
+                boolean stayBetterAligned = hStay + 10f < hHit && dStay < Math.max(7f, fixAccuracy);
+                needed = (laggingBack || stayBetterAligned) ? 2 : 1;
+            } else if (isParallelUnconn && dStay <= Math.max(9.5f, 1.35f * fixAccuracy) && hStay <= 30f) {
+                needed = (hit.edge.roadClass == MvtDecoder.CLS_SERVICE && edge.roadClass != MvtDecoder.CLS_SERVICE) ? 5 : 4;
+            } else {
+                needed = 2;
             }
         }
-        int needed = edge == null || (connected(edge, hit.edge) && !laggingBack) ? 1 : 2;
         boolean sameCandidateChain = hit.edge == candidate
                 || (candidate != null && candidate.to == hit.edge.from && candidate.reverse != hit.edge);
         if (sameCandidateChain) {
@@ -1075,6 +1152,17 @@ final class CarTrack {
 
     private static boolean connected(RoadGraph.Edge a, RoadGraph.Edge b) {
         return a.to == b.from || a.from == b.to || a.from == b.from || a.to == b.to;
+    }
+
+    /** True if {@code b} is directly ahead of {@code a} or reachable via one short (<= 25 m) non-reversing connector. */
+    private static boolean isForwardReachable(RoadGraph.Edge a, RoadGraph.Edge b) {
+        if (a == null || b == null) return false;
+        if (a.to == b.from && b != a.reverse) return true;
+        for (RoadGraph.Edge mid : a.to.out) {
+            if (mid == a.reverse || mid.lengthM > 25f) continue;
+            if (mid.to == b.from && b != mid.reverse) return true;
+        }
+        return false;
     }
 
     /** Put the car on {@code e} at {@code along}, with the picture blended (not jumped) from where it was. */
@@ -1138,12 +1226,14 @@ final class CarTrack {
         misses = 0;
         if (explicitPredictedExit && e == predictedExitEdge && lockEdge != e) {
             lockEdge = e;
+            lockVerified = true;
             lockTravel = Math.max(0f, s);
         } else if (e == pendingTurnEdge) {
             pendingTurnEdge = null;
             pendingTurnNode = null;
             pendingTurnRemM = 0f;
             lockEdge = e;
+            lockVerified = false;
             lockTravel = Math.max(0f, s);
         }
     }
@@ -1155,6 +1245,7 @@ final class CarTrack {
         freeHeading = heading;
         pendXm = pendYm = 0.0;
         prevPrevEdge = prevEdge = lockEdge = null;
+        lockVerified = false;
         edge = null;
         offE = offN = 0.0;
         corrE = corrN = 0f;
@@ -1185,7 +1276,9 @@ final class CarTrack {
                 }
             }
         }
-        if (explicitPredictedExit && predictedExitEdge != null && predictedExitEdge != missedExitEdge) {
+        boolean hasVerifiedTurnAhead = explicitPredictedExit && predictedExitEdge != null
+                && predictedExitEdge != missedExitEdge;
+        if (hasVerifiedTurnAhead) {
             if (predictedExitEdge.from == from.to) {
                 if (commit) {
                     intentSide = 0;
@@ -1211,18 +1304,26 @@ final class CarTrack {
             }
             return pick;
         }
-        if (intentSide != 0 && Math.abs(intentDist - travelled) < 22f) {
+        // Never let raw unverified intentSide turn at an earlier junction when NavMatcher already locked a turn further ahead.
+        if (!hasVerifiedTurnAhead && intentSide != 0 && Math.abs(intentDist - travelled) < 22f) {
             RoadGraph.Edge pick = pickIntentTurn(from, intentSide);
             if (pick != null && pick != missedExitEdge) {
                 boolean deferToAhead = false;
                 float rem = intentDist - travelled;
                 if (rem > 4f) {
-                    RoadGraph.Edge cont = NavMatcher.continuation(from.to, from);
-                    if (cont != null && cont != NavMatcher.AMBIGUOUS && cont.lengthM < 40f) {
-                        float errNext = Math.abs(rem - cont.lengthM);
-                        if (errNext + 4f < Math.abs(rem) && pickIntentTurn(cont, intentSide) != null) {
+                    RoadGraph.Edge cur = from;
+                    float aheadDist = 0f;
+                    for (int hop = 0; hop < 4 && aheadDist < 60f; hop++) {
+                        RoadGraph.Edge cont = NavMatcher.continuation(cur.to, cur);
+                        if (cont == null || cont == NavMatcher.AMBIGUOUS) break;
+                        aheadDist += cont.lengthM;
+                        if (aheadDist > rem + 22f) break;
+                        if (Math.abs(rem - aheadDist) + 4f < Math.abs(rem)
+                                && pickIntentTurn(cont, intentSide) != null) {
                             deferToAhead = true;
+                            break;
                         }
+                        cur = cont;
                     }
                 }
                 if (!deferToAhead) {
@@ -1240,10 +1341,14 @@ final class CarTrack {
             float best = Float.MAX_VALUE;
             n = null;
             for (RoadGraph.Edge out : from.to.out) {
-                if (out == from.reverse) continue;
-                float d = Math.abs(RoadGraph.angleDiff(from.endBearingDeg, out.startBearingDeg));
-                if (d < best) {
-                    best = d;
+                if (out == from.reverse || out.suspectWrongWay) continue;
+                float score = Math.abs(RoadGraph.angleDiff(from.endBearingDeg, out.startBearingDeg));
+                if (!from.name.isEmpty() && from.name.equals(out.name)) score -= 12f;
+                if (out.roadClass >= from.roadClass) score -= 5f;
+                if (out.roadClass == MvtDecoder.CLS_SERVICE && from.roadClass != MvtDecoder.CLS_SERVICE) score += 18f;
+                if (out.ramp && !from.ramp) score += 10f;
+                if (score < best) {
+                    best = score;
                     n = out;
                 }
             }
@@ -1257,7 +1362,7 @@ final class CarTrack {
         float bestNonServiceAngle = Float.MAX_VALUE, bestAnyAngle = Float.MAX_VALUE;
         int choices = 0;
         for (RoadGraph.Edge out : from.to.out) {
-            if (out == from.reverse) continue;
+            if (out == from.reverse || out.suspectWrongWay || out.roundabout) continue;
             choices++;
             float d = RoadGraph.angleDiff(from.endBearingDeg, out.startBearingDeg) * side; // positive: that way
             if (d >= 18f && d <= 172f) {
@@ -1272,26 +1377,28 @@ final class CarTrack {
             }
         }
         if (choices < 2) return null;
-        return bestNonService != null ? bestNonService : bestAny;
+        if (bestNonService != null) return bestNonService;
+        // Avoid hijacking an unverified intentSide turn onto an unnamed driveway/service road from a real road.
+        if (from.roadClass > MvtDecoder.CLS_SERVICE && bestAny != null
+                && bestAny.roadClass == MvtDecoder.CLS_SERVICE && bestAny.name.isEmpty()) {
+            return null;
+        }
+        return bestAny;
     }
 
     private RoadGraph.Edge findIntentExitAhead(RoadGraph.Edge start, float startS, int side, float rem) {
         if (start == null || side == 0) return null;
         RoadGraph.Edge cur = start;
+        RoadGraph.Edge best = null;
+        float bestErr = Float.MAX_VALUE;
         float dist = Math.max(0f, start.lengthM - startS);
-        for (int hop = 0; hop < 4 && cur != null && dist <= rem + 24f && dist <= 45f; hop++) {
-            if (Math.abs(rem - dist) < 22f) {
+        for (int hop = 0; hop < 4 && cur != null && dist <= rem + 24f && dist <= 60f; hop++) {
+            float err = Math.abs(rem - dist);
+            if (err < 22f) {
                 RoadGraph.Edge pick = pickIntentTurn(cur, side);
-                if (pick != null) {
-                    RoadGraph.Edge cont = NavMatcher.continuation(cur.to, cur);
-                    if (rem - dist > 4f && cont != null && cont != NavMatcher.AMBIGUOUS && cont.lengthM < 40f
-                            && Math.abs(rem - (dist + cont.lengthM)) + 4f < Math.abs(rem - dist)
-                            && pickIntentTurn(cont, side) != null) {
-                        cur = cont;
-                        dist += cont.lengthM;
-                        continue;
-                    }
-                    return pick;
+                if (pick != null && err + 4f < bestErr) {
+                    best = pick;
+                    bestErr = err;
                 }
             }
             RoadGraph.Edge cont = NavMatcher.continuation(cur.to, cur);
@@ -1299,7 +1406,7 @@ final class CarTrack {
             cur = cont;
             dist += cont.lengthM;
         }
-        return null;
+        return best;
     }
 
     private static float distToNodeAlongApproach(RoadGraph.Edge start, float startS, RoadGraph.Node target) {
@@ -1405,14 +1512,19 @@ final class CarTrack {
         float dPath = Math.min(dCur, dNav);
         RoadGraph.Node tn = navExit != null ? navTurnNode(navExit) : null;
         float distPastNode = tn != null ? (float) Math.hypot(lx - tn.x, ly - tn.y) : 0f;
-        boolean farOff = dPath > 16f || (navExit != null && tn != null && distPastNode > 24f && dNav > 8f && hitEdge != navExit);
+        boolean unverifiedLock = lockEdge != null && lockEdge == edge && !lockVerified
+                && !explicitPredictedExit && navRoute.isEmpty();
+        float dHit = polyDist(hitEdge.xy, lx, ly);
+        boolean farOff = dPath > 16f
+                || (navExit != null && tn != null && distPastNode > 24f && dNav > 8f && hitEdge != navExit)
+                || (unverifiedLock && dCur > 8.5f && dHit <= 5f);
         if (!farOff) return false;
 
         if (fixHeadingOk) {
             float hitB = roadBearing(hitEdge, hitAlong);
             if (Math.abs(RoadGraph.angleDiff(h, hitB)) > 25f) return false;
             RoadGraph.Edge refEdge = navExit != null ? navExit : edge;
-            if (refEdge != null) {
+            if (refEdge != null && dPath <= 20f) {
                 float refAlong = projectAlong(refEdge.xy, lx, ly);
                 float refB = roadBearing(refEdge, refAlong);
                 if (Math.abs(RoadGraph.angleDiff(h, refB)) < 20f) return false;
@@ -1438,6 +1550,7 @@ final class CarTrack {
         }
         if (lockEdge != null && !isNavRouteEdge(edge)) {
             lockEdge = null;
+            lockVerified = false;
             lockTravel = 0f;
         }
         navRoute.clear();
@@ -1488,6 +1601,32 @@ final class CarTrack {
         return best;
     }
 
+    /** Fallback edge remap across snapshot rebuilds when tile edges split/merge and change midpoint or length. */
+    private RoadGraph.Edge remapEdgeAt(RoadGraph newG, RoadGraph.Edge oldEdge, float oldBearingDeg, float rx, float ry) {
+        if (newG == null || oldEdge == null) return null;
+        near.clear();
+        newG.nearEdges(rx, ry, 6f, near);
+        RoadGraph.Edge best = null;
+        float bestScore = Float.MAX_VALUE;
+        for (RoadGraph.Edge cand : near) {
+            if (cand.roadClass != oldEdge.roadClass) continue;
+            boolean nameMatch = !oldEdge.name.isEmpty() && oldEdge.name.equals(cand.name);
+            boolean nameConflict = !oldEdge.name.isEmpty() && !cand.name.isEmpty() && !nameMatch;
+            if (nameConflict) continue;
+            float d = polyDist(cand.xy, rx, ry);
+            if (d > (nameMatch || oldEdge.name.isEmpty() ? 3.5f : 2.0f)) continue;
+            float along = projectAlong(cand.xy, rx, ry);
+            float bDiff = Math.abs(RoadGraph.angleDiff(oldBearingDeg, roadBearing(cand, along)));
+            if (bDiff > (nameMatch || oldEdge.name.isEmpty() ? 18f : 12f)) continue;
+            float sc = d + 0.1f * bDiff - (nameMatch ? 2f : 0f);
+            if (sc < bestScore) {
+                bestScore = sc;
+                best = cand;
+            }
+        }
+        return best;
+    }
+
     /** Bearing of the road at {@code s}, measured over a few metres so that vertices do not make it twitch. */
     private float roadBearing(RoadGraph.Edge e, float at) {
         float a = Math.max(0f, at - 2f), b = Math.min(e.lengthM, at + 4f);
@@ -1523,7 +1662,7 @@ final class CarTrack {
             float maxH = upcomingNav ? 145f : (relaxedNav ? 115f : (isNav ? 70f : 45f));
             float hWeight = relaxedNav || upcomingNav ? 0.08f : 0.25f;
             float[] xy = e.xy;
-            float acc = 0f, edgeBest = Float.MAX_VALUE, edgeAlong = 0f, edgeDist = Float.MAX_VALUE;
+            float acc = 0f, edgeBest = Float.MAX_VALUE, edgeAlong = 0f, edgeDist = Float.MAX_VALUE, edgeH = 180f;
             for (int i = 0; i + 3 < xy.length; i += 2) {
                 float ax = xy[i], ay = xy[i + 1], vx = xy[i + 2] - ax, vy = xy[i + 3] - ay;
                 float seg = (float) Math.hypot(vx, vy);
@@ -1533,19 +1672,44 @@ final class CarTrack {
                 if (d <= radius) {
                     float h = Math.abs(RoadGraph.angleDiff(heading, RoadGraph.bearing(vx, vy)));
                     if (h <= maxH) {
-                        float score = d + hWeight * h + (e.roadClass == MvtDecoder.CLS_SERVICE ? 4f : 0f)
-                                + (e.suspectWrongWay ? 10f : 0f);
+                        float svcPen = e.roadClass == MvtDecoder.CLS_SERVICE
+                                ? (stay != null && stay.roadClass != MvtDecoder.CLS_SERVICE && !isNav ? 6f : 4f) : 0f;
+                        float score = d + hWeight * h + svcPen
+                                + (e.suspectWrongWay ? 12f : 0f);
                         if (score < edgeBest) {
                             edgeBest = score;
                             edgeAlong = acc + t * seg;
                             edgeDist = d;
+                            edgeH = h;
                         }
                     }
                 }
                 acc += seg;
             }
             if (edgeBest == Float.MAX_VALUE) continue;
-            if (stay != null && (e == stay || connected(stay, e))) edgeBest -= e == stay ? 5f : 2f; // do not flip between near roads
+            if (stay != null) {
+                boolean freeDrive = navExit == null && navRoute.isEmpty();
+                if (e == stay) {
+                    edgeBest -= 6.5f;
+                } else if (stay.to == e.from && e != stay.reverse) {
+                    RoadGraph.Edge cont = NavMatcher.continuation(stay.to, stay);
+                    if (e == cont) {
+                        edgeBest -= 4.5f;
+                    } else if (stay.lengthM - s <= 10f && edgeH <= 30f) {
+                        edgeBest -= 1.5f;
+                    }
+                } else if (stay.from == e.from && sinceNodeM < 30f && e != stay.reverse
+                        && Math.abs(RoadGraph.angleDiff(stay.startBearingDeg, e.startBearingDeg)) >= 25f) {
+                    edgeBest -= 1.5f;
+                } else if (!isNav && isForwardReachable(stay, e) && stay.lengthM - s <= 25f) {
+                    edgeBest -= 2.5f;
+                } else if (!isNav && !isForwardReachable(stay, e) && e != stay.reverse) {
+                    if (freeDrive) edgeBest += 2.5f;
+                    if (e.roadClass < stay.roadClass) {
+                        edgeBest += Math.min(6f, 2f * (stay.roadClass - e.roadClass));
+                    }
+                }
+            }
             if (isNav && edgeDist <= 14f) edgeBest -= 4f;
             if (edgeBest < bestScore) {
                 bestScore = edgeBest;

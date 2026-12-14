@@ -222,7 +222,8 @@ final class CarStageView implements Choreographer.FrameCallback {
 
     // Car state
     private final boolean[] doors = new boolean[DOOR_KEYS.length];
-    private boolean lightsOn, reverseOn, driving;
+    private boolean lightsOn, reverseOn;
+    private volatile boolean driving;
     private float standMs;
     private boolean moveBrake, moveReverse; // what the entrance or stunt in progress asks of the lamps (CarArrivals.Sample)
     private boolean stuntHazards = true;
@@ -230,7 +231,79 @@ final class CarStageView implements Choreographer.FrameCallback {
     private float speedKmh = 0f;
     private volatile float continuousSpeedMps = -1f;
 
-    void setContinuousSpeedMps(float mps) { continuousSpeedMps = mps; }
+    /**
+     * Pure camera/driving state rules with zero Android/Filament dependencies so unit tests can exercise
+     * the exact parked-vs-driving transition logic directly.
+     */
+    static final class CameraLogic {
+        static final float PARKED_YAW = 0.8f;
+
+        static boolean followDriving(boolean wasDriving, float speedKmh, boolean nextRev, boolean prevRev, boolean doorAjar) {
+            boolean standing = speedKmh < 2f;
+            if (nextRev || (standing && doorAjar)) return false;
+            if (speedKmh >= 3f || (prevRev && !nextRev)) return true;
+            return wasDriving;
+        }
+
+        static boolean shouldScheduleStop(boolean driving, float speedKmh) {
+            return driving && speedKmh < 2f;
+        }
+
+        static boolean isShowingDoors(boolean facing, boolean reverseOn, boolean driving, boolean doorAjar) {
+            return facing && !reverseOn && !driving && doorAjar;
+        }
+
+        static float homeYaw(boolean reverseOn, boolean driving, boolean showingDoors, float openYaw,
+                             boolean facing, boolean hasMove, float moveView) {
+            if (reverseOn) return (float) Math.PI;
+            if (driving) return (float) Math.PI;
+            if (showingDoors) return openYaw;
+            if (facing) return PARKED_YAW;
+            return hasMove && !Float.isNaN(moveView) ? moveView : PARKED_YAW;
+        }
+
+        static float homeLift(boolean reverseOn) {
+            return reverseOn ? 1.05f : 0f;
+        }
+
+        static boolean shouldReplayArrival(boolean hasAsset, boolean reverseOn, boolean driving, float speedKmh) {
+            return hasAsset && !reverseOn && !driving && speedKmh < 3f;
+        }
+
+        static boolean shouldSelfHealCamera(boolean hasMove, boolean looking, boolean isDragging,
+                                            float spin, float pendingYaw, float catchSpin) {
+            return !hasMove && !looking && !isDragging && spin == 0f && pendingYaw == 0f && catchSpin == 0f;
+        }
+
+        static boolean shouldWakeForContinuousSpeed(boolean flipped, boolean retargeted, boolean driving,
+                                                    boolean prevDriving, boolean speedChanged, float speedKmh) {
+            return flipped || retargeted || driving || prevDriving || (speedChanged && speedKmh > 0f);
+        }
+    }
+
+    void setContinuousSpeedMps(float mps) {
+        continuousSpeedMps = mps;
+        if (mps >= 0f) {
+            final float kmh = mps * 3.6f;
+            onGl(() -> {
+                boolean prevDriving = driving;
+                float nextKmh = kmh < 3f ? 0f : kmh;
+                boolean speedChanged = !hasSpeed || Math.abs(nextKmh - speedKmh) >= 0.25f;
+                speedKmh = nextKmh;
+                hasSpeed = true;
+                boolean flipped = follow(speedKmh, reverseOn, doors);
+                boolean needsHeal = driving && !reverseOn
+                        && CameraLogic.shouldSelfHealCamera(move != null, looking, isDragging, spin, pendingYaw, catchSpin)
+                        && (targetYaw != homeYaw() || targetLift != homeLift());
+                if (flipped || needsHeal) {
+                    retarget();
+                }
+                if (CameraLogic.shouldWakeForContinuousSpeed(flipped, needsHeal, driving, prevDriving, speedChanged, speedKmh)) {
+                    wake();
+                }
+            });
+        }
+    }
     private float outsideTempC = Float.NaN; // from the status frame, NaN until the car has said
     private boolean hasSpeed = false;
     private int rideFrontMm = -45, rideRearMm = -45;
@@ -917,6 +990,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         onGl(() -> {
             vizRadioMode = radio;
             if (musicLayer != null) musicLayer.setRadioMode(radio);
+            if (radio && musicAudio != null) musicAudio.setEnabled(false);
             if (radio && DriveOptions.get(DriveOptions.VISUALIZER)) wake();
         });
     }
@@ -1282,7 +1356,12 @@ final class CarStageView implements Choreographer.FrameCallback {
                 }
                 speedKmh = s < 3f ? 0f : s;
                 hasSpeed = true;
-                if (follow(speedKmh, reverseOn, doors)) retarget();
+                if (follow(speedKmh, reverseOn, doors)
+                        || (driving && !reverseOn && !looking && !isDragging && spin == 0f
+                            && pendingYaw == 0f && catchSpin == 0f && move == null
+                            && (targetYaw != homeYaw() || targetLift != homeLift()))) {
+                    retarget();
+                }
                 wake();
                 break;
             }
@@ -1400,8 +1479,16 @@ final class CarStageView implements Choreographer.FrameCallback {
             if (!isDragging) return;
             isDragging = false;
             if (System.currentTimeMillis() - movedAtMs > 80) spin = 0f;
-            if (spin != 0f) wake();
-            else if (looking) scheduleReturn();
+            if (spin != 0f) {
+                wake();
+            } else if (looking) {
+                scheduleReturn();
+            } else {
+                // Brief tap without dragging must never leave targetYaw frozen away from homeYaw
+                targetYaw = homeYaw();
+                targetLift = homeLift();
+                wake();
+            }
             notifyCameraOverride();
         }
     }
@@ -1558,19 +1645,17 @@ final class CarStageView implements Choreographer.FrameCallback {
     }
 
     private boolean showing() {
-        return facing && !reverseOn && (doors[0] || doors[1] || doors[2] || doors[3]);
+        return CameraLogic.isShowingDoors(facing, reverseOn, driving, doors[0] || doors[1] || doors[2] || doors[3]);
     }
 
     private float homeYaw() {
-        if (reverseOn) return (float) Math.PI;
-        if (showing()) return openYaw();
-        if (driving) return (float) Math.PI;
-        if (facing) return PARKED_YAW;
-        return move != null && !Float.isNaN(move.view) ? move.view : PARKED_YAW;
+        boolean show = showing();
+        return CameraLogic.homeYaw(reverseOn, driving, show, show ? openYaw() : PARKED_YAW,
+                facing, move != null, move != null ? move.view : Float.NaN);
     }
 
     private float homeLift() {
-        return reverseOn ? 1.05f : 0f;
+        return CameraLogic.homeLift(reverseOn);
     }
 
     private float openYaw() {
@@ -1587,6 +1672,10 @@ final class CarStageView implements Choreographer.FrameCallback {
     }
 
     private void retarget() {
+        gl.removeCallbacks(returnTask);
+        isDragging = false;
+        pendingYaw = 0f;
+        catchSpin = 0f;
         spin = 0f;
         targetYaw = homeYaw();
         targetLift = homeLift();
@@ -1602,12 +1691,10 @@ final class CarStageView implements Choreographer.FrameCallback {
 
     private boolean follow(float spd, boolean rev, boolean[] d) {
         boolean was = driving;
-        boolean standing = !hasSpeed || spd < 2f;
         boolean ajar = d[0] || d[1] || d[2] || d[3];
-        if (rev || (standing && ajar)) driving = false;
-        else if (spd >= 3f || (reverseOn && !rev)) driving = true;
+        driving = CameraLogic.followDriving(was, spd, rev, reverseOn, ajar);
         gl.removeCallbacks(stopTask);
-        if (driving && standing) gl.postDelayed(stopTask, 10000);
+        if (CameraLogic.shouldScheduleStop(driving, spd)) gl.postDelayed(stopTask, 10000);
         if (driving != was) {
             notifyDriving();
             if (!driving) notifyCameraOverride();
@@ -1619,7 +1706,7 @@ final class CarStageView implements Choreographer.FrameCallback {
     /** Plays the entrance drive-in again when the head unit wakes from sleep. */
     void replayArrival() {
         onGl(() -> {
-            if (asset == null || reverseOn) return;
+            if (!CameraLogic.shouldReplayArrival(asset != null, reverseOn, driving, speedKmh)) return;
             arrived = facing = cut = stunt = reversingAtStart = false;
             moveBrake = moveReverse = false;
             arrivalMs = cutMs = 0f;
@@ -1659,7 +1746,8 @@ final class CarStageView implements Choreographer.FrameCallback {
         double xm = MvtDecoder.lonToXm(lon);
         double ym = MvtDecoder.latToYm(lat);
         double cosLat = Math.max(0.1, Math.cos(Math.toRadians(lat)));
-        boolean bearingOk = hasBearing && (speedMps < 0f || speedMps >= 2f);
+        float effSpeed = speedMps >= 0f ? speedMps : continuousSpeedMps;
+        boolean bearingOk = hasBearing && effSpeed >= 2f && (accuracyM <= 0f || accuracyM <= 20f);
         onGl(() -> {
             targetCarXm = xm;
             targetCarYm = ym;
@@ -1672,8 +1760,17 @@ final class CarStageView implements Choreographer.FrameCallback {
                 headingElapsedMs = elapsedMs;
             }
             hasGpsFix = true;
-            // no speed from the car (CAN): the fix's own speed tells driving from standing, so the map still comes up
-            if (!hasSpeed && speedMps >= 3f / 3.6f && follow(speedMps * 3.6f, reverseOn, doors)) retarget();
+            // no speed from the car (CAN), or stale speedKmh: keep driving mode synced with live speed
+            float wakeSpeed = speedMps >= 0f ? speedMps : continuousSpeedMps;
+            if (wakeSpeed >= 5f / 3.6f && (speedMps >= 0f || continuousSpeedMps >= 0f)
+                    && (continuousSpeedMps >= 0f || accuracyM <= 0f || accuracyM <= 25f)) {
+                float wakeKmh = wakeSpeed * 3.6f;
+                if (!hasSpeed || speedKmh < 3f) {
+                    speedKmh = wakeKmh;
+                    hasSpeed = true;
+                }
+                if (follow(wakeKmh, reverseOn, doors)) retarget();
+            }
             track.onFix(xm, ym, bearingDeg, bearingOk, accuracyM, speedMps, elapsedMs);
             pushGuidance();
             wake();
@@ -1709,6 +1806,7 @@ final class CarStageView implements Choreographer.FrameCallback {
 
     void beginRouteStats(RouteReplay route) {
         onGl(() -> {
+            continuousSpeedMps = -1f;
             track.reset();
             wallGate.reset();
             blockerGate.reset();
@@ -1730,6 +1828,7 @@ final class CarStageView implements Choreographer.FrameCallback {
     }
     void endRouteStats() {
         onGl(() -> {
+            continuousSpeedMps = -1f;
             testRoute = null;
             track.reset();
             wallGate.reset();
@@ -1975,9 +2074,12 @@ final class CarStageView implements Choreographer.FrameCallback {
             if (on) {
                 driving = true;
                 retarget();
-            } else if (!hasSpeed || speedKmh < 2f) {
-                driving = false;
-                retarget();
+            } else {
+                continuousSpeedMps = -1f;
+                if (!hasSpeed || speedKmh < 2f) {
+                    driving = false;
+                    retarget();
+                }
             }
             if (driving != was) notifyDriving();
             wake();
@@ -2022,6 +2124,23 @@ final class CarStageView implements Choreographer.FrameCallback {
     private void pauseOnGl() {
         suspended = true;
         running = false;
+        if (isDragging) {
+            isDragging = false;
+            strayed = false;
+            pendingYaw = 0f;
+            catchSpin = 0f;
+            if (looking) {
+                scheduleReturn();
+            } else if (spin == 0f) {
+                targetYaw = homeYaw();
+                targetLift = homeLift();
+            }
+            notifyCameraOverride();
+        }
+        if (antennaHeld) {
+            antennaHeld = false;
+            antennaMs = 0f;
+        }
         if (musicAudio != null) musicAudio.setEnabled(false);
         reportBusy(false, 0);
         Choreographer.getInstance().removeFrameCallback(this);
@@ -2033,6 +2152,10 @@ final class CarStageView implements Choreographer.FrameCallback {
 
     private void resumeOnGl() {
         suspended = false;
+        if (CameraLogic.shouldSelfHealCamera(move != null, looking, isDragging, spin, pendingYaw, catchSpin)) {
+            targetYaw = homeYaw();
+            targetLift = homeLift();
+        }
         wake();
     }
 
@@ -2180,6 +2303,13 @@ final class CarStageView implements Choreographer.FrameCallback {
             }
             moving = true;
         }
+        if (CameraLogic.shouldSelfHealCamera(move != null, looking, isDragging, spin, pendingYaw, catchSpin)) {
+            float hy = homeYaw(), hl = homeLift();
+            if (targetYaw != hy || targetLift != hl) {
+                targetYaw = hy;
+                targetLift = hl;
+            }
+        }
         float turn = (float) Math.atan2(Math.sin(targetYaw - yaw), Math.cos(targetYaw - yaw));
         if (isDragging || spin != 0f) turning = 0f;
         else if (Math.abs(turn) < 0.002f && Math.abs(turning) < 0.01f) { yaw += turn; turning = 0f; }
@@ -2264,7 +2394,8 @@ final class CarStageView implements Choreographer.FrameCallback {
 
         // 4. Road, night, reverse layout transitions
         // the map is for driving: once the car has stood still for a few seconds it fades out
-        if (hasSpeed && speedKmh < 2f && !reverseOn && !navInfo.active) standMs += elapsedMs; else standMs = 0f;
+        float effKmh = continuousSpeedMps >= 0f ? Math.max(speedKmh, continuousSpeedMps * 3.6f) : speedKmh;
+        if (hasSpeed && effKmh < 2f && !reverseOn && !navInfo.active) standMs += elapsedMs; else standMs = 0f;
         float roadTarget = ((driving || debugMap) && standMs < 3000f) ? 1f : 0f;
         if (standMs > 0f && standMs < 3200f) moving = true;
         float roadStep = 1f - (float) Math.exp(-elapsedMs / 500f);
@@ -2454,7 +2585,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         if (musicAudio != null && musicLayer != null) {
             boolean vizOn = DriveOptions.get(DriveOptions.VISUALIZER) && (move == null || stunt) && road < 0.72f;
             float dtS = Math.min(elapsedMs / 1000f, 0.05f);
-            musicAudio.setEnabled(vizOn);
+            musicAudio.setEnabled(vizOn && !vizRadioMode);
             musicAudio.step(dtS, musicPlaying, musicTrackSeed, musicSnapshot);
             if (vizOn && musicPlaying) moving = true;
             int accent = musicAccentColor;
@@ -2533,7 +2664,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         else atEase = atEaseTarget;
         float chase = (float) (road * atEase * Math.pow(Math.max(0.0, -Math.cos(yaw)), 2));
 
-        float bothTarget = (facing && !reverseOn && doors[0] && doors[1]) ? 1f : 0f;
+        float bothTarget = (facing && !reverseOn && !driving && doors[0] && doors[1]) ? 1f : 0f;
         if (Math.abs(bothTarget - climb) >= 0.002f) { climb += (bothTarget - climb) * easeStep; moving = true; }
         else climb = bothTarget;
         if (Math.abs(climb - high) >= 0.002f) { high += (climb - high) * easeStep; moving = true; }

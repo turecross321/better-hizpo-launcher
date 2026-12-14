@@ -201,8 +201,11 @@ final class RadioLogoStore {
 
     private final Object stateLock = new Object();
     private final Set<String> inFlight = new HashSet<>();
+    private final Set<String> tier1InFlight = new HashSet<>();
     private final Set<String> diskChecked = new HashSet<>();
     private final Set<String> netAttempted = new HashSet<>();
+    private final Object notifyLock = new Object();
+    private boolean notifyPending;
 
     private final Object diskLock = new Object();
     private final Map<String, IndexEntry> index = new HashMap<>();
@@ -282,6 +285,62 @@ final class RadioLogoStore {
             maybeEnqueueTier2(key, ps);
         }
         return new LogoResult(t1, key, 1);
+    }
+
+    /**
+     * Non-blocking lookup for UI lists/cards: returns a RAM-cached logo immediately with zero
+     * bitmap rendering or lock contention, or enqueues disk/Tier 1 preparation on {@code RadioLogoIO}
+     * and notifies listeners when ready.
+     */
+    LogoResult resolveOrEnqueue(boolean am, int freq, String ps) {
+        String key = RadioLogoCatalog.stationKey(am, freq, ps);
+        if (key == null) return null;
+
+        LogoResult cached = getFromRam(key);
+        if (cached != null) {
+            if (cached.tier == 1 && key.startsWith("n:")) {
+                maybeEnqueueTier2(key, ps);
+            }
+            return cached;
+        }
+
+        synchronized (stateLock) {
+            if (!tier1InFlight.add(key)) return null;
+        }
+        final String psCopy = ps == null ? "" : ps;
+        io.execute(() -> prepareLogoAsync(am, freq, psCopy, key));
+        return null;
+    }
+
+    private void prepareLogoAsync(boolean am, int freq, String ps, String key) {
+        try {
+            if (getFromRam(key) == null) {
+                if (key.startsWith("n:") && dir != null) {
+                    ensureIndexLoaded();
+                    Bitmap diskBmp = loadValidDiskPng(key);
+                    synchronized (stateLock) {
+                        diskChecked.add(key);
+                    }
+                    if (diskBmp != null) {
+                        putInRam(key, diskBmp, 2);
+                        notifyListenersMain();
+                        return;
+                    }
+                }
+                Bitmap t1 = renderTier1(am, freq, ps, key);
+                if (t1 != null && getFromRam(key) == null) {
+                    putInRam(key, t1, 1);
+                    notifyListenersMain();
+                }
+            }
+            if (key.startsWith("n:")) {
+                maybeEnqueueTier2(key, ps);
+            }
+        } finally {
+            synchronized (stateLock) {
+                tier1InFlight.remove(key);
+            }
+        }
     }
 
     private Bitmap getRamBitmap(String key) {
@@ -387,7 +446,7 @@ final class RadioLogoStore {
         }
         boolean online = isOnlineWifi(app);
         onlineWifi = online;
-        boolean loadedAny = false;
+        boolean anyAdded = false;
         for (RadioStationStore.Station s : fmStations) {
             if (s == null || s.am() || !s.named()) continue;
             String key = RadioLogoCatalog.stationKey(false, s.freq, s.name);
@@ -399,15 +458,16 @@ final class RadioLogoStore {
                 synchronized (stateLock) {
                     diskChecked.add(key);
                 }
-                loadedAny = true;
+                anyAdded = true;
             } else {
                 Bitmap t1 = renderTier1(false, s.freq, s.name, key);
                 if (t1 != null && getFromRam(key) == null) {
                     putInRam(key, t1, 1);
+                    anyAdded = true;
                 }
             }
         }
-        if (loadedAny) notifyListenersMain();
+        if (anyAdded) notifyListenersMain();
         if (online) scheduleSweep();
     }
 
@@ -537,7 +597,14 @@ final class RadioLogoStore {
     }
 
     private void notifyListenersMain() {
+        synchronized (notifyLock) {
+            if (notifyPending) return;
+            notifyPending = true;
+        }
         main.post(() -> {
+            synchronized (notifyLock) {
+                notifyPending = false;
+            }
             for (Runnable r : listeners) {
                 r.run();
             }

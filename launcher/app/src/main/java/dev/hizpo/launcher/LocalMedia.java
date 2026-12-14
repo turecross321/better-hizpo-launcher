@@ -149,7 +149,7 @@ class LocalMedia {
                     abandonFocusLocked();
                     break;
                 case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-                    if (isPlaying || playWhenPrepared || player != null) {
+                    if (isPlaying || playWhenPrepared) {
                         pausedByFocusLoss = true;
                         if (isAaConnected()) {
                             releasePlayerLocked();
@@ -796,10 +796,7 @@ class LocalMedia {
             Log.e(TAG, "MediaPlayer error what=" + what + " extra=" + extra);
             synchronized (LocalMedia.this) {
                 if (released || mp != player) return true;
-                prepared = false;
-                playWhenPrepared = false;
-                isPlaying = false;
-                stopTickLocked();
+                releasePlayerLocked();
                 updateSessionPlaybackStateLocked();
             }
             notifyMediaChanged();

@@ -82,8 +82,15 @@ final class GpsSpeedEstimator {
 
     // ---- tuning (see the document for where each number comes from) ----
     static final long FRESH_MS = 2500, STALE_MS = 3500;
-    private static final float POOR_ACC_M = 25f, MULTIPATH_ACC_M = 15f;
-    private static final float LATCH_KMH = 3.5f, LATCH_FAST_KMH = 6f, LATCH_FAST_ACC_M = 12f, STOP_KMH = 1.5f;
+    private static final float POOR_ACC_M = 25f, MAX_POOR_MOVING_ACC_M = 50f, MAX_POOR_LAUNCH_ACC_M = 60f,
+            MULTIPATH_ACC_M = 15f;
+    private static final float LATCH_KMH = 3.5f, LATCH_FAST_KMH = 6f, LATCH_BRISK_KMH = 12f,
+            LATCH_HIGH_KMH = 25f, LATCH_FAST_ACC_M = 12f, STOP_KMH = 1.5f;
+    private static final float ANCHOR_MIN_DISP_M = 4.0f, ANCHOR_BRISK_DISP_M = 3.0f,
+            ANCHOR_CRAWL_DISP_M = 2.5f, ANCHOR_POS_DELTA_DISP_M = 5.0f;
+    private static final float MAX_SACC_NOISE_FLOOR_MPS = 1.5f;
+    private static final float LOW_MOTION_MAX_STEP_M = 0.8f;
+    private static final long LOW_ANCHOR_HOLD_MS = 3500L;
     private static final float HYSTERESIS_KMH = 0.65f;
     private static final float P11_MIN = 0.003f;
     private static final float TAU_A = 3f, Q_CRUISE = 0.02f, Q_MANEUVER = 12f;
@@ -99,9 +106,22 @@ final class GpsSpeedEstimator {
     private Source lastSrc = Source.NONE;
     private boolean moving;
     private int steady;             // consecutive fixes above the launch threshold while stopped
+    private int poorSteady;         // consecutive high-speed fixes with huge displacement during poor accuracy
+    private int zeroDopplerTicks;   // consecutive fixes with speed=0 despite strong position-delta travel
+    private int lowMotionTicks;     // consecutive low-speed + near-zero-displacement fixes while moving
     private int outliers;           // consecutive fixes rejected as multipath
+    private long poorPrevMs;
+    private double poorPrevLat, poorPrevLon;
     private float v, a, p00, p01, p11;
     private float pp00, pp01, pp11; // predicted covariance scratch
+
+    // stationary position anchor (suppresses Doppler noise unclamping while parked/stopped)
+    private boolean hasAnchor;
+    private double anchorLat, anchorLon;
+    // low-speed standstill anchor (catches oscillating +-2 m GPS jitter at traffic lights)
+    private boolean hasLowAnchor;
+    private double lowAnchorLat, lowAnchorLon;
+    private long lowAnchorMs;
 
     // previous fix, for position deltas and altitude rate
     private boolean hasPrev, prevHasAlt;
@@ -124,9 +144,11 @@ final class GpsSpeedEstimator {
     private final Estimate est = new Estimate();
 
     void reset() {
-        fixed = moving = hasPrev = prevHasAlt = false;
+        fixed = moving = hasPrev = prevHasAlt = hasAnchor = hasLowAnchor = false;
         lastSrc = Source.NONE;
-        steady = outliers = canZeroTicks = 0;
+        steady = poorSteady = zeroDopplerTicks = lowMotionTicks = outliers = canZeroTicks = 0;
+        anchorLat = anchorLon = lowAnchorLat = lowAnchorLon = poorPrevLat = poorPrevLon = 0.0;
+        lowAnchorMs = poorPrevMs = 0L;
         v = a = p00 = p01 = p11 = vz = sigEmp = gradePct = 0f;
         sigZEff = VZ_MAX_SIGMA_M;
         lastAcc = 5f;
@@ -152,38 +174,81 @@ final class GpsSpeedEstimator {
 
     Estimate onFix(Fix f) {
         if (fixed && f.elapsedMs <= lastMs || hasPrev && f.elapsedMs <= prevMs) {
-            return estimateAt(Math.max(lastMs, prevMs)); // out of order: nothing to learn
-        }
-        final float accP = f.hasHorizAccuracy && f.horizAccuracyM > 0f ? f.horizAccuracyM : 5f;
-        final boolean poor = f.hasHorizAccuracy && f.horizAccuracyM > POOR_ACC_M;
-
-        if (poor) {
-            // Too inaccurate to believe. Standing still, that still tells us we are standing still;
-            // moving, the filter simply is not updated and the staleness timer runs.
-            if (!moving) {
-                fixed = true;
-                lastMs = f.elapsedMs;
-                lastSrc = f.hasSpeed ? Source.GPS_DOPPLER : Source.GPS_POS_DELTA;
-                steady = 0;
+            long refMs = Math.max(lastMs, prevMs);
+            if (f.elapsedMs < refMs - 10_000L) {
+                reset(); // clock jumped backward (e.g. GNSS/sleep reset): recover cleanly instead of locking out forever
+            } else {
+                return estimateAt(refMs); // out of order / duplicate: nothing to learn
             }
-            return estimateAt(f.elapsedMs);
+        }
+        final boolean hasValidHAcc = f.hasHorizAccuracy && Float.isFinite(f.horizAccuracyM) && f.horizAccuracyM > 0f;
+        final float accP = hasValidHAcc ? f.horizAccuracyM : 5f;
+        final boolean poor = hasValidHAcc && f.horizAccuracyM > POOR_ACC_M;
+        final boolean hasValidDoppler = f.hasSpeed && Float.isFinite(f.speedMps) && f.speedMps >= 0f;
+        final boolean hasValidSAcc = f.hasSpeedAccuracy && Float.isFinite(f.speedAccuracyMps) && f.speedAccuracyMps > 0f;
+
+        boolean poorOverrideLaunch = false;
+        if (poor) {
+            if (!moving) {
+                if (!hasAnchor) {
+                    if (hasPrev) setAnchor(prevLat, prevLon);
+                    else setAnchor(f.latDeg, f.lonDeg);
+                }
+                float poorDispM = (float) distance(anchorLat, anchorLon, f.latDeg, f.lonDeg);
+                boolean poorStepped = poorPrevMs <= 0L
+                        || distance(poorPrevLat, poorPrevLon, f.latDeg, f.lonDeg) >= 2.5;
+                if (accP <= MAX_POOR_LAUNCH_ACC_M && hasValidDoppler && f.speedMps >= 5f
+                        && poorDispM >= Math.max(45f, 2.0f * accP) && poorStepped) {
+                    poorSteady++;
+                    poorOverrideLaunch = poorSteady >= 2;
+                } else {
+                    poorSteady = 0;
+                }
+                poorPrevMs = f.elapsedMs;
+                poorPrevLat = f.latDeg;
+                poorPrevLon = f.lonDeg;
+                if (!poorOverrideLaunch) {
+                    fixed = true;
+                    lastMs = f.elapsedMs;
+                    lastSrc = f.hasSpeed ? Source.GPS_DOPPLER : Source.GPS_POS_DELTA;
+                    steady = 0;
+                    return estimateAt(f.elapsedMs);
+                }
+            } else if (!(accP <= MAX_POOR_MOVING_ACC_M && hasValidDoppler)) {
+                // While already moving, ignore severe non-Doppler or >50 m accuracy spikes and let staleness run.
+                return estimateAt(f.elapsedMs);
+            }
+        } else {
+            poorSteady = 0;
+            poorPrevMs = 0L;
         }
 
         // 1. the horizontal speed this fix measures
         final double dt = hasPrev ? (f.elapsedMs - prevMs) / 1000.0 : 0.0;
+        final boolean hasPosDelta = hasPrev && dt >= 0.2 && dt <= 5.0;
+        final float stepM = hasPrev ? (float) distance(prevLat, prevLon, f.latDeg, f.lonDeg) : 0f;
+        final float posDeltaMps = hasPosDelta ? (float) (stepM / dt) : -1f;
+        if (hasValidDoppler && f.speedMps < 0.2f && hasPosDelta && posDeltaMps * 3.6f >= 8.0f
+                && accP <= MAX_POOR_LAUNCH_ACC_M
+                && (moving || (hasAnchor && distance(anchorLat, anchorLon, f.latDeg, f.lonDeg) >= Math.max(15f, 1.5f * accP)))) {
+            zeroDopplerTicks++;
+        } else {
+            zeroDopplerTicks = 0;
+        }
         float vh, r;
         Source src;
-        if (f.hasSpeed && f.speedMps >= 0f && f.speedMps == f.speedMps) {
+        if (hasValidDoppler && !(zeroDopplerTicks >= 2 && hasPosDelta)) {
             vh = f.speedMps;
-            float sv = f.hasSpeedAccuracy ? clamp(f.speedAccuracyMps, 0.25f, 4f) : 0.5f;
-            if (accP > MULTIPATH_ACC_M) sv *= 1.5f;
+            float sv = poor ? 4f : (hasValidSAcc ? clamp(f.speedAccuracyMps, 0.25f, 4f) : 0.5f);
+            if (!poor && accP > MULTIPATH_ACC_M) sv *= 1.5f;
             r = sv * sv;
             src = Source.GPS_DOPPLER;
-        } else if (hasPrev && dt >= 0.2 && dt <= 5.0) {
-            vh = (float) (distance(prevLat, prevLon, f.latDeg, f.lonDeg) / dt);
+        } else if (hasPosDelta) {
+            vh = posDeltaMps;
             r = (float) Math.max(1.0, ((double) accP * accP + (double) prevAcc * prevAcc) / (dt * dt));
             src = Source.GPS_POS_DELTA;
         } else {
+            if (!moving && !hasAnchor) setAnchor(f.latDeg, f.lonDeg);
             remember(f, accP); // the first fix, or one after a long gap: nothing to measure yet
             return estimateAt(f.elapsedMs);
         }
@@ -192,22 +257,95 @@ final class GpsSpeedEstimator {
         boolean accepted = true;
         if (!moving) {
             float kmh = vh * 3.6f;
-            steady = kmh >= LATCH_KMH ? steady + 1 : 0;
-            if (steady >= 2 || kmh >= LATCH_FAST_KMH && accP <= LATCH_FAST_ACC_M) {
+            float clampedSAcc = hasValidSAcc ? Math.min(f.speedAccuracyMps, MAX_SACC_NOISE_FLOOR_MPS) : 0f;
+            boolean shouldMove;
+            if (!hasPrev && !hasAnchor) {
+                boolean dopplerAboveNoise = src != Source.GPS_DOPPLER || clampedSAcc <= 0f
+                        || vh >= 2.0f * clampedSAcc;
+                steady = (kmh >= LATCH_KMH && dopplerAboveNoise) ? steady + 1 : 0;
+                // First fix ever (e.g. app launched mid-drive): allow immediate latch on a clean Doppler fix.
+                shouldMove = src == Source.GPS_DOPPLER && kmh >= LATCH_FAST_KMH
+                        && accP <= LATCH_FAST_ACC_M && dopplerAboveNoise;
+            } else {
+                if (!hasAnchor) setAnchor(prevLat, prevLon);
+                float dispM = (float) distance(anchorLat, anchorLon, f.latDeg, f.lonDeg);
+                boolean largeDisp = dispM >= Math.max(12f, 1.25f * accP);
+                boolean dopplerAboveNoise = src != Source.GPS_DOPPLER || clampedSAcc <= 0f
+                        || vh >= 2.0f * clampedSAcc || largeDisp;
+                steady = (kmh >= LATCH_KMH && dopplerAboveNoise) ? steady + 1 : 0;
+                float needDispM = src == Source.GPS_POS_DELTA
+                        ? Math.max(ANCHOR_POS_DELTA_DISP_M, 0.8f * accP)
+                        : Math.max(ANCHOR_MIN_DISP_M, 0.65f * accP);
+                boolean steadyLaunch = steady >= 2 && dispM >= needDispM;
+                boolean slowCrawlLaunch = src == Source.GPS_DOPPLER && steady >= 3
+                        && kmh >= 5.0f && accP <= 10f && dopplerAboveNoise && dispM >= ANCHOR_CRAWL_DISP_M;
+                boolean briskLaunch = src == Source.GPS_DOPPLER && kmh >= LATCH_BRISK_KMH
+                        && accP <= LATCH_FAST_ACC_M && dopplerAboveNoise && dispM >= ANCHOR_BRISK_DISP_M;
+                boolean highSpeedLaunch = src == Source.GPS_DOPPLER && kmh >= LATCH_HIGH_KMH
+                        && !poor && dispM >= Math.max(12f, accP);
+                shouldMove = poorOverrideLaunch || steadyLaunch || slowCrawlLaunch || briskLaunch || highSpeedLaunch;
+                if (!shouldMove && kmh < 1.5f && accP <= 10f && dispM < 8f) {
+                    // Gently track slow atmospheric drift while genuinely parked, without chasing jumps.
+                    anchorLat += 0.1 * (f.latDeg - anchorLat);
+                    anchorLon += 0.1 * (f.lonDeg - anchorLon);
+                }
+            }
+            if (shouldMove) {
                 moving = true;
+                hasAnchor = false;
+                hasLowAnchor = false;
+                poorSteady = 0;
+                lowMotionTicks = 0;
                 seed(vh, r);
             } else {
+                if (!hasAnchor) setAnchor(f.latDeg, f.lonDeg);
                 clampStopped();
             }
         } else if (f.elapsedMs - lastMs > STALE_MS) {
+            hasLowAnchor = false;
+            lowMotionTicks = 0;
             seed(vh, r); // came back from a tunnel: the old state means nothing
         } else {
             float vMeas = compensate(f, vh, dt, accP);
             accepted = kalman(vMeas, r, accP, f.elapsedMs);
+            if (accepted && hasPrev && dt >= 0.5 && dt <= 3.0) {
+                if (v * 3.6f < 4.5f && vh * 3.6f < 4.8f) {
+                    if (stepM < LOW_MOTION_MAX_STEP_M) lowMotionTicks++;
+                    else lowMotionTicks = 0;
+                    if (!hasLowAnchor) {
+                        hasLowAnchor = true;
+                        lowAnchorLat = f.latDeg;
+                        lowAnchorLon = f.lonDeg;
+                        lowAnchorMs = f.elapsedMs;
+                    } else {
+                        float lowDisp = (float) distance(lowAnchorLat, lowAnchorLon, f.latDeg, f.lonDeg);
+                        float crawlGate = clamp(0.35f * accP, 2.2f, 4.5f);
+                        if (lowDisp >= crawlGate) {
+                            // Genuinely crawling in traffic: advance anchor and keep moving.
+                            lowAnchorLat = f.latDeg;
+                            lowAnchorLon = f.lonDeg;
+                            lowAnchorMs = f.elapsedMs;
+                        } else if (f.elapsedMs - lowAnchorMs >= LOW_ANCHOR_HOLD_MS) {
+                            // Oscillating GPS jitter inside the noise cloud for >= 3.5 s -> stopped at a light.
+                            lowMotionTicks = 3;
+                        }
+                    }
+                } else {
+                    hasLowAnchor = false;
+                    lowMotionTicks = 0;
+                }
+            }
         }
-        if (moving && v * 3.6f < STOP_KMH) {
+        if (moving && (v * 3.6f < STOP_KMH || lowMotionTicks >= 3)) {
             clampStopped();
             moving = false;
+            lowMotionTicks = 0;
+            if (hasLowAnchor) {
+                setAnchor(lowAnchorLat, lowAnchorLon);
+                hasLowAnchor = false;
+            } else {
+                setAnchor(f.latDeg, f.lonDeg);
+            }
         }
         if (accepted) {
             lastMs = f.elapsedMs;
@@ -273,6 +411,9 @@ final class GpsSpeedEstimator {
             clampStopped();
             moving = false;
             steady = 0;
+            hasLowAnchor = false;
+            lowMotionTicks = 0;
+            if (hasPrev) setAnchor(prevLat, prevLon);
         }
         calibrate(elapsedMs);
     }
@@ -301,6 +442,12 @@ final class GpsSpeedEstimator {
         p11 = 0.1f;
         outliers = 0;
         steady = 0;
+    }
+
+    private void setAnchor(double lat, double lon) {
+        hasAnchor = true;
+        anchorLat = lat;
+        anchorLon = lon;
     }
 
     private void clampStopped() {

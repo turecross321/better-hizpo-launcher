@@ -1196,4 +1196,34 @@ public class NavMatcherTest {
         assertEquals("extra wall start must begin at u = 0", 0f, minExtraU, 1e-4f);
         assertEquals("extra wall end must reach longest/period", 60f / period, maxExtraU, 1e-3f);
     }
+
+    @Test public void stationaryGpsJitterAtRedLightDoesNotFlipToParallelRoadOrDropWall() {
+        RoadGraph g = graph(
+                street("Main Street", 0, -200, 0, 100),
+                street("Main Street", 0, 100, 0, 400),
+                street("Right Road", 0, 100, 300, 100),
+                street("Parallel Service", 10, -200, 10, 400));
+        NavMatcher m = new NavMatcher();
+        NavFeed.NavInfo nav = turn(NavFeed.TURN_TURN, NavFeed.SIDE_RIGHT, 60, "Right Road", 0);
+
+        // Driving cleanly on Main Street approaching the light at y=40
+        NavMatcher.Input in = input(g, 0f, 40f, 0f, nav);
+        in.speedMps = 8f;
+        assertNotNull("locked wall while approaching", m.match(in));
+
+        // Stopped at the red light (speedMps = 0): GPS jitters up to 6 m toward Parallel Service over 5 fixes
+        float[] jitterX = {3.5f, 5.2f, 6.0f, 4.8f, 5.5f};
+        float[] jitterY = {41.0f, 38.5f, 42.0f, 39.0f, 40.5f};
+        for (int i = 0; i < jitterX.length; i++) {
+            NavMatcher.Input stopIn = input(g, jitterX[i], jitterY[i], (i % 2 == 0 ? 8f : 354f), nav);
+            stopIn.speedMps = 0f;
+            stopIn.accuracyM = 7f;
+            stopIn.nowMs = 100_000L + (i + 1) * 1000L;
+            stopIn.fixMs = stopIn.nowMs - 100L;
+            stopIn.headingMs = stopIn.fixMs;
+            stopIn.navMs = 99_800L;
+            NavMatcher.GuidanceWall w = m.match(stopIn);
+            assertNotNull("wall must stay steady while stopped at jitter tick " + i + ": " + m.reason, w);
+        }
+    }
 }

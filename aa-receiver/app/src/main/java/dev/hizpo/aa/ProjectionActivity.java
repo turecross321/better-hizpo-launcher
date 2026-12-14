@@ -46,15 +46,23 @@ public final class ProjectionActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(new SurfaceHolder.Callback() {
+            private android.view.Surface lastSurface;
+
             @Override public void surfaceCreated(SurfaceHolder holder) {
-                AaService.attachSurface(holder.getSurface());
+                lastSurface = holder.getSurface();
+                AaService.attachSurface(lastSurface);
             }
 
             @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                AaService.attachSurface(holder.getSurface());
+                android.view.Surface s = holder.getSurface();
+                if (s != lastSurface) {
+                    lastSurface = s;
+                    AaService.attachSurface(s);
+                }
             }
 
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                lastSurface = null;
                 AaService.attachSurface(null);
             }
         });

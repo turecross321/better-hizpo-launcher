@@ -1,12 +1,14 @@
 package dev.hizpo.aa.protocol;
 
 import android.content.Context;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.Arrays;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import dev.hizpo.aa.ProtoWire;
 import dev.hizpo.aa.ipc.MetadataServer;
@@ -64,6 +66,7 @@ public final class AaSession {
         void onVideoConfig(byte[] configData);
         void onVideoFrame(byte[] nalData, int offset, int length, long timestampUs);
         void onExitToHome();
+        default void onVideoStopped() {}
         default void onMicState(boolean active, float level) {}
         default void onAudioSpectrum(float[] bands) {}
     }
@@ -84,13 +87,20 @@ public final class AaSession {
     private final int touchH;
     private final int[] channelSessions = new int[16];
 
+    private final Object videoFocusLock = new Object();
+    private final AtomicBoolean endedNotified = new AtomicBoolean(false);
     private TlsChannel tls;
-    private boolean encrypted;
+    private volatile boolean encrypted;
     private volatile boolean closed;
+    private volatile boolean shutdownByPeer;
     private volatile boolean nightMode;
     private volatile boolean sensorStarted;
-    private volatile boolean videoStarted;
+    private volatile boolean videoSetupDone;
     private volatile boolean videoProjected;
+    private boolean focusSentOnce;
+    private boolean lastSentProjected;
+    private volatile long lastRxElapsedMs = elapsedMs();
+    private volatile boolean firstVideoFrameLogged;
 
     public AaSession(Context context, AaTransport transport, MetadataServer metadata, String btMac,
                      boolean nightMode, int density, int driverPos, int videoRes, int videoFps, Callbacks callbacks) {
@@ -130,14 +140,26 @@ public final class AaSession {
     }
 
     public void requestShutdown() {
-        if (!encrypted || closed) return;
+        if (!encrypted || closed || shutdownByPeer) return;
         try {
             byte[] req = new ProtoWire.Writer(8).varintField(1, 1).toByteArray(); // 1 = USER_SELECTION
             transport.sendMessage(0, MSG_SHUTDOWN_REQ, req, true, false);
+            try { Thread.sleep(40L); } catch (InterruptedException ignored) { }
         } catch (Exception ignored) { }
     }
 
+    public boolean isStale(long maxSilenceMs) {
+        return closed || (elapsedMs() - lastRxElapsedMs > maxSilenceMs);
+    }
+
+    private void notifySessionEndedOnce(String reason) {
+        if (endedNotified.compareAndSet(false, true) && callbacks != null) {
+            callbacks.onSessionEnded(reason);
+        }
+    }
+
     public void run() {
+        lastRxElapsedMs = elapsedMs();
         try {
             tls = new TlsChannel(context);
             // Send VersionRequest (1, 6) as 4 big-endian uint16 bytes immediately on TCP connect
@@ -146,6 +168,7 @@ public final class AaSession {
 
             while (!closed) {
                 AaTransport.Frame f = transport.readMessage();
+                lastRxElapsedMs = elapsedMs();
                 if (f.payload.length < 2) continue;
                 int msgType = ((f.payload[0] & 0xff) << 8) | (f.payload[1] & 0xff);
                 byte[] body = Arrays.copyOfRange(f.payload, 2, f.payload.length);
@@ -157,7 +180,7 @@ public final class AaSession {
         } catch (Exception e) {
             if (!closed) {
                 Log.i(TAG, "Session ended: " + e);
-                callbacks.onSessionEnded(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                notifySessionEndedOnce(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             }
         } finally {
             close();
@@ -180,8 +203,30 @@ public final class AaSession {
     }
 
     public void setVideoFocus(boolean projected, boolean unsolicited) {
-        this.videoProjected = projected;
-        if (!encrypted || closed || !videoStarted) return;
+        synchronized (videoFocusLock) {
+            this.videoProjected = projected;
+            if (!encrypted || closed || !videoSetupDone) return;
+            if (unsolicited && focusSentOnce && lastSentProjected == projected) return;
+            sendVideoFocusLocked(projected, unsolicited);
+        }
+    }
+
+    public void requestVideoKeyframe() {
+        synchronized (videoFocusLock) {
+            if (!encrypted || closed || !videoSetupDone || !videoProjected) return;
+            Log.i(TAG, "Bouncing video focus to request IDR keyframe");
+            sendVideoFocusLocked(false, true);
+        }
+        try {
+            Thread.sleep(60L);
+        } catch (InterruptedException ignored) { }
+        synchronized (videoFocusLock) {
+            if (!encrypted || closed || !videoSetupDone || !videoProjected) return;
+            sendVideoFocusLocked(true, true);
+        }
+    }
+
+    private void sendVideoFocusLocked(boolean projected, boolean unsolicited) {
         try {
             // 1 = VIDEO_FOCUS_PROJECTED, 2 = VIDEO_FOCUS_NATIVE
             byte[] vf = new ProtoWire.Writer(16)
@@ -189,6 +234,9 @@ public final class AaSession {
                     .boolField(2, unsolicited)
                     .toByteArray();
             transport.sendMessage(ServiceDiscovery.CH_VIDEO, MSG_VIDEO_FOCUS_IND, vf, true, false);
+            focusSentOnce = true;
+            lastSentProjected = projected;
+            Log.i(TAG, "TX video focus=" + (projected ? "PROJECTED" : "NATIVE") + " unsolicited=" + unsolicited);
         } catch (Exception ignored) { }
     }
 
@@ -258,7 +306,6 @@ public final class AaSession {
 
     private void handleMessage(int ch, int msgType, byte[] body) throws Exception {
         if (msgType == MSG_CHANNEL_OPEN_REQ && ch != ServiceDiscovery.CH_CONTROL) {
-            if (ch == ServiceDiscovery.CH_VIDEO) videoStarted = true;
             byte[] openResp = new ProtoWire.Writer(8).varintField(1, 0).toByteArray(); // STATUS_SUCCESS
             transport.sendMessage(ch, MSG_CHANNEL_OPEN_RESP, openResp, true, true);
             return;
@@ -419,6 +466,9 @@ public final class AaSession {
             case MSG_PING_REQ:
                 transport.sendMessage(0, MSG_PING_RESP, body, true, false);
                 break;
+            case MSG_PING_RESP:
+                lastRxElapsedMs = elapsedMs();
+                break;
             case MSG_NAV_FOCUS_REQ:
                 transport.sendMessage(0, MSG_NAV_FOCUS_RESP,
                         new ProtoWire.Writer(8).varintField(1, 2).toByteArray(), true, false); // NAV_FOCUS_PROJECTED
@@ -446,9 +496,12 @@ public final class AaSession {
                         true, false);
                 break;
             case MSG_SHUTDOWN_REQ:
-                transport.sendMessage(0, MSG_SHUTDOWN_RESP, new byte[0], true, false);
-                callbacks.onSessionEnded("phone shutdown");
+                shutdownByPeer = true;
+                try {
+                    transport.sendMessage(0, MSG_SHUTDOWN_RESP, new byte[0], true, false);
+                } catch (Exception ignored) { }
                 close();
+                notifySessionEndedOnce("phone shutdown");
                 break;
             default:
                 break;
@@ -457,15 +510,25 @@ public final class AaSession {
 
     private void handleVideo(int msgType, byte[] body) throws Exception {
         if (msgType == MSG_MEDIA_SETUP_REQ) {
-            videoStarted = true;
             byte[] cfg = new ProtoWire.Writer(16)
                     .varintField(1, 2) // STATUS_READY
                     .varintField(2, 10) // max_unacked
                     .varintField(3, 0)
                     .toByteArray();
             transport.sendMessage(ServiceDiscovery.CH_VIDEO, MSG_MEDIA_SETUP_RESP, cfg, true, false);
+            synchronized (videoFocusLock) {
+                videoSetupDone = true;
+                Log.i(TAG, "CH_VIDEO setup ready (videoProjected=" + videoProjected + ")");
+                if (videoProjected) {
+                    sendVideoFocusLocked(true, true);
+                }
+            }
         } else if (msgType == 0x8001) {
             channelSessions[ServiceDiscovery.CH_VIDEO] = parseSessionId(body);
+            Log.i(TAG, "CH_VIDEO start session=" + channelSessions[ServiceDiscovery.CH_VIDEO]);
+        } else if (msgType == 0x8002) {
+            Log.i(TAG, "CH_VIDEO stop");
+            if (callbacks != null) callbacks.onVideoStopped();
         } else if (msgType == MSG_VIDEO_FOCUS_REQ) {
             int mode = 1;
             int reason = 0;
@@ -477,14 +540,26 @@ public final class AaSession {
                 else if (f == 3 && w == ProtoWire.WIRE_VARINT) reason = (int) vr.readVarint();
                 else if (!vr.skip(w)) break;
             }
+            Log.i(TAG, "CH_VIDEO focus req mode=" + mode + " reason=" + reason + " projected=" + videoProjected);
+            // VideoFocusMode: 1=PROJECTED, 2=NATIVE, 3=NATIVE_TRANSIENT
+            // VideoFocusReason: 0=UNKNOWN, 2=PHONE_SCREEN_OFF, 3=LAUNCH_NATIVE
             if (mode == 2 || mode == 3 || reason == 3) {
-                setVideoFocus(false, false);
+                synchronized (videoFocusLock) {
+                    videoProjected = false;
+                    sendVideoFocusLocked(false, false);
+                }
                 callbacks.onExitToHome();
             } else {
-                setVideoFocus(videoProjected, false);
+                synchronized (videoFocusLock) {
+                    sendVideoFocusLocked(videoProjected, false);
+                }
             }
         } else if (msgType == 0x0001) {
+            Log.i(TAG, "CH_VIDEO config len=" + body.length);
             callbacks.onVideoConfig(body);
+            if (VideoDecoder.containsIdr(body, 0, body.length)) {
+                callbacks.onVideoFrame(body, 0, body.length, System.nanoTime() / 1000L);
+            }
             byte[] ack = new ProtoWire.Writer(16)
                     .varintField(1, channelSessions[ServiceDiscovery.CH_VIDEO])
                     .varintField(2, 1)
@@ -494,6 +569,10 @@ public final class AaSession {
             if (body.length > 8) {
                 long ptsUs = 0L;
                 for (int i = 0; i < 8; i++) ptsUs = (ptsUs << 8) | (body[i] & 0xffL);
+                if (!firstVideoFrameLogged) {
+                    firstVideoFrameLogged = true;
+                    Log.i(TAG, "CH_VIDEO first frame len=" + (body.length - 8) + " ptsUs=" + ptsUs);
+                }
                 callbacks.onVideoFrame(body, 8, body.length - 8, ptsUs);
             }
             byte[] ack = new ProtoWire.Writer(16)
@@ -526,13 +605,25 @@ public final class AaSession {
     private void startPingLoop() {
         pingExec.scheduleAtFixedRate(() -> {
             if (closed || !encrypted) return;
+            long silenceMs = elapsedMs() - lastRxElapsedMs;
+            if (silenceMs > 15_000L) {
+                Log.w(TAG, "No RX from phone for " + silenceMs + " ms; closing stale session");
+                close();
+                notifySessionEndedOnce("ping timeout");
+                return;
+            }
             try {
                 byte[] ping = new ProtoWire.Writer(16).varintField(1, System.currentTimeMillis()).toByteArray();
                 transport.sendMessage(0, MSG_PING_REQ, ping, true, false);
             } catch (Exception e) {
-                callbacks.onSessionEnded("ping failed");
                 close();
+                notifySessionEndedOnce("ping failed");
             }
         }, 5, 5, TimeUnit.SECONDS);
+    }
+
+    private static long elapsedMs() {
+        long t = SystemClock.elapsedRealtime();
+        return t > 0L ? t : (System.nanoTime() / 1_000_000L);
     }
 }

@@ -53,6 +53,14 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
                 || p.equals("com.nwd.auxin")
                 || p.equals("com.nwd.dvd")
                 || p.equals("com.nwd.can.cd")
+                || p.equals("com.nwd.can.setting")
+                || p.equals("com.nwd.mycar")
+                || p.equals("com.nwd.audioset")
+                || p.equals("com.nwd.android.phone")
+                || p.equals("com.nwd.bt.music")
+                || p.equals("com.nwd.guidebookskin")
+                || p.equals("com.android.launcher") || p.startsWith("com.android.launcher.")
+                || p.equals("com.android.launchertheme") || p.startsWith("com.android.launchertheme.")
                 || p.equals("dev.hizpo.aa")
                 || p.equals("com.nwd.bt") || p.startsWith("com.nwd.bt.")
                 || p.equals("com.zjinnova") || p.startsWith("com.zjinnova.")
@@ -60,7 +68,19 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             return true;
         }
         String l = label != null ? label.trim().toLowerCase(Locale.ROOT) : "";
-        return l.contains("car cd") || l.contains("zlink") || l.contains("z-link");
+        return l.contains("car cd")
+                || l.contains("zlink")
+                || l.contains("z-link")
+                || l.equals("sw learning")
+                || l.equals("steering wheel")
+                || l.equals("tool box")
+                || l.equals("toolbox")
+                || l.equals("ui style")
+                || l.equals("wallpaper")
+                || l.equals("my car")
+                || l.equals("screen off")
+                || l.equals("lock screen")
+                || l.equals("reboot");
     }
 
     void setApps(List<AppCatalog.App> list) {

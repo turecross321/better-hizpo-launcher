@@ -547,6 +547,11 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             connectionLost = false;
             refresh();
         };
+        private final Runnable clearDisconnecting = () -> {
+            if (!disconnecting) return;
+            disconnecting = false;
+            refresh();
+        };
 
         AndroidAutoCard(Context c) {
             super(c);
@@ -622,6 +627,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             if (link.isEmpty()) {
                 if (disconnecting) {
                     disconnecting = false;
+                    removeCallbacks(clearDisconnecting);
                 } else if (wasConnected) {
                     connectionLost = true;
                     removeCallbacks(clearLost);
@@ -629,6 +635,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 }
             } else {
                 disconnecting = false;
+                removeCallbacks(clearDisconnecting);
                 connectionLost = false;
                 removeCallbacks(clearLost);
             }
@@ -638,15 +645,18 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         void setDisconnecting(boolean disconnecting) {
             if (this.disconnecting == disconnecting) return;
             this.disconnecting = disconnecting;
+            removeCallbacks(clearDisconnecting);
             if (disconnecting) {
                 connectionLost = false;
                 removeCallbacks(clearLost);
+                postDelayed(clearDisconnecting, 5000L);
             }
             refresh();
         }
 
         @Override protected void onDetachedFromWindow() {
             removeCallbacks(clearLost);
+            removeCallbacks(clearDisconnecting);
             super.onDetachedFromWindow();
         }
 
@@ -663,13 +673,22 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             else if (link.equals(AndroidAuto.CONNECTING)) status = "Connecting\u2026";
             else if (!link.isEmpty()) status = AndroidAuto.describe(link);
             else if (connectionLost) status = "Connection lost";
+            else if (isPackageEnabled(c, "com.zjinnova.zlink")) status = "Z-Link still enabled";
             else status = "Not connected";
-            boolean connected = AndroidAuto.installed(c) && !disconnecting
-                    && !link.isEmpty() && !link.equals(AndroidAuto.CONNECTING);
-            disconnect.setVisibility(connected ? VISIBLE : GONE);
-            Ui.move(open, 19, 38 + 8 * ROW_H + 6, connected ? 141 : 294, 48);
+            boolean canDisconnect = AndroidAuto.installed(c) && !disconnecting && !link.isEmpty();
+            open.setEnabled(AndroidAuto.installed(c) && !disconnecting);
+            disconnect.setVisibility(canDisconnect ? VISIBLE : GONE);
+            Ui.move(open, 19, 38 + 8 * ROW_H + 6, canDisconnect ? 141 : 294, 48);
             statusColor = color();
             invalidate();
+        }
+
+        private boolean isPackageEnabled(Context c, String pkg) {
+            try {
+                return c.getPackageManager().getApplicationInfo(pkg, 0).enabled;
+            } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+                return false;
+            }
         }
 
         private int color() {

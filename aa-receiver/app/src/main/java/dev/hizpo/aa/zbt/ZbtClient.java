@@ -36,6 +36,7 @@ public final class ZbtClient {
     static final int MSG_A2DP_STATE = 0x0140;
 
     public interface Listener {
+        default void onZbtConnected() {}
         void onBtLinkChanged(boolean aaConnected, String localMac, String localName, String phoneMac, String phoneName);
         void onRfcommData(byte[] data);
     }
@@ -44,7 +45,8 @@ public final class ZbtClient {
     private volatile boolean stopped;
     private volatile boolean enabled;
     private volatile Socket activeSocket;
-    private OutputStream activeOut;
+    private volatile OutputStream activeOut;
+    private volatile boolean lastAaConnected;
     private final Object txLock = new Object();
     private Thread thread;
 
@@ -63,11 +65,15 @@ public final class ZbtClient {
         thread.start();
     }
 
-    public synchronized void setEnabled(boolean enableAa) {
+    public void setEnabled(boolean enableAa) {
         this.enabled = enableAa;
         if (activeOut != null) {
             sendInit(enableAa);
         }
+    }
+
+    public boolean isConnected() {
+        return activeOut != null;
     }
 
     public synchronized void stop() {
@@ -164,6 +170,7 @@ public final class ZbtClient {
                 }
                 backoffMs = 1000L;
                 sendInit(enabled);
+                if (listener != null) listener.onZbtConnected();
 
                 InputStream in = sock.getInputStream();
                 while (!stopped) {
@@ -187,6 +194,12 @@ public final class ZbtClient {
                 activeSocket = null;
                 if (sock != null) {
                     try { sock.close(); } catch (IOException ignored) { }
+                }
+                if (lastAaConnected) {
+                    lastAaConnected = false;
+                    if (listener != null && !stopped) {
+                        listener.onBtLinkChanged(false, localMac, localName, "", "");
+                    }
                 }
             }
             if (stopped) break;
@@ -213,6 +226,11 @@ public final class ZbtClient {
                 else if (f == 4 && w == ProtoWire.WIRE_LEN) localMac = formatMac(r.readString());
                 else if (!r.skip(w)) break;
             }
+            if (enabled) requestLinkInfo();
+            return;
+        }
+        if (msgId == MSG_HFP_LINK_INFO) {
+            if (enabled) requestLinkInfo();
             return;
         }
         if (msgId == MSG_LOCAL_BT_INFO) {
@@ -242,6 +260,7 @@ public final class ZbtClient {
                 else if (!r.skip(w)) break;
             }
             boolean aaUp = (phoneType == 1 && isConnect == 1);
+            lastAaConnected = aaUp;
             Log.i(TAG, "BT link msg=0x" + Integer.toHexString(msgId) + " type=" + phoneType + " conn=" + isConnect + " phone=" + phoneName);
             if (listener != null) listener.onBtLinkChanged(aaUp, mac, name, phoneMac, phoneName);
         }

@@ -11,15 +11,16 @@ final class ReversePill extends View implements Theme.Themed {
     static final int HEIGHT = 40;
 
     private final CardDrawable card = new CardDrawable(20);
-    private final TextPaint r = Ui.text(Ui.BOLD, 16), word = Ui.text(Ui.BOLD, 11, .08f);
+    private final TextPaint r = Ui.text(Ui.BOLD, 16), word = Ui.text(Ui.BOLD, 12, .07f);
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final float rW, wordW;
+    private final int width;
     private int red;
 
     ReversePill(Context c) {
         super(c);
-        rW = r.measureText("R");
-        wordW = word.measureText("REVERSE");
+        r.setTextAlign(Paint.Align.CENTER);
+        width = 44 + Math.round(word.measureText("REVERSE")) + 16;
+        setContentDescription("Reverse gear");
         setAlpha(0f);
         setScaleX(.92f);
         setScaleY(.92f);
@@ -28,14 +29,14 @@ final class ReversePill extends View implements Theme.Themed {
     }
 
     int width() {
-        return Math.round(16 + 8 + 8 + rW + 8 + wordW + 16);
+        return width;
     }
 
     @Override public void applyTheme(Theme t) {
         card.theme(t);
-        r.setColor(t.ink);
-        word.setColor(t.ink2);
-        red = t.red;
+        r.setColor(0xFFFFFFFF);
+        word.setColor(t.ink);
+        red = t.night ? 0xFFE03A3A : 0xFFD92B2B;
         invalidate();
     }
 
@@ -57,8 +58,8 @@ final class ReversePill extends View implements Theme.Themed {
     @Override protected void onDraw(Canvas c) {
         card.draw(c);
         paint.setColor(red);
-        c.drawCircle(20, 20, 4, paint);
-        c.drawText("R", 36, 26, r);
-        c.drawText("REVERSE", 36 + rW + 8, 25, word);
+        c.drawCircle(20, 20, 14, paint);
+        c.drawText("R", 20, 26, r);
+        c.drawText("REVERSE", 44, 24, word);
     }
 }

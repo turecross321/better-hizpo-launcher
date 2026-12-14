@@ -12,6 +12,7 @@ pkg=dev.hizpo.launcher
 volume_popup=com.android.launcher/com.launcher.FloatBar # the stock one
 backcar=com.nwd.backcar # the stock full-screen reverse camera
 call_window=com.nwd.android.phone/com.nwd.android.phone.FloatBar # the stock floating call window
+stock_radio=com.nwd.radio/com.nwd.radio.home_horizontalActivity # the stock radio UI (com.nwd.radio.service stays active)
 keys=/data/user/0/com.nwd.can.setting/shared_prefs/swc_map_db.xml # the CAN app's remapped stalk buttons
 adb() { command adb -s "$unit" "$@"; }
 
@@ -37,6 +38,8 @@ case ${1:-} in
     adb shell appops set $pkg WRITE_SETTINGS allow # lets Disconnect stop the hotspot wireless Android Auto runs on
     adb shell cmd notification allow_listener $pkg/$pkg.MediaListener || true # to see what is playing
     tune
+    adb shell pm disable $stock_radio >/dev/null 2>&1 || true # never let stock radio UI steal wake foreground
+    adb shell am force-stop com.nwd.radio >/dev/null 2>&1 || true
     adb shell am force-stop $pkg
     adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME -n $pkg/.HomeActivity
     ;;
@@ -48,6 +51,7 @@ case ${1:-} in
     adb shell pm disable $volume_popup # ours takes over
     adb shell pm disable $backcar # ours shows it in split view instead
     adb shell pm disable $call_window # ours shows calls instead
+    adb shell pm disable $stock_radio # ours shows radio instead (service package stays enabled)
     adb shell settings put system can_backcar_fun_enable_warnning_title 0 # "Please check the situation around"
     # The stalk buttons (source, scroll, volume, trip) are the launcher's: the CAN app is told to ignore
     # them, and the launcher reads the frames itself (StalkKeys). Buttons learned by hand are left alone,
@@ -70,6 +74,7 @@ case ${1:-} in
     adb shell pm enable $volume_popup # back after the head unit restarts
     adb shell pm enable $backcar
     adb shell pm enable $call_window
+    adb shell pm enable $stock_radio
     adb shell settings put system can_backcar_fun_enable_warnning_title 1
     # (the trip-button-only file is what an earlier version put there)
     if adb shell cat $keys 2>/dev/null | cmp -s - tools/stalk-takeover.xml \

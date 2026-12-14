@@ -590,6 +590,18 @@ final class NavMatcher {
         boolean useSnapHandoff = g != hmmGraph && !hmmState.isEmpty() && !Double.isNaN(hmmOriginXm) && dt > 0f && dt <= 6.0f;
         double originXm = carXm - cx / cosLat, originYm = carYm - cy / cosLat;
 
+        // Standing still: GPS position wanders 2-6 m without real motion. Keep the locked road-edge belief
+        // steady so traffic-light or parked GPS drift cannot flip onto a parallel road or trigger ambiguity.
+        if (useTransition && speedMps < 0.5f && !Double.isNaN(lastFixXm)) {
+            float dStill = (float) (Math.hypot(carXm - lastFixXm, carYm - lastFixYm) * cosLat);
+            if (dStill < Math.max(10f, 1.5f * accuracy)
+                    && Math.abs(RoadGraph.angleDiff(heading, lastHeading)) <= 35f
+                    && roadNorm.equals(lastCurrentRoadNorm)) {
+                lastFixMs = fixMs;
+                return snapFromState();
+            }
+        }
+
         float radius = Math.max(12f, Math.min(28f, 8f + 1.5f * accuracy));
         nearBuf.clear();
         g.nearEdges(cx, cy, radius, nearBuf);
@@ -678,6 +690,7 @@ final class NavMatcher {
         } else if (useSnapHandoff) {
             // Preserve road-edge belief across 100 m snapshot rebuilds using world coordinates
             double dxOff = (hmmOriginXm - originXm) * cosLat, dyOff = (hmmOriginYm - originYm) * cosLat;
+            float[] prevPt = new float[2];
             for (EdgeHyp c : curr) {
                 float bestBonus = 0f;
                 float cmx = 0.5f * (c.edge.from.x + c.edge.to.x), cmy = 0.5f * (c.edge.from.y + c.edge.to.y);
@@ -686,7 +699,14 @@ final class NavMatcher {
                     if (Math.abs(RoadGraph.angleDiff(p.edge.startBearingDeg, c.edge.startBearingDeg)) > 15f) continue;
                     double pmx = 0.5 * (p.edge.from.x + p.edge.to.x) + dxOff;
                     double pmy = 0.5 * (p.edge.from.y + p.edge.to.y) + dyOff;
-                    if (Math.hypot(pmx - cmx, pmy - cmy) <= 6.0) {
+                    boolean matched = Math.hypot(pmx - cmx, pmy - cmy) <= 6.0;
+                    if (!matched) {
+                        // Fallback when a tile boundary split/merged the edge across the 100 m rebuild
+                        RoadGraph.pointAt(p.edge.xy, p.alongM, prevPt);
+                        float px = (float) (prevPt[0] + dxOff), py = (float) (prevPt[1] + dyOff);
+                        matched = distSqToPolyline(c.edge.xy, px, py) <= 3.5f * 3.5f;
+                    }
+                    if (matched) {
                         bestBonus = Math.max(bestBonus, 1.5f * p.posterior);
                     }
                 }

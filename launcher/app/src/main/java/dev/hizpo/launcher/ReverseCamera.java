@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.os.Handler;
@@ -57,6 +56,8 @@ class ReverseCamera implements SurfaceHolder.Callback {
     private static final int STATE_LIVE = 1;
     private static final int STATE_NO_SIGNAL = 2;
     private static final int STATE_SIGNAL_LOST = 3;
+    private static final int STATE_HELD = 4;
+    private static final int CARD_INSET = 1; // SurfaceView can overshoot its hole by one pixel
 
     private final FrameLayout panel; // what slides in and out
     private final SurfaceView video;
@@ -86,10 +87,13 @@ class ReverseCamera implements SurfaceHolder.Callback {
     private int bgReportedState = STATE_STARTING;
     private volatile int framesReceived;
 
+    private int openAttempts;
     private final Runnable closeTask = this::closeCamera;
+    private final Runnable retryOpenTask = this::openCamera;
     private final Runnable idleTask = () -> offscreenIdle = true;
     private final Runnable signalTimeoutTask = this::onSignalTimeout;
     private final Runnable showLiveTask = () -> setUiState(STATE_LIVE);
+    private final Runnable showHeldTask = () -> setUiState(STATE_HELD);
     private final Runnable showSignalLostTask = () -> setUiState(STATE_SIGNAL_LOST);
     private final Runnable showNoSignalTask = () -> setUiState(STATE_NO_SIGNAL);
     private final Runnable hideTask;
@@ -104,13 +108,11 @@ class ReverseCamera implements SurfaceHolder.Callback {
         video = new SurfaceView(context);
         video.setZOrderMediaOverlay(true); // above the car's surface, below the window
         video.getHolder().addCallback(this);
-        cover = new StatusOverlay(context, density);
-        chrome = new CameraChromeView(context, 22f * density, density);
+        cover = new StatusOverlay(context);
+        chrome = new CameraChromeView(context);
         panel.addView(video);
         panel.addView(cover);
         panel.addView(chrome);
-        // The surface can land a pixel wider than its hole in the window, which shows as a line beside it
-        ((FrameLayout.LayoutParams) video.getLayoutParams()).setMargins(1, 0, 1, 0);
         panel.setVisibility(View.GONE);
         panel.setOnClickListener(v -> onTap.run());
         hideTask = () -> panel.setVisibility(View.GONE);
@@ -148,6 +150,8 @@ class ReverseCamera implements SurfaceHolder.Callback {
                     .setInterpolator(Ui.POP).start();
             framesReceived = 0;
             bg.post(() -> { // the camera may still be open from just now
+                openAttempts = 0;
+                bg.removeCallbacks(retryOpenTask);
                 hasGoodRows = false;
                 lostAtMs = 0;
                 offscreenIdle = false;
@@ -156,6 +160,7 @@ class ReverseCamera implements SurfaceHolder.Callback {
             });
             open();
         } else {
+            bg.removeCallbacks(retryOpenTask);
             panel.animate().translationX(slidePx).setDuration(300)
                     .setInterpolator(Ui.IN).start();
             // Stop GPU work once slid off-screen, and defer camera release until all animations settle
@@ -191,14 +196,18 @@ class ReverseCamera implements SurfaceHolder.Callback {
         lastW = width;
         lastH = height;
         lastFull = full;
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                Math.max(1, width), Math.max(1, height), Gravity.TOP | Gravity.START);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+        lp.width = Math.max(1, width);
+        lp.height = Math.max(1, height);
+        lp.gravity = Gravity.TOP | Gravity.START;
         lp.setMargins(left, top, 0, 0);
         panel.setLayoutParams(lp);
         // Full screen has no hole to overshoot, and the gap would show the page behind as white lines
         FrameLayout.LayoutParams inner = (FrameLayout.LayoutParams) video.getLayoutParams();
-        inner.setMargins(full ? 0 : 1, 0, full ? 0 : 1, 0);
+        int inset = full ? 0 : CARD_INSET;
+        inner.setMargins(inset, 0, inset, 0);
         video.setLayoutParams(inner);
+        panel.setContentDescription(full ? "Rear camera, exit full screen" : "Rear camera, expand to full screen");
         cover.setFull(full);
         chrome.setFull(full);
         int bgColor = full ? FULL_BG : CARD_BG;
@@ -245,7 +254,7 @@ class ReverseCamera implements SurfaceHolder.Callback {
         if (framesReceived == 0) {
             setUiState(STATE_NO_SIGNAL);
         } else {
-            // Frames are arriving but all black: reveal live feed (in case it is simply dark) with a badge
+            // Frames are arriving but all black: reveal live feed (in case it is simply dark) with a visibility warning
             setUiState(STATE_SIGNAL_LOST);
         }
     }
@@ -255,7 +264,7 @@ class ReverseCamera implements SurfaceHolder.Callback {
         if (uiState == next && (next != STATE_LIVE || revealed)) return;
         uiState = next;
         chrome.setState(next);
-        if (next == STATE_LIVE || next == STATE_SIGNAL_LOST) {
+        if (next == STATE_LIVE || next == STATE_SIGNAL_LOST || next == STATE_HELD) {
             panel.removeCallbacks(signalTimeoutTask);
             if (!revealed) {
                 revealed = true;
@@ -328,17 +337,18 @@ class ReverseCamera implements SurfaceHolder.Callback {
             if (lostAtMs == 0) lostAtMs = now;
             boolean expired = active && (now - lostAtMs > HOLD_MS);
             if (expired) {
-                // Never hold a frozen frame indefinitely while reversing: show live feed + No signal pill
+                // Never hold a frozen frame indefinitely while reversing: show incoming frames with a warning
                 if (bgReportedState != STATE_SIGNAL_LOST) {
                     bgReportedState = STATE_SIGNAL_LOST;
                     panel.post(showSignalLostTask);
                 }
                 picture.drawCurrentFrame(false);
-            } else if (!hasGoodRows) {
-                // Still booting up: keep cover opaque and avoid drawing startup black garbage
-                picture.markLastFrameInvalid();
             } else {
-                // Signal just dropped (e.g. gear disengaged): hold previous good frame on screen
+                // Keep the startup cover until a good frame. Never label a held picture as live.
+                if (active && hasGoodRows && bgReportedState != STATE_HELD) {
+                    bgReportedState = STATE_HELD;
+                    panel.post(showHeldTask);
+                }
                 picture.markLastFrameInvalid();
             }
         }
@@ -373,11 +383,18 @@ class ReverseCamera implements SurfaceHolder.Callback {
             cameraTexture.setOnFrameAvailableListener(this::onFrameAvailable, bg);
             cam.setPreviewTexture(cameraTexture);
             cam.startPreview();
+            openAttempts = 0;
         } catch (RuntimeException | IOException e) {
-            Log.w(TAG, "Failed to open reverse camera", e);
+            Log.w(TAG, "Failed to open reverse camera (attempt " + openAttempts + ")", e);
             closeCamera();
-            bgReportedState = STATE_NO_SIGNAL;
-            panel.post(showNoSignalTask);
+            if (active && picture.attached() && openAttempts < 8) {
+                openAttempts++;
+                bg.removeCallbacks(retryOpenTask);
+                bg.postDelayed(retryOpenTask, 250L);
+            } else {
+                bgReportedState = STATE_NO_SIGNAL;
+                panel.post(showNoSignalTask);
+            }
         }
     }
 
@@ -421,6 +438,9 @@ class ReverseCamera implements SurfaceHolder.Callback {
             cameraTexture.release();
             cameraTexture = null;
         }
+        hasGoodRows = false;
+        lostAtMs = 0;
+        bgReportedState = STATE_STARTING;
         picture.resetFrameState();
     }
 
@@ -441,24 +461,105 @@ class ReverseCamera implements SurfaceHolder.Callback {
         return bestUnderHd != null ? bestUnderHd : sizes.get(0);
     }
 
-    /** Clean matte placeholder shown while camera boots or when no feed is available. */
+    /** Opaque until the first usable picture. Dark incoming frames get a warning instead. */
     private static final class StatusOverlay extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint title = Ui.text(Ui.MEDIUM, 15f);
-        private final TextPaint sub = Ui.text(Ui.REGULAR, 12f);
-        private final RectF body = new RectF();
-        private final Path lens = new Path();
-        private final float d;
-        private int state = STATE_STARTING;
-        private boolean full;
+        private final TextPaint title = Ui.text(Ui.BOLD, 21);
+        private final TextPaint detail = Ui.text(Ui.REGULAR, 15);
+        private boolean unavailable, full;
 
-        StatusOverlay(Context context, float density) {
+        StatusOverlay(Context context) {
             super(context);
-            this.d = density;
             title.setTextAlign(Paint.Align.CENTER);
-            title.setColor(0xEBFFFFFF);
-            sub.setTextAlign(Paint.Align.CENTER);
-            sub.setColor(0x78FFFFFF);
+            title.setColor(Theme.NIGHT.ink);
+            detail.setTextAlign(Paint.Align.CENTER);
+            detail.setColor(0xFFBEC1C9);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(2.5f);
+        }
+
+        void setState(int state) {
+            unavailable = state == STATE_NO_SIGNAL;
+            invalidate();
+        }
+
+        void setFull(boolean full) {
+            this.full = full;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            c.drawColor(full ? FULL_BG : CARD_BG);
+            float x = getWidth() * .5f, y = getHeight() * .5f - 32;
+            int color = unavailable ? Theme.NIGHT.amber : Theme.NIGHT.ghost;
+
+            // Lens in a viewfinder. The slash also identifies an unavailable camera without colour.
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Theme.alpha(color, .11f));
+            c.drawCircle(x, y, 34, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(color);
+            drawCorners(c, paint, x, y, 14, 7);
+            c.drawCircle(x, y, 7.5f, paint);
+            if (unavailable) {
+                c.drawLine(x - 16, y + 16, x + 16, y - 16, paint);
+            } else {
+                paint.setStyle(Paint.Style.FILL);
+                c.drawCircle(x, y, 3, paint);
+            }
+            c.drawText(unavailable ? "No camera signal" : "Starting camera…", x, y + 68, title);
+            if (unavailable) c.drawText("Check the rear camera connection", x, y + 94, detail);
+        }
+    }
+
+    /** Positive arms point in from the corners of a box. Negative arms make the collapse glyph. */
+    private static void drawCorners(Canvas c, Paint paint, float x, float y, float radius, float arm) {
+        for (int i = -1; i <= 1; i += 2) {
+            for (int j = -1; j <= 1; j += 2) {
+                float cx = x + i * radius, cy = y + j * radius;
+                c.drawLine(cx, cy, cx - i * arm, cy, paint);
+                c.drawLine(cx, cy, cx, cy - j * arm, paint);
+            }
+        }
+    }
+
+    /** Static HUD. Its measurements use the renderer's exact viewport, including the surface inset. */
+    private static final class CameraChromeView extends View {
+        private static final int RADIUS = 22;
+        private static final String EXPAND = "Tap to expand";
+        private static final String EXIT = "Exit full screen";
+        private static final String REMINDER = "Check your surroundings";
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path mask = new Path();
+        private final TextPaint heading = Ui.text(Ui.BOLD, 19, -.01f);
+        private final TextPaint compact = Ui.text(Ui.MEDIUM, 14);
+        private final TextPaint action = Ui.text(Ui.MEDIUM, 14);
+        private final TextPaint footer = Ui.text(Ui.MEDIUM, 14);
+        private final int[] fit = new int[4];
+        private final float expandW = action.measureText(EXPAND);
+        private final float exitW = action.measureText(EXIT);
+        private final float reminderW = footer.measureText(REMINDER);
+        private Theme theme = Theme.DAY;
+        private boolean full;
+        private int state = STATE_STARTING;
+        private int videoW, videoH;
+        private int radius;
+
+        CameraChromeView(Context context) {
+            super(context);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        void setNight(boolean night) {
+            if (theme.night == night) return;
+            theme = Theme.of(night);
+            invalidate();
+        }
+
+        void setFull(boolean f) {
+            if (full == f) return;
+            full = f;
+            updateFrame();
         }
 
         void setState(int next) {
@@ -467,285 +568,132 @@ class ReverseCamera implements SurfaceHolder.Callback {
             invalidate();
         }
 
-        void setFull(boolean f) {
-            if (full == f) return;
-            full = f;
-            invalidate();
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            int w = getWidth(), h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            c.drawColor(full ? FULL_BG : CARD_BG);
-
-            float cx = w * 0.5f;
-            float cy = h * 0.5f - 18f * d;
-            boolean noSignal = state == STATE_NO_SIGNAL;
-
-            // Soft circular icon plate
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(noSignal ? 0x1FFF453A : 0x12FFFFFF);
-            c.drawCircle(cx, cy, 26f * d, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f * d);
-            paint.setColor(noSignal ? 0x45FF453A : 0x22FFFFFF);
-            c.drawCircle(cx, cy, 25.5f * d, paint);
-
-            // Minimal vector camera glyph
-            paint.setStrokeWidth(1.75f * d);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(noSignal ? 0xCCFF6961 : 0xCCFFFFFF);
-            body.set(cx - 11f * d, cy - 6.5f * d, cx + 4.5f * d, cy + 6.5f * d);
-            c.drawRoundRect(body, 2.5f * d, 2.5f * d, paint);
-            lens.reset();
-            lens.moveTo(cx + 4.5f * d, cy - 2.5f * d);
-            lens.lineTo(cx + 11f * d, cy - 5.5f * d);
-            lens.lineTo(cx + 11f * d, cy + 5.5f * d);
-            lens.lineTo(cx + 4.5f * d, cy + 2.5f * d);
-            c.drawPath(lens, paint);
-            if (noSignal) {
-                c.drawLine(cx - 12f * d, cy + 10f * d, cx + 12f * d, cy - 10f * d, paint);
-            }
-
-            String heading = noSignal ? "No signal" : "Starting camera\u2026";
-            String detail = noSignal ? "Check rear camera connection" : "Waiting for video feed";
-            c.drawText(heading, cx, cy + 48f * d, title);
-            c.drawText(detail, cx, cy + 68f * d, sub);
-        }
-    }
-
-    /**
-     * Rounds the card off over the SurfaceView, frames the exact FIT_CENTER video viewport cleanly
-     * without cropping, and draws adaptive status/expand chrome. Static between state changes.
-     */
-    private static final class CameraChromeView extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path cornerPath = new Path();
-        private final RectF pill = new RectF();
-        private final TextPaint label = Ui.text(Ui.BOLD, 11.5f, 0.08f);
-        private final TextPaint chip = Ui.text(Ui.MEDIUM, 12f);
-        private final TextPaint footer = Ui.text(Ui.REGULAR, 12f);
-        private final TextPaint warn = Ui.text(Ui.BOLD, 13f);
-        private final int[] fit = new int[4];
-        private final float radius;
-        private final float d;
-
-        private boolean night;
-        private boolean full;
-        private int state = STATE_STARTING;
-        private int videoW, videoH;
-
-        CameraChromeView(Context context, float radius, float density) {
-            super(context);
-            this.radius = radius;
-            this.d = density;
-            label.setColor(0xCCFFFFFF);
-            chip.setColor(0xE0FFFFFF);
-            footer.setColor(0x6BFFFFFF);
-            footer.setTextAlign(Paint.Align.CENTER);
-            warn.setColor(0xF5FFFFFF);
-        }
-
-        void setNight(boolean n) {
-            if (night == n) return;
-            night = n;
-            invalidate();
-        }
-
-        void setFull(boolean f) {
-            if (full == f) return;
-            full = f;
-            invalidate();
-        }
-
-        void setState(int s) {
-            if (state == s) return;
-            state = s;
-            invalidate();
-        }
-
         void setVideoSize(int w, int h) {
             if (videoW == w && videoH == h) return;
             videoW = w;
             videoH = h;
+            updateFrame();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            updateFrame();
+        }
+
+        private void updateFrame() {
+            int w = getWidth(), h = getHeight();
+            if (w == 0 || h == 0) return;
+            int inset = full ? 0 : CARD_INSET;
+            // Keep the placeholder stable for the preferred 720p source until the HAL reports its size.
+            CameraPicture.computeFitRect(videoW > 0 ? videoW : 1280, videoH > 0 ? videoH : 720,
+                    w - inset * 2, h, fit);
+            fit[0] += inset;
+            // Only mask spare matte. A frame matching the surface exactly keeps square corners.
+            radius = full ? 0 : Math.min(RADIUS, Math.max(fit[0], fit[1]));
+            mask.rewind();
+            if (radius > 1) {
+                mask.addRect(0, 0, w, h, Path.Direction.CW);
+                mask.addRoundRect(0, 0, w, h, radius, radius, Path.Direction.CCW);
+            }
             invalidate();
         }
 
         @Override protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
-            if (w <= 0 || h <= 0) return;
-
-            int marginX = full ? 0 : 1;
-            int surfW = Math.max(1, w - marginX * 2);
-            boolean hasAspect = videoW > 0 && videoH > 0;
-            if (hasAspect) {
-                CameraPicture.computeFitRect(videoW, videoH, surfW, h, fit);
-                fit[0] += marginX;
-            } else {
-                fit[0] = marginX;
-                fit[1] = 0;
-                fit[2] = surfW;
-                fit[3] = h;
-            }
-
-            if (!full) {
-                drawCardFrame(c, w, h, hasAspect);
-            } else {
-                drawFullScreenChrome(c, w, h);
-            }
-
-            if (state == STATE_SIGNAL_LOST) {
-                drawNoSignalPill(c, w * 0.5f, h * 0.5f);
-            }
-        }
-
-        private void drawCardFrame(Canvas c, int w, int h, boolean hasAspect) {
-            int fitL = fit[0], fitT = fit[1], fitR = fit[0] + fit[2], fitB = fit[1] + fit[3];
-
-            // 1. Subtle 1 px matte frame separating the fitted video from letterbox/pillarbox bars
-            if (hasAspect && state != STATE_STARTING && state != STATE_NO_SIGNAL) {
+            int top = fit[1], bottom = top + fit[3];
+            boolean bands = !full && top >= 20;
+            boolean roomy = bands && top >= 50;
+            boolean warning = state == STATE_HELD || state == STATE_SIGNAL_LOST;
+            // On a 4:3 full-screen feed, put both controls entirely in the side mattes.
+            boolean sides = full && fit[0] >= 100;
+            if (bands) {
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0x1CFFFFFF);
-                if (fitT > 4) {
-                    c.drawRect(0, fitT - 1f, w, fitT, paint);
-                    c.drawRect(0, fitB, w, fitB + 1f, paint);
-                } else if (fitL > 5) {
-                    c.drawRect(fitL - 1f, 0, fitL, h, paint);
-                    c.drawRect(fitR, 0, fitR + 1f, h, paint);
-                }
+                paint.setColor(theme.surface);
+                c.drawRect(0, 0, w, top, paint);
+                c.drawRect(0, bottom, w, h, paint);
+                drawFooter(c, w * .5f, bottom, h, roomy);
             }
 
-            // 2. Adaptive header/footer chrome: sits in matte bands when letterboxed, else compact floating pills
-            boolean matteBands = hasAspect && fitT >= 48f * d;
-            if (matteBands) {
-                float topCy = fitT * 0.5f;
-                drawStatusDot(c, 24f * d, topCy);
-                c.drawText("REAR CAMERA", 36f * d, topCy + 4f * d, label);
-                drawActionPill(c, w - 20f * d, topCy, "Full screen", true, false);
+            float cy = bands ? top * .5f : 32;
+            float edge = bands ? 24 : 16;
+            drawStatus(c, edge, cy, bands, roomy, warning);
+            drawAction(c, w - edge, cy, bands, roomy, sides);
 
-                float botCy = fitB + (h - fitB) * 0.5f;
-                c.drawText("Check surroundings before reversing", w * 0.5f, botCy + 4f * d, footer);
-            } else {
-                float topCy = 28f * d;
-                drawStatusPill(c, 16f * d, topCy, "REAR CAMERA");
-                drawActionPill(c, w - 16f * d, topCy, "Full screen", true, true);
+            if (!full) drawFrame(c, w, h);
+        }
+
+        private void drawStatus(Canvas c, float left, float cy, boolean bands, boolean roomy, boolean warning) {
+            String text = state == STATE_HELD ? "Image paused"
+                    : state == STATE_SIGNAL_LOST ? "Low visibility" : bands ? "Rear camera" : "Rear";
+            TextPaint label = roomy ? heading : compact;
+            Theme palette = bands ? theme : Theme.NIGHT;
+            if (!bands) {
+                drawCapsule(c, left, cy, label.measureText(text) + 49, 0xD4111317);
+                left += 12;
             }
-
-            // 3. Paint over corners to round the SurfaceView into a matching launcher card
-            cornerPath.reset();
-            cornerPath.addRect(0, 0, w, h, Path.Direction.CW);
-            cornerPath.addRoundRect(0, 0, w, h, radius, radius, Path.Direction.CCW);
+            int color = state == STATE_LIVE ? palette.green : state == STATE_STARTING
+                    ? palette.ink2 : palette.amber;
+            float x = left + 7;
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(night ? 0xFF0A0B0E : 0xFFF2F2F7);
-            c.drawPath(cornerPath, paint);
+            paint.setColor(Theme.alpha(color, .18f));
+            c.drawCircle(x, cy, 7, paint);
+            paint.setColor(color);
+            c.drawCircle(x, cy, 4, paint);
+            label.setColor(warning && palette.night ? color : palette.ink);
+            c.drawText(text, left + 24, cy + (roomy ? 7 : 5), label);
+        }
 
-            // 4. Crisp 1 px inner card hairline + night top specular edge (matches CardDrawable)
+        private void drawAction(Canvas c, float right, float cy, boolean bands, boolean roomy, boolean sides) {
+            String text = sides ? "Exit" : full ? EXIT : EXPAND;
+            float width = sides ? action.measureText(text) : full ? exitW : expandW;
+            if (roomy || !bands) {
+                drawCapsule(c, right - width - 49, cy, width + 49,
+                        bands ? theme.fill : 0xD4111317);
+                right -= 14;
+            }
+            int color = bands ? theme.ink : Theme.NIGHT.ink;
+            action.setColor(color);
+            c.drawText(text, right - width - 22, cy + 5, action);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(night ? 0x20FFFFFF : 0x22000000);
-            pill.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
-            c.drawRoundRect(pill, radius - 0.5f, radius - 0.5f, paint);
-            if (night) {
+            paint.setColor(color);
+            paint.setStrokeWidth(1.75f);
+            drawCorners(c, paint, right - 6, cy, full ? 2 : 6, full ? -4 : 4);
+        }
+
+        private void drawCapsule(Canvas c, float x, float cy, float width, int color) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            c.drawRoundRect(x, cy - 17, x + width, cy + 17, 17, 17, paint);
+        }
+
+        private void drawFooter(Canvas c, float cx, float bottom, int height, boolean roomy) {
+            float cy = (bottom + height) * .5f;
+            footer.setColor(theme.ink2);
+            c.drawText(REMINDER, cx - reminderW * .5f, cy + 5, footer);
+            if (!roomy || state != STATE_LIVE) return;
+            // A centre reference on the matte only. No assumed trajectory, distances or vehicle width.
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(theme.ink3);
+            for (int i = -2; i <= 2; i++) {
+                float x = cx + i * 10;
+                c.drawRect(x - 1, bottom + 3, x + 1, bottom + (i == 0 ? 11 : 7), paint);
+            }
+        }
+
+        private void drawFrame(Canvas c, int w, int h) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(theme.bg);
+            c.drawPath(mask, paint);
+            // Do not lay a hairline across the first or last image row on a full-height feed.
+            if (fit[1] == 0) return;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1);
+            paint.setColor(theme.hairline);
+            c.drawRoundRect(.5f, .5f, w - .5f, h - .5f, radius - .5f, radius - .5f, paint);
+            if (theme.night && fit[1] > 1) {
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0x14FFFFFF);
-                c.drawRect(radius * 0.7f, 1f, w - radius * 0.7f, 2f, paint);
+                paint.setColor(theme.specular);
+                c.drawRect(radius, 1, w - radius, 2, paint);
             }
-        }
-
-        private void drawFullScreenChrome(Canvas c, int w, int h) {
-            float topCy = 32f * d;
-            drawStatusPill(c, 18f * d, topCy, "REAR");
-            drawActionPill(c, w - 18f * d, topCy, "Exit full screen", false, true);
-        }
-
-        private void drawStatusDot(Canvas c, float cx, float cy) {
-            int dotColor;
-            if (state == STATE_LIVE) dotColor = 0xFF30D158;
-            else if (state == STATE_STARTING) dotColor = 0xFFFF9F0A;
-            else dotColor = 0xFFFF453A;
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor((dotColor & 0x00FFFFFF) | 0x38000000);
-            c.drawCircle(cx, cy, 6.5f * d, paint);
-            paint.setColor(dotColor);
-            c.drawCircle(cx, cy, 3.5f * d, paint);
-        }
-
-        private void drawStatusPill(Canvas c, float left, float cy, String text) {
-            float tw = label.measureText(text);
-            float ph = 30f * d;
-            float pw = 12f * d + 10f * d + 6f * d + tw + 13f * d;
-            pill.set(left, cy - ph * 0.5f, left + pw, cy + ph * 0.5f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xA60D0F12);
-            c.drawRoundRect(pill, ph * 0.5f, ph * 0.5f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(0x28FFFFFF);
-            c.drawRoundRect(pill, ph * 0.5f, ph * 0.5f, paint);
-            drawStatusDot(c, left + 15f * d, cy);
-            c.drawText(text, left + 26f * d, cy + 4f * d, label);
-        }
-
-        private void drawActionPill(Canvas c, float right, float cy, String text, boolean expand, boolean floating) {
-            float tw = chip.measureText(text);
-            float ph = (floating ? 30f : 28f) * d;
-            float iconW = 12f * d;
-            float pw = 12f * d + iconW + 7f * d + tw + 13f * d;
-            float left = right - pw;
-            pill.set(left, cy - ph * 0.5f, right, cy + ph * 0.5f);
-
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(floating ? 0xA60D0F12 : 0x16FFFFFF);
-            c.drawRoundRect(pill, ph * 0.5f, ph * 0.5f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(floating ? 0x28FFFFFF : 0x22FFFFFF);
-            c.drawRoundRect(pill, ph * 0.5f, ph * 0.5f, paint);
-
-            float ix = left + 12f * d + iconW * 0.5f;
-            drawResizeIcon(c, ix, cy, 4.5f * d, expand);
-            c.drawText(text, left + 12f * d + iconW + 7f * d, cy + 4.2f * d, chip);
-        }
-
-        private void drawResizeIcon(Canvas c, float cx, float cy, float r, boolean expand) {
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.5f * d);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(0xD9FFFFFF);
-            float arm = r * 0.72f;
-            if (expand) {
-                // Outward top-right & bottom-left brackets
-                c.drawLine(cx + r - arm, cy - r, cx + r, cy - r, paint);
-                c.drawLine(cx + r, cy - r, cx + r, cy - r + arm, paint);
-                c.drawLine(cx - r + arm, cy + r, cx - r, cy + r, paint);
-                c.drawLine(cx - r, cy + r, cx - r, cy + r - arm, paint);
-            } else {
-                // Inward top-right & bottom-left brackets
-                c.drawLine(cx + r * 0.15f, cy - r * 0.15f, cx + r * 0.15f + arm, cy - r * 0.15f, paint);
-                c.drawLine(cx + r * 0.15f, cy - r * 0.15f, cx + r * 0.15f, cy - r * 0.15f - arm, paint);
-                c.drawLine(cx - r * 0.15f, cy + r * 0.15f, cx - r * 0.15f - arm, cy + r * 0.15f, paint);
-                c.drawLine(cx - r * 0.15f, cy + r * 0.15f, cx - r * 0.15f, cy + r * 0.15f + arm, paint);
-            }
-        }
-
-        private void drawNoSignalPill(Canvas c, float cx, float cy) {
-            String text = "No signal";
-            float tw = warn.measureText(text);
-            float ph = 38f * d;
-            float pw = 16f * d + 10f * d + 8f * d + tw + 18f * d;
-            float left = cx - pw * 0.5f;
-            pill.set(left, cy - ph * 0.5f, left + pw, cy + ph * 0.5f);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0xD812151B);
-            c.drawRoundRect(pill, ph * 0.5f, ph * 0.5f, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.2f);
-            paint.setColor(0x66FF453A);
-            c.drawRoundRect(pill, ph * 0.5f, ph * 0.5f, paint);
-            drawStatusDot(c, left + 20f * d, cy);
-            c.drawText(text, left + 33f * d, cy + 4.5f * d, warn);
         }
     }
 }

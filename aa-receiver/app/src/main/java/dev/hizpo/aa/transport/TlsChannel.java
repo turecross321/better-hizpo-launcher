@@ -3,6 +3,7 @@ package dev.hizpo.aa.transport;
 import android.content.Context;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.security.KeyStore;
@@ -89,6 +90,8 @@ public final class TlsChannel {
                     if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
                         myAppData = ByteBuffer.allocate(myAppData.capacity() * 2);
                         progress = true;
+                    } else if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                        throw new EOFException("TLS closed during handshake unwrap");
                     } else if (res.getStatus() == SSLEngineResult.Status.OK) {
                         progress = true;
                     }
@@ -100,6 +103,8 @@ public final class TlsChannel {
                     if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
                         netOut = ByteBuffer.allocate(netOut.capacity() * 2);
                         progress = true;
+                    } else if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                        throw new EOFException("TLS closed during handshake wrap");
                     } else if (res.getStatus() == SSLEngineResult.Status.OK) {
                         netOut.flip();
                         byte[] b = new byte[netOut.remaining()];
@@ -135,6 +140,9 @@ public final class TlsChannel {
                 dst = ByteBuffer.allocate(dst.capacity() * 2);
                 continue;
             }
+            if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                throw new EOFException("TLS closed during encrypt");
+            }
             dst.flip();
             byte[] chunk = new byte[dst.remaining()];
             dst.get(chunk);
@@ -166,6 +174,10 @@ public final class TlsChannel {
                 byte[] chunk = new byte[myAppData.remaining()];
                 myAppData.get(chunk);
                 out.write(chunk);
+            }
+            if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+                if (out.size() > 0) break;
+                throw new EOFException("TLS closed by peer");
             }
             if (res.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW || peerNetData.position() == 0) {
                 break;

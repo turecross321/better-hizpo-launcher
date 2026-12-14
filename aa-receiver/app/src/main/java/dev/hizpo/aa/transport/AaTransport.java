@@ -45,8 +45,16 @@ public final class AaTransport {
     public AaTransport(Socket socket) throws IOException {
         this.socket = socket;
         this.socket.setTcpNoDelay(true);
+        this.socket.setKeepAlive(true);
+        this.socket.setSoTimeout(15_000);
         this.in = socket.getInputStream();
         this.out = socket.getOutputStream();
+    }
+
+    public void setReadTimeout(int timeoutMs) {
+        try {
+            socket.setSoTimeout(timeoutMs);
+        } catch (IOException ignored) { }
     }
 
     public void setTls(TlsChannel tls) {

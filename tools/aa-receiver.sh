@@ -62,12 +62,13 @@ cmd_install() {
   adb -s "$DEVICE" shell appops set "$PKG" WRITE_SETTINGS allow
   adb -s "$DEVICE" shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow
   echo "Installed $PKG"
+  cmd_enable
 }
 
 cmd_enable() {
   ensure_adb
   adb -s "$DEVICE" shell "am force-stop com.zjinnova.zlink || true"
-  adb -s "$DEVICE" shell "pm disable-user --user 0 com.zjinnova.zlink"
+  adb -s "$DEVICE" shell "pm disable-user --user 0 com.zjinnova.zlink || true"
   adb -s "$DEVICE" shell "am start-foreground-service -n $PKG/.AaService"
   echo "Enabled $PKG and disabled Z-Link"
 }

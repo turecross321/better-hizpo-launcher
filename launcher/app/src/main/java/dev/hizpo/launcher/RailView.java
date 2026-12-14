@@ -13,38 +13,62 @@ import android.widget.FrameLayout;
 
 import java.util.function.Consumer;
 
-/** The 88 px column on the left: clock, temperature, Wi-Fi, ADB dot, the four views and settings/apps. */
+/** The 88 px column on the left: clock, temperature, Wi-Fi, ADB dot, the main views and settings/apps. */
 final class RailView extends FrameLayout implements Theme.Themed {
-    // 72 px wide and 62-68 tall: a thumb's width on this 6 inch screen. The four views, a gap, then settings and apps
-    private static final int CENTER_TOP = 92, CENTER_STEP = 74;
-    private static final int[] TOPS = {92, 166, 240, 314, 456, 524};
-    private static final int[] HEIGHTS = {68, 68, 68, 68, 62, 62};
-    private static final int SEPARATOR = 444;
-    private static final int[] ICONS = {R.drawable.ic_car, R.drawable.ic_radio, R.drawable.ic_music,
-            R.drawable.ic_video, R.drawable.ic_sliders, R.drawable.ic_apps};
-    private static final Screen[] SCREENS = {Screen.HOME, Screen.RADIO, Screen.MUSIC, Screen.VIDEO,
-            Screen.SETTINGS, Screen.APPS};
+    // 72 px wide and 56-68 tall: a thumb's width on this 6 inch screen. Up to 5 center tabs + AUX sit
+    // above SEPARATOR (444), followed by Settings (456) and Apps (524).
+    private static final int CENTER_TOP_4 = 92, CENTER_STEP_4 = 74, CENTER_H_4 = 68;
+    private static final int CENTER_TOP_5 = 82, CENTER_STEP_5 = 61, CENTER_H_5 = 56;
+    static final int SEPARATOR = 444;
+    static final int AUX_HEIGHT = 48;
+    private static final int CENTER_COUNT = 5;
+    private static final int IDX_AA = 1, IDX_RADIO = 2, IDX_MUSIC = 3, IDX_VIDEO = 4;
+    private static final int[] TOPS = {82, 143, 204, 265, 326, 456, 524};
+    private static final int[] HEIGHTS = {56, 56, 56, 56, 56, 62, 62};
+    private static final int[] ICONS = {
+            R.drawable.ic_car, R.drawable.ic_aa, R.drawable.ic_radio, R.drawable.ic_music, R.drawable.ic_video,
+            R.drawable.ic_sliders, R.drawable.ic_apps
+    };
+    private static final Screen[] SCREENS = {
+            Screen.HOME, Screen.AA, Screen.RADIO, Screen.MUSIC, Screen.VIDEO,
+            Screen.SETTINGS, Screen.APPS
+    };
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Status status;
-    private final Btn[] buttons = new Btn[6];
+    private final Btn[] buttons = new Btn[SCREENS.length];
+    private final int[] centerMetrics = new int[3];
     private Theme theme = Theme.DAY;
     private Screen active = Screen.HOME;
-    private int auxTop = CENTER_TOP + 4 * CENTER_STEP;
+    private boolean aaLinked, aaConnecting;
+    private int auxTop = CENTER_TOP_5 + CENTER_COUNT * CENTER_STEP_5;
 
     RailView(Context c, Consumer<Screen> onPick) {
         super(c);
         setWillNotDraw(false);
         status = Ui.place(this, new Status(c), 0, 0, 88, 76);
-        for (int i = 0; i < 6; i++) {
-            boolean util = i >= 4;
-            Btn b = new Btn(c).icon(ICONS[i], util ? 30 : 36).radius(18);
+        for (int i = 0; i < SCREENS.length; i++) {
+            boolean util = i >= CENTER_COUNT;
+            Btn b = new Btn(c).icon(ICONS[i], util ? 30 : 34).radius(18);
             final Screen s = SCREENS[i];
             b.setOnClickListener(v -> onPick.accept(s));
             b.setContentDescription(s.name());
             buttons[i] = Ui.place(this, b, 8, TOPS[i], 72, HEIGHTS[i]);
         }
         applyTheme(theme);
+    }
+
+    /** Computes {top, step, height} for the visible center tabs so AUX stays safely above SEPARATOR. */
+    static void computeCenterLayout(int visibleCount, int[] outTopStepHeight) {
+        if (visibleCount >= CENTER_COUNT) {
+            outTopStepHeight[0] = CENTER_TOP_5;
+            outTopStepHeight[1] = CENTER_STEP_5;
+            outTopStepHeight[2] = CENTER_H_5;
+        } else {
+            outTopStepHeight[0] = CENTER_TOP_4;
+            outTopStepHeight[1] = CENTER_STEP_4;
+            outTopStepHeight[2] = CENTER_H_4;
+        }
     }
 
     void setActive(Screen s) {
@@ -55,19 +79,28 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
     /** Shows or hides the optional center tabs and compacts their Y positions without blank gaps. */
     void setVisibleTabs(boolean radio, boolean music, boolean video) {
-        boolean[] show = {true, radio, music, video};
+        setVisibleTabs(true, radio, music, video);
+    }
+
+    /** Shows or hides the optional center tabs (AA, radio, music, video) and compacts their Y positions. */
+    void setVisibleTabs(boolean aa, boolean radio, boolean music, boolean video) {
+        boolean[] show = {true, aa, radio, music, video};
+        int visibleCount = 0;
+        for (boolean s : show) if (s) visibleCount++;
+        computeCenterLayout(visibleCount, centerMetrics);
+        int top = centerMetrics[0], step = centerMetrics[1], h = centerMetrics[2];
         int slot = 0;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < CENTER_COUNT; i++) {
             Btn b = buttons[i];
             if (show[i]) {
                 b.setVisibility(VISIBLE);
-                Ui.move(b, 8, CENTER_TOP + slot * CENTER_STEP, 72, HEIGHTS[i]);
+                Ui.move(b, 8, top + slot * step, 72, h);
                 slot++;
             } else {
                 b.setVisibility(GONE);
             }
         }
-        auxTop = CENTER_TOP + slot * CENTER_STEP;
+        auxTop = top + slot * step;
     }
 
     /** Y coordinate directly below the last visible center tab where the AUX button sits. */
@@ -77,9 +110,19 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
     /** Which views have something playing: the little blue dot. */
     void setPlaying(boolean radio, boolean music, boolean video) {
-        buttons[1].setBadge(radio);
-        buttons[2].setBadge(music);
-        buttons[3].setBadge(video);
+        buttons[IDX_RADIO].setBadge(radio);
+        buttons[IDX_MUSIC].setBadge(music);
+        buttons[IDX_VIDEO].setBadge(video);
+    }
+
+    /** Android Auto connection indicator dot on the AA rail tab (green linked, amber connecting). */
+    void setAaStatus(boolean linked, boolean connecting) {
+        if (aaLinked == linked && aaConnecting == connecting) return;
+        aaLinked = linked;
+        aaConnecting = connecting;
+        buttons[IDX_AA].badgeColor(linked ? theme.green : (connecting ? theme.amber : theme.accent));
+        buttons[IDX_AA].setBadge(linked || connecting);
+        buttons[IDX_AA].invalidate();
     }
 
     void setClock(String s) { status.setClock(s); }
@@ -95,10 +138,13 @@ final class RailView extends FrameLayout implements Theme.Themed {
     }
 
     private void restyle() {
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < SCREENS.length; i++) {
             boolean on = SCREENS[i] == active;
+            int badgeCol = i == IDX_AA
+                    ? (aaLinked ? theme.green : (aaConnecting ? theme.amber : theme.accent))
+                    : theme.accent;
             buttons[i].colors(on ? theme.accentSoft : 0, on ? theme.accentSoft : theme.fill, on ? theme.accent : theme.ink2)
-                    .badgeColor(theme.accent);
+                    .badgeColor(badgeCol);
         }
     }
 

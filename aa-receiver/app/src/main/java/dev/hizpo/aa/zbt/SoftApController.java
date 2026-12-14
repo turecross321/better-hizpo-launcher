@@ -23,22 +23,25 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Manages the Android 10 SoftAP hotspot on wlan0 for wireless Android Auto.
+ * Manages the Android 10 SoftAP hotspot on ap0/wlan1/wlan0 for wireless Android Auto.
  */
 public final class SoftApController {
     private static final String TAG = "206SoftAp";
+    private static final String[] AP_IFACES = {"ap0", "wlan1", "wlan0"};
 
     public static final class ApInfo {
         public final String ssid;
         public final String password;
         public final String ipAddress;
         public final String bssid;
+        public final boolean dynamic;
 
-        ApInfo(String ssid, String password, String ipAddress, String bssid) {
+        ApInfo(String ssid, String password, String ipAddress, String bssid, boolean dynamic) {
             this.ssid = ssid;
             this.password = password;
             this.ipAddress = ipAddress;
             this.bssid = bssid;
+            this.dynamic = dynamic;
         }
     }
 
@@ -79,42 +82,78 @@ public final class SoftApController {
         this.defaultPassword = savedPass;
     }
 
+    public boolean isActive() {
+        return localOnlyReservation != null || isWifiApEnabled();
+    }
+
     @SuppressWarnings("deprecation")
     public ApInfo startBlocking(long timeoutMs) {
         if (wifi == null || cm == null) return null;
         main.removeCallbacks(restoreWifiTask);
+        closeLocalOnlyReservation();
+
         try {
-            if (wifi.isWifiEnabled()) wifi.setWifiEnabled(false);
+            if (wifi.isWifiEnabled()) {
+                wifi.setWifiEnabled(false);
+                long offDeadline = System.currentTimeMillis() + 1500L;
+                while (wifi.isWifiEnabled() && System.currentTimeMillis() < offDeadline) {
+                    try { Thread.sleep(100); } catch (InterruptedException e) { break; }
+                }
+            }
         } catch (RuntimeException ignored) { }
 
-        boolean haveCreds = configureOrReadAp();
-        if (haveCreds && startTetheringDirect()) {
-            long deadline = System.currentTimeMillis() + Math.min(timeoutMs, 5000L);
-            while (System.currentTimeMillis() < deadline) {
-                if (isWifiApEnabled() && !wifi.isWifiEnabled()) {
-                    String ip = getWlan0Ipv4();
-                    String mac = getWlan0Mac();
-                    if (ip != null && mac != null) {
-                        Log.i(TAG, "SoftAP ready (tether): ssid=" + activeSsid + " ip=" + ip + " bssid=" + mac);
-                        return new ApInfo(activeSsid, activePassword, ip, mac);
-                    }
-                }
-                try { Thread.sleep(150); } catch (InterruptedException e) { break; }
-            }
-            Log.w(TAG, "Tethering SoftAP did not become active in time, trying LocalOnlyHotspot");
-        } else {
-            Log.w(TAG, "Tethering path unavailable (haveCreds=" + haveCreds + "), trying LocalOnlyHotspot");
-        }
+        // Try 5 GHz tethering first (AIC8800 preferred), then 2.4 GHz tethering if 5 GHz fails
+        ApInfo tetherAp = tryTetheringPath(true, Math.min(timeoutMs, 4500L));
+        if (tetherAp != null) return tetherAp;
 
+        stopTetheringQuietly();
+        tetherAp = tryTetheringPath(false, Math.min(timeoutMs, 4000L));
+        if (tetherAp != null) return tetherAp;
+
+        stopTetheringQuietly();
+        Log.w(TAG, "Tethering SoftAP did not become active, trying LocalOnlyHotspot");
         return startLocalOnlyHotspotBlocking(timeoutMs);
     }
 
+    private ApInfo tryTetheringPath(boolean prefer5Ghz, long waitMs) {
+        boolean haveCreds = configureOrReadAp(prefer5Ghz);
+        if (!haveCreds || !startTetheringDirect()) {
+            Log.w(TAG, "Tethering path unavailable (5GHz=" + prefer5Ghz + " haveCreds=" + haveCreds + ")");
+            return null;
+        }
+        long deadline = System.currentTimeMillis() + waitMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (isWifiApEnabled() && !wifi.isWifiEnabled()) {
+                IfaceAddr addr = getSoftApAddr();
+                if (addr != null) {
+                    Log.i(TAG, "SoftAP ready (tether 5GHz=" + prefer5Ghz + " iface=" + addr.name
+                            + "): ssid=" + activeSsid + " ip=" + addr.ip + " bssid=" + addr.mac);
+                    return new ApInfo(activeSsid, activePassword, addr.ip, addr.mac, false);
+                }
+            }
+            try { Thread.sleep(150); } catch (InterruptedException e) { break; }
+        }
+        return null;
+    }
+
     public void stop(boolean restoreWifi) {
+        main.removeCallbacks(restoreWifiTask);
+        closeLocalOnlyReservation();
+        stopTetheringQuietly();
+        if (restoreWifi && wifi != null) {
+            main.postDelayed(restoreWifiTask, 700L);
+        }
+    }
+
+    private void closeLocalOnlyReservation() {
         WifiManager.LocalOnlyHotspotReservation res = localOnlyReservation;
         localOnlyReservation = null;
         if (res != null) {
             try { res.close(); } catch (Exception ignored) { }
         }
+    }
+
+    private void stopTetheringQuietly() {
         if (cm != null) {
             try {
                 ConnectivityManager.class.getMethod("stopTethering", int.class).invoke(cm, 0);
@@ -122,26 +161,21 @@ public final class SoftApController {
                 Log.w(TAG, "stopTethering failed: " + e);
             }
         }
-        if (restoreWifi && wifi != null) {
-            main.removeCallbacks(restoreWifiTask);
-            main.postDelayed(restoreWifiTask, 700L);
-        }
     }
 
     @SuppressWarnings("deprecation")
-    private boolean configureOrReadAp() {
+    private boolean configureOrReadAp(boolean prefer5Ghz) {
         try {
             WifiConfiguration cfg = new WifiConfiguration();
             cfg.SSID = defaultSsid;
             cfg.preSharedKey = defaultPassword;
             cfg.allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA2_PSK);
-            // Prefer 5 GHz on AIC8800 (apBand = 1), fallback to 2.4 GHz (0) if rejected
             try {
-                WifiConfiguration.class.getField("apBand").setInt(cfg, 1);
+                WifiConfiguration.class.getField("apBand").setInt(cfg, prefer5Ghz ? 1 : 0);
             } catch (Throwable ignored) { }
             Method setApCfg = WifiManager.class.getMethod("setWifiApConfiguration", WifiConfiguration.class);
             boolean ok = Boolean.TRUE.equals(setApCfg.invoke(wifi, cfg));
-            if (!ok) {
+            if (!ok && prefer5Ghz) {
                 try { WifiConfiguration.class.getField("apBand").setInt(cfg, 0); } catch (Throwable ignored) { }
                 ok = Boolean.TRUE.equals(setApCfg.invoke(wifi, cfg));
             }
@@ -238,15 +272,18 @@ public final class SoftApController {
 
         long deadline = System.currentTimeMillis() + Math.min(timeoutMs, 5000L);
         while (System.currentTimeMillis() < deadline) {
-            String ip = getWlan0Ipv4();
-            String mac = getWlan0Mac();
-            if (ip != null && mac != null) {
-                Log.i(TAG, "SoftAP ready (localOnly): ssid=" + activeSsid + " ip=" + ip + " bssid=" + mac);
-                return new ApInfo(activeSsid, activePassword, ip, mac);
+            if (!wifi.isWifiEnabled()) {
+                IfaceAddr addr = getSoftApAddr();
+                if (addr != null) {
+                    Log.i(TAG, "SoftAP ready (localOnly iface=" + addr.name
+                            + "): ssid=" + activeSsid + " ip=" + addr.ip + " bssid=" + addr.mac);
+                    return new ApInfo(activeSsid, activePassword, addr.ip, addr.mac, true);
+                }
             }
             try { Thread.sleep(150); } catch (InterruptedException e) { break; }
         }
-        Log.w(TAG, "LocalOnlyHotspot timed out waiting for wlan0 IPv4");
+        Log.w(TAG, "LocalOnlyHotspot timed out waiting for SoftAP IPv4");
+        closeLocalOnlyReservation();
         return null;
     }
 
@@ -266,27 +303,36 @@ public final class SoftApController {
         return s;
     }
 
-    private static String getWlan0Ipv4() {
-        try {
-            NetworkInterface nif = NetworkInterface.getByName("wlan0");
-            if (nif == null || !nif.isUp()) return null;
-            Enumeration<InetAddress> addrs = nif.getInetAddresses();
-            while (addrs.hasMoreElements()) {
-                InetAddress a = addrs.nextElement();
-                if (a instanceof Inet4Address && !a.isLoopbackAddress()) return a.getHostAddress();
-            }
-        } catch (Exception ignored) { }
-        return null;
+    private static final class IfaceAddr {
+        final String name;
+        final String ip;
+        final String mac;
+
+        IfaceAddr(String name, String ip, String mac) {
+            this.name = name;
+            this.ip = ip;
+            this.mac = mac;
+        }
     }
 
-    private static String getWlan0Mac() {
-        try {
-            NetworkInterface nif = NetworkInterface.getByName("wlan0");
-            if (nif == null) return null;
-            byte[] hw = nif.getHardwareAddress();
-            if (hw == null || hw.length != 6) return null;
-            return String.format("%02X:%02X:%02X:%02X:%02X:%02X", hw[0], hw[1], hw[2], hw[3], hw[4], hw[5]);
-        } catch (Exception ignored) { }
+    private static IfaceAddr getSoftApAddr() {
+        for (String name : AP_IFACES) {
+            try {
+                NetworkInterface nif = NetworkInterface.getByName(name);
+                if (nif == null || !nif.isUp()) continue;
+                byte[] hw = nif.getHardwareAddress();
+                if (hw == null || hw.length != 6) continue;
+                String mac = String.format("%02X:%02X:%02X:%02X:%02X:%02X",
+                        hw[0], hw[1], hw[2], hw[3], hw[4], hw[5]);
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress a = addrs.nextElement();
+                    if (a instanceof Inet4Address && !a.isLoopbackAddress()) {
+                        return new IfaceAddr(name, a.getHostAddress(), mac);
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
         return null;
     }
 }

@@ -29,12 +29,18 @@ final class AaClient {
     private final Context app;
     private final Listener listener;
     private volatile IAaReceiver service;
+    private volatile Surface attachedSurface;
     private boolean bindRequested;
 
     private final IAaCallback.Stub callback = new IAaCallback.Stub() {
         @Override public void onStateChanged(String state, String stage, String error,
                                              String localBtName, String phoneName, boolean uiVisible) {
-            listener.onStateChanged(state, stage, error, localBtName, phoneName, uiVisible);
+            String st = state != null ? state : "";
+            boolean linked = !st.isEmpty() && !st.equals(AndroidAuto.CONNECTING);
+            AndroidAuto.setConnected(linked);
+            if (localBtName != null && !localBtName.isEmpty()) AndroidAuto.localBtName = localBtName;
+            listener.onStateChanged(st, stage != null ? stage : "idle", error != null ? error : "",
+                    localBtName != null ? localBtName : "", phoneName != null ? phoneName : "", uiVisible);
         }
 
         @Override public void onMicStateChanged(boolean active, float level) {
@@ -54,6 +60,7 @@ final class AaClient {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             IAaReceiver rx = IAaReceiver.Stub.asInterface(binder);
             service = rx;
+            attachedSurface = null;
             if (rx != null) {
                 try {
                     rx.registerCallback(callback);
@@ -64,9 +71,36 @@ final class AaClient {
 
         @Override public void onServiceDisconnected(ComponentName name) {
             service = null;
-            listener.onBound(false);
+            attachedSurface = null;
+            notifyDisconnected();
+        }
+
+        @Override public void onBindingDied(ComponentName name) {
+            service = null;
+            attachedSurface = null;
+            notifyDisconnected();
+            if (bindRequested) {
+                try { app.unbindService(conn); } catch (IllegalArgumentException ignored) { }
+                bindRequested = false;
+                bind();
+            }
         }
     };
+
+    private void notifyDisconnected() {
+        AndroidAuto.setConnected(false);
+        listener.onStateChanged("", "idle", "", AndroidAuto.localBtName, "", false);
+        listener.onBound(false);
+        // Also clear CarSource/HomeState link state if AaService died before emitting ACTION_STATE.
+        app.sendBroadcast(new Intent(AndroidAuto.ACTION_STATE)
+                .setPackage(app.getPackageName())
+                .putExtra("state", "")
+                .putExtra("stage", "idle")
+                .putExtra("error", "")
+                .putExtra("localBtName", AndroidAuto.localBtName != null ? AndroidAuto.localBtName : "")
+                .putExtra("uiVisible", 0)
+                .putExtra("phoneName", ""));
+    }
 
     AaClient(Context context, Listener listener) {
         this.app = context.getApplicationContext();
@@ -91,6 +125,7 @@ final class AaClient {
         bindRequested = false;
         IAaReceiver rx = service;
         service = null;
+        attachedSurface = null;
         if (rx != null) {
             try { rx.unregisterCallback(callback); } catch (RemoteException ignored) { }
         }
@@ -103,8 +138,18 @@ final class AaClient {
 
     void attachSurface(Surface surface, int width, int height) {
         IAaReceiver rx = service;
-        if (rx == null) return;
-        try { rx.attachSurface(surface, width, height); } catch (RemoteException ignored) { }
+        if (rx == null) {
+            attachedSurface = null;
+            return;
+        }
+        if (surface != null && !surface.isValid()) return;
+        if (surface == attachedSurface) return;
+        attachedSurface = surface;
+        try {
+            rx.attachSurface(surface, width, height);
+        } catch (RemoteException e) {
+            attachedSurface = null;
+        }
     }
 
     void setVideoFocus(boolean projected) {
@@ -159,6 +204,15 @@ final class AaClient {
             AndroidAuto.setAutoConnect(app, autoConnect);
             AndroidAuto.sendConfig(app, density, driverPos != 0, videoRes, videoFps, applyNow);
         }
+    }
+
+    void connect() {
+        IAaReceiver rx = service;
+        if (rx == null) {
+            AndroidAuto.connect(app, null);
+            return;
+        }
+        try { rx.connect(); } catch (RemoteException e) { AndroidAuto.connect(app, null); }
     }
 
     void disconnect(boolean restoreWifi) {

@@ -68,6 +68,9 @@ class CarSource {
     private final GpsSpeedEstimator speedEstimator = new GpsSpeedEstimator();
     private final GpsSpeedEstimator.Fix speedFix = new GpsSpeedEstimator.Fix();
     private volatile boolean hadGpsFix;
+    private volatile boolean lastSpeedValid;
+    private volatile float lastFilteredSpeedMps;
+    private volatile float lastFilteredSpeedKmh;
 
     void setLocationListener(java.util.function.Consumer<Location> listener) {
         this.locationListener = listener;
@@ -79,6 +82,18 @@ class CarSource {
 
     boolean hasSpeedFix() {
         return hadGpsFix;
+    }
+
+    /** Latest Kalman/stationary-filtered ground speed in m/s (0 while stopped or before first live fix). */
+    float filteredSpeedMps() {
+        return hadGpsFix && lastSpeedValid ? lastFilteredSpeedMps : 0f;
+    }
+
+    /** True only when moving fast enough with acceptable position & bearing accuracy for GPS course to be real. */
+    boolean isBearingTrusted(Location l) {
+        return hadGpsFix && lastSpeedValid && lastFilteredSpeedKmh >= 6.5f && l != null && l.hasBearing()
+                && (!l.hasAccuracy() || l.getAccuracy() <= 20f)
+                && (!l.hasBearingAccuracy() || l.getBearingAccuracyDegrees() <= 35f);
     }
 
     private final NowPlaying nowPlaying;
@@ -118,6 +133,8 @@ class CarSource {
         filter.addAction("com.bt.ACTION_AVRCP_MUSIC_ID3");
         filter.addAction("com.bt.ACTION_AVRCP_RELEASE");
         filter.addAction("com.nwd.action.send_media_play_info");
+        filter.addAction("com.nwd.action.ACTION_CHANGE_SOURCE");
+        filter.addAction("com.nwd.radio.service.ACTION_RADIO_STATE");
         filter.addAction(AndroidAuto.ACTION_STATE);
         context.registerReceiver(receiver, filter, null, handler);
         try {
@@ -125,6 +142,10 @@ class CarSource {
                     Settings.System.getUriFor("key_bt_state"), false, btObserver);
             context.getContentResolver().registerContentObserver(
                     Settings.System.getUriFor("bt_phone_name"), false, btObserver);
+            context.getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor("mcu_current_source"), false, radioSourceObserver);
+            context.getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor("nwd_radio_state"), false, radioSourceObserver);
         } catch (RuntimeException ignored) {}
         // Broadcasts only report changes, so read where things stand now
         publish("lights", setting("high_beam_state"));
@@ -143,6 +164,7 @@ class CarSource {
         if (logcat != null) logcat.destroy();
         try { context.unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) {}
         try { context.getContentResolver().unregisterContentObserver(btObserver); } catch (RuntimeException ignored) {}
+        try { context.getContentResolver().unregisterContentObserver(radioSourceObserver); } catch (RuntimeException ignored) {}
         context.getSystemService(LocationManager.class).removeUpdates(location);
     }
 
@@ -185,6 +207,11 @@ class CarSource {
     private final android.database.ContentObserver btObserver = new android.database.ContentObserver(handler) {
         @Override public void onChange(boolean selfChange) {
             publishBtAndPhone();
+        }
+    };
+    private final android.database.ContentObserver radioSourceObserver = new android.database.ContentObserver(handler) {
+        @Override public void onChange(boolean selfChange) {
+            publishMedia();
         }
     };
 
@@ -250,6 +277,11 @@ class CarSource {
             if ("com.nwd.action.send_media_play_info".equals(intent.getAction())) {
                 nowPlaying.vendor(intent);
                 publish("media", nowPlaying.read());
+            } else if ("com.nwd.action.ACTION_CHANGE_SOURCE".equals(intent.getAction())) {
+                publish("media", nowPlaying.read());
+                handler.postDelayed(CarSource.this::publishMedia, 600);
+            } else if ("com.nwd.radio.service.ACTION_RADIO_STATE".equals(intent.getAction())) {
+                publish("media", nowPlaying.read());
             } else if ("com.bt.ACTION_AVRCP_MUSIC_ID3".equals(intent.getAction())) {
                 nowPlaying.bluetooth(intent.getStringExtra("extra_avrcp_id3_title"),
                         intent.getStringExtra("extra_avrcp_id3_artist"));
@@ -272,6 +304,7 @@ class CarSource {
                 publish("aa", customState);
                 if (ui >= 0) sink.send("aa_ui", ui == 1 ? "1" : "0");
                 publishBtAndPhone();
+                publish("media", nowPlaying.read());
             } else if ("com.nwd.ACTION_ILL_STATE_CHANGE".equals(intent.getAction())) {
                 publish("lights", flag(intent, "extra_ill_state"));
             } else {
@@ -314,6 +347,9 @@ class CarSource {
             gradePercent = est.gradePercent;
             src = est.source;
         }
+        lastSpeedValid = valid;
+        lastFilteredSpeedMps = valid ? speedMps : 0f;
+        lastFilteredSpeedKmh = valid ? speedMps * 3.6f : 0f;
         publish("speed", String.valueOf(valid ? displayKmh : 0));
         SpeedListener sl = speedListener;
         if (sl != null) sl.onSpeed(valid, displayKmh, speedMps, gradePercent, src);
@@ -321,8 +357,6 @@ class CarSource {
 
     private final LocationListener location = new LocationListener() {
         @Override public void onLocationChanged(Location l) {
-            java.util.function.Consumer<Location> ll = locationListener;
-            if (ll != null) ll.accept(l);
             long nanos = l.getElapsedRealtimeNanos();
             long elapsedMs = nanos > 0L ? nanos / 1_000_000L : SystemClock.elapsedRealtime();
             boolean hasAlt = l.hasAltitude();
@@ -355,9 +389,14 @@ class CarSource {
                 src = est.source;
                 hadGpsFix = true;
             }
+            lastSpeedValid = valid;
+            lastFilteredSpeedMps = valid ? speedMps : 0f;
+            lastFilteredSpeedKmh = valid ? speedKmh : 0f;
+            java.util.function.Consumer<Location> ll = locationListener;
+            if (ll != null) ll.accept(l);
             publish("speed", String.valueOf(valid ? displayKmh : 0));
             // GPS only knows which way we face while we move; standing still, the last heading stays
-            if (valid && speedKmh > 5f && l.hasBearing()) publish("heading", String.valueOf(Math.round(l.getBearing()) % 360));
+            if (isBearingTrusted(l)) publish("heading", String.valueOf(Math.round(l.getBearing()) % 360));
             SpeedListener sl = speedListener;
             if (sl != null) sl.onSpeed(valid, displayKmh, speedMps, gradePercent, src);
         }

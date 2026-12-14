@@ -15,6 +15,7 @@
 
 ## Head Unit Testing Gotchas
 - **ADB:** `adb connect 192.168.1.143:5555`, install with `./tools/launcher.sh install`.
+- **Z-Link must be disabled (never deleted):** when deploying `aa-receiver`, always run `./tools/aa-receiver.sh enable` so `com.zjinnova.zlink` is disabled (`pm disable-user`) and does not run alongside `dev.hizpo.aa`. Never uninstall or delete Z-Link from the head unit (`./tools/aa-receiver.sh restore-zlink` restores it).
 - **Never** send `ACTION_KEY_VALUE` via `adb` (blanks the unit screen); test stalk keys via `--es open` instead.
 - Always reset debug overrides (`--es sim off --es nav off --es gps off --es map 0`) and leave `dev.hizpo.launcher/.HomeActivity` in the foreground after testing.
 - Cached 40-tile MVT corpus for benchmarking lives at `dump/maptiles` (`MVT_DIR=dump/maptiles tools/route_bench.sh`).

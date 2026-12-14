@@ -236,4 +236,200 @@ public class GpsSpeedEstimatorTest {
         assertFalse(e.valid);
         assertEquals(-1, e.displayKmh);
     }
+
+    @Test public void sustainedStationaryDopplerNoiseWithoutDisplacementStaysZero() {
+        Drive d = new Drive();
+        d.hasAlt = false;
+        d.hAcc = 7f;
+        d.sAcc = 0.5f;
+        // Start parked
+        assertEquals(0, d.fix(0, 0f).displayKmh);
+        // 12 seconds of noisy 4..9.5 km/h Doppler drift while position oscillates within +-2 m of parked spot
+        float[] noisyKmh = {4.2f, 5.8f, 7.5f, 9.2f, 6.4f, 4.8f, 8.1f, 5.2f, 4.0f, 6.9f, 5.5f, 4.5f};
+        double[] wanderM = {0.5, -1.2, 1.8, -0.7, 2.0, -1.5, 0.9, -0.4, 1.3, -1.8, 0.4, 0.0};
+        for (int i = 0; i < noisyKmh.length; i++) {
+            d.metres = wanderM[i];
+            GpsSpeedEstimator.Estimate e = d.fix(i + 1, mps(noisyKmh[i]));
+            assertEquals("stationary noise at t=" + (i + 1) + " kmh=" + noisyKmh[i], 0, e.displayKmh);
+            assertEquals(0f, e.speedKmh, 0f);
+        }
+    }
+
+    @Test public void realCrawlAndBriskLaunchFromStandstillUnclampPromptly() {
+        // 1. Slow crawl at 5 km/h with genuine forward displacement
+        Drive crawl = new Drive();
+        crawl.hasAlt = false;
+        crawl.hAcc = 4f;
+        crawl.sAcc = 0.35f;
+        assertEquals(0, crawl.fix(0, 0f).displayKmh);
+        GpsSpeedEstimator.Estimate e = null;
+        for (int t = 1; t <= 4; t++) {
+            crawl.advance(mps(5.0), 1.0);
+            e = crawl.fix(t, mps(5.0));
+        }
+        assertTrue("5 km/h crawl should unclamp within 4 s: " + e.speedKmh, e.speedKmh >= 4.0f && e.displayKmh >= 4);
+
+        // 2. Brisk launch at 18 km/h from standstill unclamps immediately once moved >= 2.5 m
+        Drive brisk = new Drive();
+        brisk.hasAlt = false;
+        brisk.hAcc = 4f;
+        brisk.sAcc = 0.35f;
+        assertEquals(0, brisk.fix(0, 0f).displayKmh);
+        brisk.advance(mps(18.0), 1.0); // 5.0 m displaced
+        e = brisk.fix(1, mps(18.0));
+        assertTrue("brisk launch should unclamp on first moving fix: " + e.speedKmh, e.displayKmh >= 16);
+    }
+
+    @Test public void stoppingAtRedLightWithNoisyDopplerFloorClampsToZero() {
+        Drive d = new Drive();
+        d.hasAlt = false;
+        d.hAcc = 5f;
+        for (int t = 0; t < 8; t++) {
+            if (t > 0) d.advance(mps(40), 1.0);
+            d.fix(t, mps(40));
+        }
+        // Brake to a stop, then GPS position stops moving while Doppler floor hovers at noisy 2.4 km/h
+        d.advance(mps(15), 1.0);
+        d.fix(8, mps(15));
+        d.advance(mps(3), 1.0);
+        d.fix(9, mps(3));
+        GpsSpeedEstimator.Estimate e = null;
+        for (int t = 10; t <= 13; t++) {
+            d.advance(0.15, 1.0); // negligible jitter
+            e = d.fix(t, mps(2.4));
+        }
+        assertEquals("stopped car with noisy 2.4 km/h Doppler floor must clamp to 0", 0, e.displayKmh);
+        assertEquals(0f, e.speedKmh, 0f);
+    }
+
+    @Test public void redLightOscillatingGpsJitterWithNoisyDopplerClampsToZeroAndRealCrawlStaysMoving() {
+        // 1. Oscillating +-1.4 m GPS jitter at a red light (fix-to-fix step > 1.5 m!) with 2.8 km/h Doppler noise
+        Drive stopped = new Drive();
+        stopped.hasAlt = false;
+        stopped.hAcc = 6f;
+        for (int t = 0; t < 6; t++) {
+            if (t > 0) stopped.advance(mps(35), 1.0);
+            stopped.fix(t, mps(35));
+        }
+        stopped.advance(mps(10), 1.0);
+        stopped.fix(6, mps(10));
+        double stopBase = stopped.metres;
+        double[] osc = {0.0, 1.3, -1.2, 1.4, -1.0, 0.8};
+        GpsSpeedEstimator.Estimate e = null;
+        for (int i = 0; i < osc.length; i++) {
+            stopped.metres = stopBase + osc[i];
+            e = stopped.fix(7 + i, mps(2.8));
+        }
+        assertEquals("oscillating red-light jitter must still clamp to 0", 0, e.displayKmh);
+        assertEquals(0f, e.speedKmh, 0f);
+
+        // 2. Genuine 3.6 km/h (1.0 m/s) monotonic traffic crawl must stay moving
+        Drive crawl = new Drive();
+        crawl.hasAlt = false;
+        crawl.hAcc = 6f;
+        for (int t = 0; t < 5; t++) {
+            if (t > 0) crawl.advance(mps(25), 1.0);
+            crawl.fix(t, mps(25));
+        }
+        crawl.advance(mps(14), 1.0);
+        crawl.fix(5, mps(14));
+        crawl.advance(mps(7), 1.0);
+        crawl.fix(6, mps(7));
+        for (int t = 7; t <= 14; t++) {
+            crawl.advance(mps(3.6), 1.0); // 1.0 m/s forward every second
+            e = crawl.fix(t, mps(3.6));
+        }
+        assertTrue("genuine 3.6 km/h crawl must stay moving: " + e.speedKmh, e.speedKmh >= 3.0f && e.displayKmh >= 3);
+    }
+
+    @Test public void driving60KmhWithInflatedSpeedAccuracyNeverStaysZero() {
+        // Android 10 head unit GNSS HALs can report inflated speedAccuracyMps (e.g. 15 m/s).
+        // Driving at 60 km/h (16.7 m/s) must still unclamp immediately, never staying stuck at 0 km/h!
+        Drive d = new Drive();
+        d.hasAlt = false;
+        d.hAcc = 6f;
+        d.sAcc = 15f;
+        assertEquals(0, d.fix(0, 0f).displayKmh);
+        GpsSpeedEstimator.Estimate e = null;
+        for (int t = 1; t <= 4; t++) {
+            d.advance(mps(60), 1.0);
+            e = d.fix(t, mps(60));
+        }
+        assertTrue("must unclamp at 60 km/h despite bogus 15 m/s speedAccuracy: " + e.speedKmh,
+                e.valid && e.displayKmh >= 55 && e.displayKmh <= 65);
+    }
+
+    @Test public void driving60KmhWithPoorAccuracyAndDisplacementRecoversAndStaysMoving() {
+        // 1. From standstill with poor hAcc=35 m, genuine 60 km/h displacement (>70 m) must unclamp instead of sticking at 0.
+        Drive d = new Drive();
+        d.hasAlt = false;
+        d.hAcc = 35f;
+        assertEquals(0, d.fix(0, 0f).displayKmh);
+        GpsSpeedEstimator.Estimate e = null;
+        for (int t = 1; t <= 8; t++) {
+            d.advance(mps(60), 1.0);
+            e = d.fix(t, mps(60));
+        }
+        assertTrue("real 60 km/h motion with hAcc=35 m must unclamp once displacement proves movement: " + e.speedKmh,
+                e.valid && e.displayKmh >= 55);
+
+        // 2. While already cruising at 60 km/h, a 6-second accuracy dip to 32 m must keep speed valid (not drop to parked).
+        Drive dip = new Drive();
+        dip.hasAlt = false;
+        dip.hAcc = 5f;
+        for (int t = 0; t < 5; t++) {
+            if (t > 0) dip.advance(mps(60), 1.0);
+            dip.fix(t, mps(60));
+        }
+        dip.hAcc = 32f;
+        for (int t = 5; t <= 10; t++) {
+            dip.advance(mps(60), 1.0);
+            e = dip.fix(t, mps(60));
+            assertTrue("mid-drive hAcc=32 m must remain valid at t=" + t, e.valid && e.displayKmh >= 55);
+        }
+    }
+
+    @Test public void backwardClockJumpRecoversCleanly() {
+        Drive d = new Drive();
+        d.hasAlt = false;
+        d.fix(100, 0f);
+        // Simulate GNSS clock resetting backward by 60 s
+        GpsSpeedEstimator.Estimate e = null;
+        for (int t = 0; t < 4; t++) {
+            if (t > 0) d.advance(mps(60), 1.0);
+            e = d.fix(t, mps(60));
+        }
+        assertTrue("must recover after backward clock jump: " + e.speedKmh, e.valid && e.displayKmh >= 55);
+    }
+
+    @Test public void nanSpeedAccuracyNeverPoisonsKalman() {
+        Drive d = new Drive();
+        d.hasAlt = false;
+        d.hAcc = 5f;
+        d.sAcc = Float.NaN;
+        assertEquals(0, d.fix(0, 0f).displayKmh);
+        GpsSpeedEstimator.Estimate e = null;
+        for (int t = 1; t <= 4; t++) {
+            d.advance(mps(60), 1.0);
+            e = d.fix(t, mps(60));
+        }
+        assertTrue("60 km/h with NaN speedAccuracyMps must produce finite speed: " + e.speedKmh,
+                e.valid && Float.isFinite(e.speedKmh) && e.displayKmh >= 55);
+    }
+
+    @Test public void sixtyKmhWithBrokenZeroDopplerFallsBackToPositionDelta() {
+        Drive d = new Drive();
+        d.hasAlt = false;
+        d.hAcc = 4f;
+        d.hasSpeed = true;
+        assertEquals(0, d.fix(0, 0f).displayKmh);
+        GpsSpeedEstimator.Estimate e = null;
+        for (int t = 1; t <= 6; t++) {
+            d.advance(mps(60), 1.0);
+            e = d.fix(t, 0f); // broken HAL reports hasSpeed=true, speed=0 while position advances at 60 km/h
+        }
+        assertTrue("60 km/h with broken speed=0 must fall back to pos-delta: " + e.speedKmh,
+                e.valid && e.displayKmh >= 50);
+        assertEquals(GpsSpeedEstimator.Source.GPS_POS_DELTA, e.source);
+    }
 }

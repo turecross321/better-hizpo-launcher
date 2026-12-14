@@ -326,6 +326,7 @@ class VolumeOverlay {
     }
 
     private void show(int type, int value, int max, boolean night) {
+        if (!Settings.canDrawOverlays(context)) return;
         kind = type;
         handler.removeCallbacks(remove);
         if (view == null) {

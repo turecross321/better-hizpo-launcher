@@ -837,4 +837,316 @@ public class CarTrackTest {
         boolean openAfterConfirm = gate.step(dt, !track.hardUncertain(), WallGate.trackLagOk(track), 2f);
         assertTrue("2nd confirming divergent fix must close gate immediately", !openAfterConfirm);
     }
+
+    @Test public void stationaryNoisyFixesDoNotCreepOrJumpToParallelRoad() {
+        RoadGraph g = graph(
+                new RoadGraph.Line(new float[]{0, -100, 0, 500}, MvtDecoder.CLS_PRIMARY, false, false, false, false, "Highway", ""),
+                new RoadGraph.Line(new float[]{10, -100, 10, 500}, MvtDecoder.CLS_SERVICE, false, false, false, false, "Frontage", ""));
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        float dt = 1f / 60f;
+        for (int f = 0; f < 60 * 4; f++) {
+            long now = 10_000L + Math.round(f * dt * 1000f);
+            if (f % 60 == 0) track.onFix(ORIGIN, ORIGIN + f * 10f * dt, 0f, true, 4f, 10f, now - 100);
+            track.step(now, dt, 10f);
+        }
+        // Come to a full stop
+        for (int f = 0; f < 60 * 3; f++) {
+            track.step(20_000L + Math.round(f * dt * 1000f), dt, 0f);
+        }
+        RoadGraph.Edge stoppedEdge = track.edge();
+        double stoppedX = track.xm(), stoppedY = track.ym();
+        // Feed 10 seconds of noisy stationary GPS fixes drifting toward frontage road with 1.2 m/s raw speed noise
+        for (int sec = 0; sec < 10; sec++) {
+            long now = 30_000L + sec * 1000L;
+            track.onFix(ORIGIN + 7.5, stoppedY + (sec % 2 == 0 ? 4.0 : -3.0), 15f, false, 8f, 1.2f, now - 100);
+            for (int f = 0; f < 60; f++) track.step(now + Math.round(f * dt * 1000f), dt, 0f);
+        }
+        assertEquals("must remain on Highway while stopped", stoppedEdge, track.edge());
+        assertEquals("must not jump laterally while stopped", stoppedX, track.xm(), 0.05);
+        assertEquals("must not creep longitudinally while stopped", stoppedY, track.ym(), 0.05);
+    }
+
+    @Test public void freeDriveStaysOnMainRoadDespiteCorrelatedDriftTowardParallelRoad() {
+        // Primary road at x=0, parallel minor street at x=10 m (10 m separation)
+        RoadGraph g = graph(
+                new RoadGraph.Line(new float[]{0, -100, 0, 800}, MvtDecoder.CLS_PRIMARY, false, false, false, false, "Main", ""),
+                new RoadGraph.Line(new float[]{10, -100, 10, 800}, MvtDecoder.CLS_MINOR, false, false, false, false, "Parallel", ""));
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        float v = 12f, dt = 1f / 60f;
+        for (int f = 0; f < 60 * 14; f++) {
+            float t = f * dt;
+            long now = 10_000L + Math.round(t * 1000f);
+            if (f % 60 == 0) {
+                // 3 s correlated 7 m drift east (closer to Parallel at x=10 than Main at x=0) with 8 m GPS accuracy
+                double biasX = (t >= 5f && t <= 8f) ? 7.0 : 1.0;
+                track.onFix(ORIGIN + biasX, ORIGIN + 20.0 + v * t, 0f, true, 8f, v, now - 100);
+            }
+            track.step(now, dt, v);
+            if (t > 2f) {
+                assertEquals("free-drive must not jump onto parallel street at t=" + t, "Main", track.edge().name);
+            }
+        }
+        assertEquals("remains on Main x=0", 0.0, track.xm() - ORIGIN, 0.8);
+    }
+
+    @Test public void snapshotRebuildWithSplitEdgeKeepsCarOnMainRoadInsteadOfParallelRoad() {
+        RoadGraph g1 = graph(
+                street("Main", 0, -200, 0, 400),
+                street("Parallel", 8, -200, 8, 400));
+        // Second snapshot shifted +100 m north AND Main is split at a newly loaded T-junction (changes midpoint & length!)
+        RoadGraph g2 = graph(
+                street("Main", 0, -300, 0, 20),
+                street("Main", 0, 20, 0, 300),
+                street("Side", 0, 20, -150, 20),
+                street("Parallel", 8, -300, 8, 300));
+        CarTrack track = new CarTrack();
+        track.setGraph(g1, ORIGIN, ORIGIN, 1.0);
+        float v = 10f, dt = 1f / 60f;
+        for (int f = 0; f < 60 * 6; f++) {
+            long now = 10_000L + Math.round(f * dt * 1000f);
+            if (f % 60 == 0) track.onFix(ORIGIN, ORIGIN + f * v * dt, 0f, true, 4f, v, now - 100);
+            track.step(now, dt, v);
+        }
+        assertEquals("Main", track.edge().name);
+        track.setGraph(g2, ORIGIN, ORIGIN + 100.0, 1.0);
+        assertNotNull(track.edge());
+        assertEquals("must stay on split Main edge across rebuild", "Main", track.edge().name);
+        assertTrue("must not trigger uncertain correction on split Main edge", !track.uncertain());
+    }
+
+    @Test public void doesNotTakeEarlierSideStreetWhenPredictedExitIsFurtherAhead() {
+        // Main north: right side street at y=200, left street at y=215, real predicted right turn at y=250 (2 hops away)
+        RoadGraph g = graph(
+                street("Main", 0, 0, 0, 200),
+                street("Main", 0, 200, 0, 215),
+                street("Main", 0, 215, 0, 250),
+                street("Main", 0, 250, 0, 500),
+                street("EarlySide", 0, 200, 200, 200),
+                street("MidLeft", 0, 215, -200, 215),
+                street("RealTurn", 0, 250, 250, 250));
+        RoadGraph.Edge earlySide = findEdge(g, "EarlySide", 0f, 200f, Float.NaN);
+        RoadGraph.Edge realTurn = findEdge(g, "RealTurn", 0f, 250f, Float.NaN);
+        assertNotNull(earlySide);
+        assertNotNull(realTurn);
+
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        track.setPredictedExit(realTurn);
+        // Even if raw intentDist is off by 30 m (inside +-22 m of EarlySide at y=200), predictedExitEdge must win!
+        track.setIntent(1, 65f); // from y=150 -> aims near y=215 (15 m from EarlySide!)
+
+        float v = 10f, dt = 1f / 60f;
+        float[] route = {0, 150, 0, 250, 250, 250};
+        float[] pt = new float[2], ahead = new float[2];
+        for (int f = 0; f < 60 * 18; f++) {
+            float t = f * dt;
+            long now = 10_000L + Math.round(t * 1000f);
+            float d = v * t;
+            RoadGraph.pointAt(route, d, pt);
+            RoadGraph.pointAt(route, d + 3f, ahead);
+            if (f % 60 == 0) {
+                float hdg = RoadGraph.bearing(ahead[0] - pt[0], ahead[1] - pt[1]);
+                track.onFix(ORIGIN + pt[0], ORIGIN + pt[1], hdg, true, 4f, v, now - 100);
+            }
+            track.step(now, dt, v);
+            assertTrue("must never take earlier side street at t=" + t, track.edge() != earlySide);
+        }
+        assertEquals("ended on RealTurn", realTurn, track.edge());
+        assertTrue("moved east on RealTurn: x=" + (track.xm() - ORIGIN), track.xm() - ORIGIN > 50.0);
+    }
+
+    @Test public void multiHopDeferPreventsPrematureRawIntentTurnAtEarlierSideStreet() {
+        // Right side street at y=200, intermediate left T-junction at y=212, actual right turn at y=220
+        RoadGraph g = graph(
+                street("Main", 0, 0, 0, 200),
+                street("Main", 0, 200, 0, 212),
+                street("Main", 0, 212, 0, 220),
+                street("Main", 0, 220, 0, 500),
+                street("EarlySide", 0, 200, 200, 200),
+                street("MidLeft", 0, 212, -200, 212),
+                street("RealTurn", 0, 220, 250, 220));
+        RoadGraph.Edge earlySide = findEdge(g, "EarlySide", 0f, 200f, Float.NaN);
+        RoadGraph.Edge realTurn = findEdge(g, "RealTurn", 0f, 220f, Float.NaN);
+        assertNotNull(earlySide);
+        assertNotNull(realTurn);
+
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        track.setIntent(1, 70f); // starts at y=150 -> real turn at y=220 (EarlySide at y=200 is 20 m short, inside 22 m!)
+
+        float v = 10f, dt = 1f / 60f;
+        float[] route = {0, 150, 0, 220, 250, 220};
+        float[] pt = new float[2], ahead = new float[2];
+        for (int f = 0; f < 60 * 14; f++) {
+            float t = f * dt;
+            long now = 10_000L + Math.round(t * 1000f);
+            float d = v * t;
+            RoadGraph.pointAt(route, d, pt);
+            RoadGraph.pointAt(route, d + 3f, ahead);
+            if (f % 60 == 0) {
+                float hdg = RoadGraph.bearing(ahead[0] - pt[0], ahead[1] - pt[1]);
+                track.onFix(ORIGIN + pt[0], ORIGIN + pt[1], hdg, true, 4f, v, now - 100);
+            }
+            track.step(now, dt, v);
+            assertTrue("must defer past EarlySide across intermediate node at t=" + t, track.edge() != earlySide);
+        }
+        assertEquals("ended on RealTurn", realTurn, track.edge());
+    }
+
+    @Test public void singleNoisyFixBeforeForkDoesNotSnapOntoTurningBranchWhileHeadingStraight() {
+        // Straight north Main with a 35-deg right branch leaving at y=200
+        float bx = (float) (200 * Math.sin(Math.toRadians(35)));
+        float by = 200f + (float) (200 * Math.cos(Math.toRadians(35)));
+        RoadGraph g = graph(
+                street("Main", 0, 0, 0, 200),
+                street("Main", 0, 200, 0, 500),
+                street("Branch", 0, 200, bx, by));
+        RoadGraph.Edge branch = findEdge(g, "Branch", 0f, 200f, Float.NaN);
+        assertNotNull(branch);
+
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        float v = 10f, dt = 1f / 60f;
+        for (int f = 0; f < 60 * 5; f++) {
+            long now = 10_000L + Math.round(f * dt * 1000f);
+            if (f % 60 == 0) track.onFix(ORIGIN, ORIGIN + 130.0 + f * v * dt, 0f, true, 4f, v, now - 100);
+            track.step(now, dt, v);
+        }
+        // Car is ~15-20 m before fork at y=200; single noisy fix drifts east near branch mouth while heading straight
+        track.onFix(ORIGIN + 5.5, ORIGIN + 202.0, 5f, true, 5f, v, 15_500L);
+        track.step(15_600L, dt, v);
+        assertTrue("single noisy fix while heading straight must not snap onto turning branch", track.edge() != branch);
+    }
+
+    @Test public void parallelFrontageSharingUpstreamJunctionDoesNotSnapOnDriftFarPastNode() {
+        // Main road and parallel frontage road both leave node (0, 0) and run parallel 9 m apart for 400 m
+        RoadGraph g = graph(
+                new RoadGraph.Line(new float[]{0, -100, 0, 0}, MvtDecoder.CLS_PRIMARY, false, false, false, false, "Main", ""),
+                new RoadGraph.Line(new float[]{0, 0, 0, 400}, MvtDecoder.CLS_PRIMARY, false, false, false, false, "Main", ""),
+                new RoadGraph.Line(new float[]{0, 0, 9, 15, 9, 400}, MvtDecoder.CLS_MINOR, false, false, false, false, "Frontage", ""));
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        float v = 12f, dt = 1f / 60f;
+        for (int f = 0; f < 60 * 14; f++) {
+            float t = f * dt;
+            long now = 10_000L + Math.round(t * 1000f);
+            if (f % 60 == 0) {
+                // Past y=100 (well past node (0,0)), 2 s drift toward parallel Frontage road
+                double biasX = (t >= 9f && t <= 11f) ? 6.5 : 0.0;
+                track.onFix(ORIGIN + biasX, ORIGIN - 30.0 + v * t, 0f, true, 7f, v, now - 100);
+            }
+            track.step(now, dt, v);
+            if (t > 4f) {
+                assertEquals("shared-node parallel frontage must not steal car at t=" + t, "Main", track.edge().name);
+            }
+        }
+    }
+
+    @Test public void curvedMainRoadAtAmbiguousRampForkStaysOnMainRoad() {
+        // Main curves 18 deg left while an off-ramp goes straight (0 deg): continuation is AMBIGUOUS,
+        // so CarTrack must prefer the same-name main road over the ramp.
+        float mx = (float) (250 * Math.sin(Math.toRadians(-18)));
+        float my = 100f + (float) (250 * Math.cos(Math.toRadians(-18)));
+        RoadGraph g = graph(
+                new RoadGraph.Line(new float[]{0, -100, 0, 100}, MvtDecoder.CLS_PRIMARY, true, false, false, false, "Highway", ""),
+                new RoadGraph.Line(new float[]{0, 100, mx, my}, MvtDecoder.CLS_PRIMARY, true, false, false, false, "Highway", ""),
+                new RoadGraph.Line(new float[]{0, 100, 0, 350}, MvtDecoder.CLS_PRIMARY, true, true, false, false, "ExitRamp", ""));
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        float v = 15f, dt = 1f / 60f;
+        for (int f = 0; f < 60 * 8; f++) {
+            long now = 10_000L + Math.round(f * dt * 1000f);
+            if (f % 60 == 0 && f < 60 * 6) {
+                track.onFix(ORIGIN, ORIGIN + 10.0 + f * v * dt, 0f, true, 4f, v, now - 100);
+            }
+            track.step(now, dt, v);
+        }
+        assertEquals("must stay on Highway instead of straight off-ramp", "Highway", track.edge().name);
+    }
+
+    @Test public void freeDriveStaysOnSameClassParallelRoadUnderSteadyLateralBias() {
+        // Two same-class CLS_MINOR parallel roads 12 m apart; steady 8 m lateral GPS bias with 8 m accuracy
+        RoadGraph g = graph(
+                street("Main", 0, -100, 0, 800),
+                street("SideParallel", 12, -100, 12, 800));
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        float v = 12f, dt = 1f / 60f;
+        for (int f = 0; f < 60 * 14; f++) {
+            float t = f * dt;
+            long now = 10_000L + Math.round(t * 1000f);
+            if (f % 60 == 0) {
+                double biasX = (t >= 3f && t <= 12f) ? 8.0 : 0.0;
+                track.onFix(ORIGIN + biasX, ORIGIN + 20.0 + v * t, 0f, true, 8f, v, now - 100);
+            }
+            track.step(now, dt, v);
+            if (t > 2f) {
+                assertEquals("must stay on Main under 8 m bias with 8 m accuracy at t=" + t, "Main", track.edge().name);
+            }
+        }
+    }
+
+    @Test public void unverifiedIntentDoesNotTurnIntoEarlyUnnamedServiceDriveway() {
+        RoadGraph g = graph(
+                street("Main", 0, 0, 0, 190),
+                street("Main", 0, 190, 0, 210),
+                street("Main", 0, 210, 0, 500),
+                new RoadGraph.Line(new float[]{0, 190, 120, 190}, MvtDecoder.CLS_SERVICE, false, false, false, false, "", ""),
+                street("RealTurn", 0, 210, 250, 210));
+        RoadGraph.Edge realTurn = findEdge(g, "RealTurn", 0f, 210f, Float.NaN);
+        assertNotNull(realTurn);
+
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        track.setIntent(1, 60f); // starts at y=150 -> RealTurn at y=210 (unnamed service driveway at y=190)
+        float v = 10f, dt = 1f / 60f;
+        float[] route = {0, 150, 0, 210, 250, 210};
+        float[] pt = new float[2], ahead = new float[2];
+        for (int f = 0; f < 60 * 12; f++) {
+            float t = f * dt;
+            long now = 10_000L + Math.round(t * 1000f);
+            RoadGraph.pointAt(route, v * t, pt);
+            RoadGraph.pointAt(route, v * t + 3f, ahead);
+            if (f % 60 == 0) {
+                float hdg = RoadGraph.bearing(ahead[0] - pt[0], ahead[1] - pt[1]);
+                track.onFix(ORIGIN + pt[0], ORIGIN + pt[1], hdg, true, 4f, v, now - 100);
+            }
+            track.step(now, dt, v);
+            if (track.edge() != null) {
+                assertTrue("must not turn into unnamed service driveway at t=" + t,
+                        track.edge().roadClass != MvtDecoder.CLS_SERVICE);
+            }
+        }
+        assertEquals("ended on RealTurn", realTurn, track.edge());
+    }
+
+    @Test public void shallowForkMissedTurnRecoversOntoStraightRoad() {
+        // 18-deg right fork at y=100; driver misses fork and drives straight north
+        float fx = (float) (300 * Math.sin(Math.toRadians(18)));
+        float fy = 100f + (float) (300 * Math.cos(Math.toRadians(18)));
+        RoadGraph g = graph(
+                street("Main", 0, 0, 0, 100),
+                street("Main", 0, 100, 0, 500),
+                street("Fork", 0, 100, fx, fy));
+        RoadGraph.Edge fork = findEdge(g, "Fork", 0f, 100f, Float.NaN);
+        RoadGraph.Edge straight = findEdge(g, "Main", 0f, 100f, 500f);
+        assertNotNull(fork);
+        assertNotNull(straight);
+
+        CarTrack track = new CarTrack();
+        track.setGraph(g, ORIGIN, ORIGIN, 1.0);
+        track.setPredictedExit(fork);
+        float v = 12f, dt = 1f / 60f;
+        for (int f = 0; f < 60 * 14; f++) {
+            float t = f * dt;
+            long now = 10_000L + Math.round(t * 1000f);
+            if (f % 60 == 0) {
+                track.onFix(ORIGIN, ORIGIN + 50.0 + v * t, 0f, true, 4f, v, now - 100);
+            }
+            track.step(now, dt, v);
+        }
+        assertEquals("must recover onto Main straight after driving >20 m off shallow 18-deg fork", straight, track.edge());
+    }
 }

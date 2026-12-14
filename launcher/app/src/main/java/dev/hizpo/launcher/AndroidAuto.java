@@ -196,6 +196,16 @@ final class AndroidAuto {
         return how.isEmpty() ? title(mode) : title(mode) + " · " + how;
     }
 
+    /** Negotiated AAP video width matching {@code dev.hizpo.aa.protocol.ServiceDiscovery#videoWidth}. */
+    static int videoWidth(int res) {
+        return res == 1 ? 800 : (res == 3 ? 1920 : 1280);
+    }
+
+    /** Negotiated AAP video height matching {@code dev.hizpo.aa.protocol.ServiceDiscovery#videoHeight}. */
+    static int videoHeight(int res) {
+        return res == 1 ? 480 : (res == 3 ? 1080 : 720);
+    }
+
     private static java.lang.reflect.Method getProperty;
 
     @SuppressLint("PrivateApi")

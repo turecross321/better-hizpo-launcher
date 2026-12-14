@@ -2,8 +2,10 @@ package dev.hizpo.aa.zbt;
 
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 
 import dev.hizpo.aa.ProtoWire;
 
@@ -30,55 +32,127 @@ public final class AaWifiBootstrap {
             5210, 5250, 5290, 5760, 5800
     };
 
-    private final ZbtClient zbt;
+    private static final int MAX_RFCOMM_PROTO_LEN = 8192;
+
+    interface RfcommSender {
+        void sendRfcomm(byte[] data);
+    }
+
+    private final RfcommSender sender;
     private final int tcpPort;
+    private final ByteArrayOutputStream rxBuf = new ByteArrayOutputStream(256);
     private SoftApController.ApInfo apInfo;
     private boolean active;
+    private boolean pendingInfoReq;
+    private boolean pendingVerResp;
 
     public AaWifiBootstrap(ZbtClient zbt, int tcpPort) {
-        this.zbt = zbt;
+        this(zbt::sendRfcomm, tcpPort);
+    }
+
+    AaWifiBootstrap(RfcommSender sender, int tcpPort) {
+        this.sender = sender;
         this.tcpPort = tcpPort;
     }
 
     public synchronized void start(SoftApController.ApInfo ap) {
         this.apInfo = ap;
         this.active = true;
-        sendVersionRequest();
+        if (pendingVerResp) {
+            pendingVerResp = false;
+            Log.i(TAG, "Fulfilling queued WifiVersionResponse -> sending WifiStartRequest");
+            sendStartRequest();
+        } else {
+            sendVersionRequest();
+        }
+        if (pendingInfoReq) {
+            pendingInfoReq = false;
+            Log.i(TAG, "Fulfilling queued WifiInfoRequest -> sending credentials");
+            sendInfoResponse();
+        }
     }
 
     public synchronized void reset() {
         this.active = false;
         this.apInfo = null;
+        this.pendingInfoReq = false;
+        this.pendingVerResp = false;
+        this.rxBuf.reset();
     }
 
     public synchronized void onRfcommData(byte[] raw) {
-        if (!active || raw == null || raw.length < 4) return;
-        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN);
-        int protoLen = bb.getShort() & 0xffff;
-        int msgId = bb.getShort() & 0xffff;
-        if (protoLen > raw.length - 4) return;
-        byte[] proto = new byte[protoLen];
-        bb.get(proto);
+        if (raw == null || raw.length == 0) return;
+        rxBuf.write(raw, 0, raw.length);
+        byte[] buf = rxBuf.toByteArray();
+        int off = 0;
+        while (buf.length - off >= 4) {
+            int protoLen = ((buf[off] & 0xff) << 8) | (buf[off + 1] & 0xff);
+            int msgId = ((buf[off + 2] & 0xff) << 8) | (buf[off + 3] & 0xff);
+            if (protoLen > MAX_RFCOMM_PROTO_LEN) {
+                Log.w(TAG, "Corrupt RFCOMM protoLen=" + protoLen + " msg=" + msgId + ", resetting buffer");
+                rxBuf.reset();
+                return;
+            }
+            if (buf.length - off < 4 + protoLen) {
+                break; // wait for remaining bytes of fragmented RFCOMM frame
+            }
+            byte[] proto = Arrays.copyOfRange(buf, off + 4, off + 4 + protoLen);
+            off += 4 + protoLen;
+            handleRfcommMsg(msgId, proto);
+        }
+        rxBuf.reset();
+        if (off < buf.length) {
+            rxBuf.write(buf, off, buf.length - off);
+        }
+    }
 
-        switch (msgId) {
-            case RFCOMM_WIFI_VER_RESP:
-                Log.i(TAG, "WifiVersionResponse received");
-                sendStartRequest();
-                break;
-            case RFCOMM_WIFI_START_RESP:
-                Log.i(TAG, "WifiStartResponse received");
-                break;
-            case RFCOMM_WIFI_INFO_REQ:
+    private void handleRfcommMsg(int msgId, byte[] proto) {
+        if (msgId == RFCOMM_WIFI_INFO_REQ) {
+            if (active && apInfo != null) {
                 Log.i(TAG, "WifiInfoRequest received -> sending credentials");
                 sendInfoResponse();
+            } else {
+                Log.i(TAG, "WifiInfoRequest received before SoftAP ready -> queuing");
+                pendingInfoReq = true;
+            }
+            return;
+        }
+        if (msgId == RFCOMM_WIFI_VER_RESP) {
+            if (active && apInfo != null) {
+                Log.i(TAG, "WifiVersionResponse received -> sending WifiStartRequest");
+                sendStartRequest();
+            } else {
+                Log.i(TAG, "WifiVersionResponse received before SoftAP ready -> queuing");
+                pendingVerResp = true;
+            }
+            return;
+        }
+        if (!active) return;
+
+        switch (msgId) {
+            case RFCOMM_WIFI_START_RESP:
+                Log.i(TAG, "WifiStartResponse received status=" + parseFirstVarint(proto));
                 break;
             case RFCOMM_WIFI_CONN_STATUS:
-                Log.i(TAG, "WifiConnectStatus received");
+                Log.i(TAG, "WifiConnectStatus received status=" + parseFirstVarint(proto));
                 break;
             default:
-                Log.d(TAG, "Unknown RFCOMM msg=" + msgId + " len=" + protoLen);
+                Log.d(TAG, "Unknown RFCOMM msg=" + msgId + " len=" + proto.length);
                 break;
         }
+    }
+
+    private static int parseFirstVarint(byte[] proto) {
+        ProtoWire.Reader r = new ProtoWire.Reader(proto);
+        while (r.hasRemaining()) {
+            int tag = r.readTag();
+            if ((tag >>> 3) == 1 && (tag & 7) == ProtoWire.WIRE_VARINT) {
+                return (int) r.readVarint();
+            } else if (!r.skip(tag & 7)) {
+                break;
+            }
+        }
+        return -1;
     }
 
     private void sendVersionRequest() {
@@ -101,11 +175,13 @@ public final class AaWifiBootstrap {
 
     private void sendInfoResponse() {
         if (apInfo == null) return;
+        boolean hasPassword = apInfo.password != null && !apInfo.password.isEmpty();
         byte[] p = new ProtoWire.Writer(96)
                 .stringField(1, apInfo.ssid)
-                .stringField(2, apInfo.password)
+                .stringField(2, hasPassword ? apInfo.password : "")
                 .stringField(3, apInfo.bssid)
-                .varintField(4, 5) // WPA2_PERSONAL
+                .varintField(4, hasPassword ? 5 : 1) // 5 = WPA2_PERSONAL, 1 = OPEN
+                .varintField(5, apInfo.dynamic ? 1 : 0) // 0 = STATIC, 1 = DYNAMIC
                 .toByteArray();
         sendRfcommMsg(RFCOMM_WIFI_INFO_RESP, p);
     }
@@ -116,6 +192,6 @@ public final class AaWifiBootstrap {
         bb.putShort((short) proto.length);
         bb.putShort((short) msgId);
         System.arraycopy(proto, 0, pkt, 4, proto.length);
-        zbt.sendRfcomm(pkt);
+        sender.sendRfcomm(pkt);
     }
 }
