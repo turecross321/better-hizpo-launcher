@@ -15,15 +15,13 @@ final class ReversePill extends View implements Theme.Themed {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int width;
     private int red;
+    private boolean shown;
 
     ReversePill(Context c) {
         super(c);
         r.setTextAlign(Paint.Align.CENTER);
         width = 44 + Math.round(word.measureText("REVERSE")) + 16;
         setContentDescription("Reverse gear");
-        setAlpha(0f);
-        setScaleX(.92f);
-        setScaleY(.92f);
         setVisibility(GONE);
         applyTheme(Theme.DAY);
     }
@@ -41,14 +39,10 @@ final class ReversePill extends View implements Theme.Themed {
     }
 
     void show(boolean on) {
-        animate().cancel();
-        if (on) {
-            setVisibility(VISIBLE);
-            animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(250).setInterpolator(Ui.OUT).withEndAction(null).start();
-        } else {
-            animate().alpha(0f).scaleX(.92f).scaleY(.92f).setDuration(250).setInterpolator(Ui.OUT)
-                    .withEndAction(() -> setVisibility(GONE)).start();
-        }
+        if (shown == on) return;
+        shown = on;
+        if (on) Ui.popIn(this, 250L);
+        else Ui.popOut(this, Ui.DUR_EXIT);
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {

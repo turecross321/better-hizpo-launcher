@@ -11,10 +11,6 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
-import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -123,49 +119,62 @@ class CarSource {
     }
 
     private void publishMedia() {
-        handler.post(() -> publish("media", nowPlaying.read()));
+        if (stopped || !handler.getLooper().getThread().isAlive()) return;
+        handler.post(() -> {
+            if (!stopped) publish("media", nowPlaying.read());
+        });
     }
 
+    private final Handler mainHandler = new Handler(android.os.Looper.getMainLooper());
+    private volatile boolean receiversRegistered;
+
     void start() {
-        IntentFilter filter = new IntentFilter();
-        filter.addAction("com.android.action.ACTION_BACKCAR_STATE_CHANGE");
-        filter.addAction("com.nwd.ACTION_ILL_STATE_CHANGE");
-        filter.addAction("com.bt.ACTION_AVRCP_MUSIC_ID3");
-        filter.addAction("com.bt.ACTION_AVRCP_RELEASE");
-        filter.addAction("com.nwd.action.send_media_play_info");
-        filter.addAction("com.nwd.action.ACTION_CHANGE_SOURCE");
-        filter.addAction("com.nwd.radio.service.ACTION_RADIO_STATE");
-        filter.addAction(AndroidAuto.ACTION_STATE);
-        context.registerReceiver(receiver, filter, null, handler);
-        try {
-            context.getContentResolver().registerContentObserver(
-                    Settings.System.getUriFor("key_bt_state"), false, btObserver);
-            context.getContentResolver().registerContentObserver(
-                    Settings.System.getUriFor("bt_phone_name"), false, btObserver);
-            context.getContentResolver().registerContentObserver(
-                    Settings.System.getUriFor("mcu_current_source"), false, radioSourceObserver);
-            context.getContentResolver().registerContentObserver(
-                    Settings.System.getUriFor("nwd_radio_state"), false, radioSourceObserver);
-        } catch (RuntimeException ignored) {}
-        // Broadcasts only report changes, so read where things stand now
-        publish("lights", setting("high_beam_state"));
-        publish("reverse", setting("mcu_backcar_state"));
-        publishBtAndPhone();
-        AndroidAuto.queryState(context);
-        startGps();
-        handler.post(pollLink);
+        handler.post(() -> {
+            if (stopped) return;
+            IntentFilter filter = new IntentFilter();
+            filter.addAction("com.android.action.ACTION_BACKCAR_STATE_CHANGE");
+            filter.addAction("com.nwd.ACTION_ILL_STATE_CHANGE");
+            filter.addAction("com.bt.ACTION_AVRCP_MUSIC_ID3");
+            filter.addAction("com.bt.ACTION_AVRCP_RELEASE");
+            filter.addAction("com.nwd.action.send_media_play_info");
+            filter.addAction("com.nwd.action.ACTION_CHANGE_SOURCE");
+            filter.addAction("com.nwd.radio.service.ACTION_RADIO_STATE");
+            filter.addAction(AndroidAuto.ACTION_STATE);
+            context.registerReceiver(receiver, filter, null, handler);
+            try {
+                context.getContentResolver().registerContentObserver(
+                        Settings.System.getUriFor("key_bt_state"), false, btObserver);
+                context.getContentResolver().registerContentObserver(
+                        Settings.System.getUriFor("bt_phone_name"), false, btObserver);
+                context.getContentResolver().registerContentObserver(
+                        Settings.System.getUriFor("mcu_current_source"), false, radioSourceObserver);
+                context.getContentResolver().registerContentObserver(
+                        Settings.System.getUriFor("nwd_radio_state"), false, radioSourceObserver);
+            } catch (RuntimeException ignored) {}
+            receiversRegistered = true;
+            if (stopped) return;
+            // Broadcasts only report changes, so read where things stand now
+            publish("lights", setting("high_beam_state"));
+            publish("reverse", setting("mcu_backcar_state"));
+            publishBtAndPhone();
+            AndroidAuto.queryState(context);
+            startGps();
+            handler.post(pollLink);
+        });
         new Thread(this::readLog, "logcat").start();
     }
 
     void stop() {
         stopped = true;
-        handler.removeCallbacks(pollLink);
+        handler.removeCallbacksAndMessages(null);
         pollThread.quitSafely();
         if (logcat != null) logcat.destroy();
-        try { context.unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) {}
-        try { context.getContentResolver().unregisterContentObserver(btObserver); } catch (RuntimeException ignored) {}
-        try { context.getContentResolver().unregisterContentObserver(radioSourceObserver); } catch (RuntimeException ignored) {}
-        context.getSystemService(LocationManager.class).removeUpdates(location);
+        if (receiversRegistered) {
+            try { context.unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) {}
+            try { context.getContentResolver().unregisterContentObserver(btObserver); } catch (RuntimeException ignored) {}
+            try { context.getContentResolver().unregisterContentObserver(radioSourceObserver); } catch (RuntimeException ignored) {}
+        }
+        try { context.getSystemService(LocationManager.class).removeUpdates(location); } catch (RuntimeException ignored) {}
     }
 
     void refreshLink() {
@@ -234,7 +243,7 @@ class CarSource {
             publishBtAndPhone();
             if (visible) {
                 publish("media", nowPlaying.read());
-                publish("wifi", String.valueOf(wifiStrength()));
+                publish("wifi", String.valueOf(DeviceControl.wifiStrength(context)));
                 publish("adb", adbEnabled() ? "1" : "0");
             }
             handler.removeCallbacks(this);
@@ -242,24 +251,9 @@ class CarSource {
         }
     };
 
-    /** 0 when not on a Wi-Fi network, else 1 (weak) to 4. */
-    private int wifiStrength() {
-        ConnectivityManager networks = context.getSystemService(ConnectivityManager.class);
-        for (Network network : networks.getAllNetworks()) {
-            NetworkCapabilities can = networks.getNetworkCapabilities(network);
-            if (can != null && can.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                int rssi = context.getSystemService(WifiManager.class).getConnectionInfo().getRssi();
-                return 1 + WifiManager.calculateSignalLevel(rssi, 4);
-            }
-        }
-        return 0;
-    }
-
-    /** Whether USB or wireless ADB debugging is turned on. */
+    /** Whether USB/wireless ADB debugging is genuinely active (matches Settings strictly). */
     private boolean adbEnabled() {
-        ContentResolver cr = context.getContentResolver();
-        return Settings.Global.getInt(cr, Settings.Global.ADB_ENABLED, 0) == 1
-                || Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1;
+        return DeviceControl.isAdbEnabled(context);
     }
 
     /** From the Bluetooth app if the phone is also paired and connected, else from the USB cable. */
@@ -318,14 +312,19 @@ class CarSource {
         }
     };
 
-    void startGps() {
-        if (gpsStarted || context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+    synchronized void startGps() {
+        if (stopped || gpsStarted || context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) return;
         try {
             LocationManager lm = context.getSystemService(LocationManager.class);
             Location last = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-            if (last != null && locationListener != null) locationListener.accept(last);
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, location);
+            if (last != null) {
+                mainHandler.post(() -> {
+                    java.util.function.Consumer<Location> ll = locationListener;
+                    if (!stopped && ll != null) ll.accept(last);
+                });
+            }
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, location, android.os.Looper.getMainLooper());
             gpsStarted = true;
         } catch (IllegalArgumentException e) {
             Log.w("206Home", "no GPS provider", e);

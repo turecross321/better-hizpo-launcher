@@ -16,20 +16,18 @@ public final class MicSource {
         default void onMicLevel(float level) {}
     }
 
-    private volatile boolean capturing;
-    private volatile AudioRecord activeRecord;
-    private Thread thread;
+    private AudioRecord activeRecord;
+    private volatile Thread thread;
 
     public synchronized void start(FrameSink sink) {
-        if (capturing) return;
-        capturing = true;
+        if (thread != null) return;
         thread = new Thread(() -> captureLoop(sink), "206MicCapture");
         thread.start();
     }
 
     public synchronized void stop() {
-        capturing = false;
         AudioRecord rec = activeRecord;
+        activeRecord = null;
         if (rec != null) {
             try { rec.stop(); } catch (IllegalStateException ignored) { }
         }
@@ -40,9 +38,10 @@ public final class MicSource {
     }
 
     private void captureLoop(FrameSink sink) {
-        int bufSize = Math.max(AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 2048);
+        Thread owner = Thread.currentThread();
         AudioRecord rec = null;
         try {
+            int bufSize = Math.max(AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), 2048);
             rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
             if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
@@ -54,12 +53,16 @@ public final class MicSource {
                 Log.w(TAG, "AudioRecord init failed");
                 return;
             }
-            activeRecord = rec;
-            rec.startRecording();
+            synchronized (this) {
+                if (thread != owner) return;
+                activeRecord = rec;
+                rec.startRecording();
+            }
             byte[] buf = new byte[1024];
             long lastLevelMs = 0L;
-            while (capturing) {
+            while (thread == owner) {
                 int n = rec.read(buf, 0, buf.length);
+                if (thread != owner || n < 0) break;
                 if (n > 0) {
                     sink.onMicPcm(buf, n);
                     long now = android.os.SystemClock.uptimeMillis();
@@ -76,10 +79,15 @@ public final class MicSource {
                     }
                 }
             }
-        } catch (SecurityException e) {
-            Log.w(TAG, "RECORD_AUDIO denied: " + e.getMessage());
+        } catch (SecurityException | IllegalStateException | IllegalArgumentException e) {
+            Log.w(TAG, "Microphone capture failed: " + e.getMessage());
         } finally {
-            activeRecord = null;
+            synchronized (this) {
+                if (thread == owner) {
+                    activeRecord = null;
+                    thread = null;
+                }
+            }
             if (rec != null) {
                 try { rec.stop(); } catch (IllegalStateException ignored) { }
                 try { rec.release(); } catch (IllegalStateException ignored) { }

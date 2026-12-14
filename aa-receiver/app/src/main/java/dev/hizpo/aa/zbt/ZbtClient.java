@@ -1,5 +1,6 @@
 package dev.hizpo.aa.zbt;
 
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.EOFException;
@@ -37,24 +38,36 @@ public final class ZbtClient {
 
     public interface Listener {
         default void onZbtConnected() {}
+        default void onZbtDisconnected() {}
+        default void onHfpLinkChanged() {}
         void onBtLinkChanged(boolean aaConnected, String localMac, String localName, String phoneMac, String phoneName);
         void onRfcommData(byte[] data);
     }
 
     private final Listener listener;
+    private final int port;
     private volatile boolean stopped;
     private volatile boolean enabled;
+    private volatile boolean reconnectImmediate;
     private volatile Socket activeSocket;
     private volatile OutputStream activeOut;
     private volatile boolean lastAaConnected;
+    private volatile long lastRxElapsedMs;
+    private volatile long lastLinkInfoElapsedMs;
+    private volatile long pendingProbeSinceMs;
     private final Object txLock = new Object();
-    private Thread thread;
+    private volatile Thread thread;
 
-    private String localMac = "00:88:00:A4:0E:10";
-    private String localName = "BC8-Android";
+    private volatile String localMac = "00:88:00:A4:0E:10";
+    private volatile String localName = "BC8-Android";
 
     public ZbtClient(Listener listener) {
+        this(listener, PORT);
+    }
+
+    ZbtClient(Listener listener, int port) {
         this.listener = listener;
+        this.port = port;
     }
 
     public synchronized void start(boolean enableAa) {
@@ -72,8 +85,44 @@ public final class ZbtClient {
         }
     }
 
+    public void rearm(boolean enableAa) {
+        this.enabled = enableAa;
+        if (activeOut != null) {
+            sendInit(enableAa);
+            requestLinkInfo();
+        } else {
+            forceReconnect();
+        }
+    }
+
+    public void forceReconnect() {
+        if (stopped) return;
+        reconnectImmediate = true;
+        Socket s = activeSocket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) { }
+        }
+        Thread t = thread;
+        if (t != null) t.interrupt();
+    }
+
     public boolean isConnected() {
         return activeOut != null;
+    }
+
+    public boolean isResponsive(long maxIdleMs) {
+        if (activeOut == null) return false;
+        long pendingSince = pendingProbeSinceMs;
+        if (pendingSince == 0L) return true;
+        return (elapsedMs() - pendingSince) <= maxIdleMs;
+    }
+
+    public boolean hasAnyRxSince(long sinceElapsedMs) {
+        return activeOut != null && lastRxElapsedMs >= sinceElapsedMs;
+    }
+
+    public boolean hasLinkInfoSince(long sinceElapsedMs) {
+        return activeOut != null && lastLinkInfoElapsedMs >= sinceElapsedMs;
     }
 
     public synchronized void stop() {
@@ -114,6 +163,7 @@ public final class ZbtClient {
     }
 
     public void requestLinkInfo() {
+        markProbeSent();
         byte[] p = new ProtoWire.Writer(8).varintField(1, MSG_LINK_INFO_REQ).toByteArray();
         sendFrame(MSG_LINK_INFO_REQ, p);
     }
@@ -126,7 +176,14 @@ public final class ZbtClient {
         return localMac;
     }
 
+    private void markProbeSent() {
+        if (activeOut != null && pendingProbeSinceMs == 0L) {
+            pendingProbeSinceMs = elapsedMs();
+        }
+    }
+
     private void sendInit(boolean enableAa) {
+        markProbeSent();
         byte[] p = new ProtoWire.Writer(16)
                 .varintField(1, MSG_INIT_REQ)
                 .varintField(2, enableAa ? 2 : 0) // 2 = Android Auto bitmask
@@ -150,12 +207,17 @@ public final class ZbtClient {
                 out.flush();
             } catch (IOException e) {
                 Log.w(TAG, "sendFrame 0x" + Integer.toHexString(msgId) + " failed: " + e);
+                if (!stopped) reconnectImmediate = true;
+                Socket s = activeSocket;
+                if (s != null) {
+                    try { s.close(); } catch (IOException ignored) { }
+                }
             }
         }
     }
 
     private void runLoop() {
-        long backoffMs = 1000L;
+        long backoffMs = 500L;
         byte[] hdrBytes = new byte[16];
         ByteBuffer hdrBuf = ByteBuffer.wrap(hdrBytes).order(ByteOrder.BIG_ENDIAN);
         while (!stopped) {
@@ -163,12 +225,19 @@ public final class ZbtClient {
             try {
                 sock = new Socket();
                 activeSocket = sock;
+                if (stopped) break;
                 sock.setTcpNoDelay(true);
-                sock.connect(new InetSocketAddress(HOST, PORT), 3000);
+                sock.setKeepAlive(true);
+                sock.connect(new InetSocketAddress(HOST, port), 3000);
                 synchronized (txLock) {
                     activeOut = sock.getOutputStream();
                 }
-                backoffMs = 1000L;
+                reconnectImmediate = false;
+                pendingProbeSinceMs = 0L;
+                // A TCP connect alone is not a reply to the wake watchdog.
+                lastRxElapsedMs = 0L;
+                lastLinkInfoElapsedMs = 0L;
+                backoffMs = 500L;
                 sendInit(enabled);
                 if (listener != null) listener.onZbtConnected();
 
@@ -183,30 +252,44 @@ public final class ZbtClient {
                     if (magic != MAGIC || len < 0 || len > 1024 * 1024) break;
                     byte[] payload = new byte[len];
                     if (len > 0) readFully(in, payload, len);
+                    lastRxElapsedMs = elapsedMs();
+                    pendingProbeSinceMs = 0L;
                     handleFrame(msgId, payload);
                 }
             } catch (IOException | RuntimeException e) {
                 if (!stopped) Log.w(TAG, "ZBT loop error: " + e.getMessage());
             } finally {
+                boolean wasConnected = activeOut != null;
+                // Unblock a pending writer before waiting for its lock.
+                if (sock != null) {
+                    try { sock.close(); } catch (IOException ignored) { }
+                }
                 synchronized (txLock) {
                     activeOut = null;
                 }
                 activeSocket = null;
-                if (sock != null) {
-                    try { sock.close(); } catch (IOException ignored) { }
-                }
-                if (lastAaConnected) {
-                    lastAaConnected = false;
-                    if (listener != null && !stopped) {
-                        listener.onBtLinkChanged(false, localMac, localName, "", "");
-                    }
+                pendingProbeSinceMs = 0L;
+                boolean hadAa = lastAaConnected;
+                lastAaConnected = false;
+                if ((wasConnected || hadAa) && listener != null && !stopped) {
+                    listener.onZbtDisconnected();
                 }
             }
             if (stopped) break;
+            if (reconnectImmediate) {
+                reconnectImmediate = false;
+                backoffMs = 500L;
+                continue;
+            }
             try {
                 Thread.sleep(backoffMs);
             } catch (InterruptedException e) {
                 if (stopped) break;
+                if (reconnectImmediate) {
+                    reconnectImmediate = false;
+                    backoffMs = 500L;
+                    continue;
+                }
             }
             backoffMs = Math.min(backoffMs * 2L, 5000L);
         }
@@ -230,6 +313,7 @@ public final class ZbtClient {
             return;
         }
         if (msgId == MSG_HFP_LINK_INFO) {
+            if (listener != null) listener.onHfpLinkChanged();
             if (enabled) requestLinkInfo();
             return;
         }
@@ -261,9 +345,15 @@ public final class ZbtClient {
             }
             boolean aaUp = (phoneType == 1 && isConnect == 1);
             lastAaConnected = aaUp;
+            lastLinkInfoElapsedMs = elapsedMs();
             Log.i(TAG, "BT link msg=0x" + Integer.toHexString(msgId) + " type=" + phoneType + " conn=" + isConnect + " phone=" + phoneName);
             if (listener != null) listener.onBtLinkChanged(aaUp, mac, name, phoneMac, phoneName);
         }
+    }
+
+    private static long elapsedMs() {
+        long t = SystemClock.elapsedRealtime();
+        return t > 0L ? t : (System.nanoTime() / 1_000_000L);
     }
 
     private static String formatMac(String raw) {

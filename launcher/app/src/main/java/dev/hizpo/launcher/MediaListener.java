@@ -234,12 +234,14 @@ public class MediaListener extends NotificationListenerService {
         String text = charSeq(extras, Notification.EXTRA_TEXT);
         String sub = charSeq(extras, Notification.EXTRA_SUB_TEXT);
         String info = charSeq(extras, Notification.EXTRA_INFO_TEXT);
+        String big = charSeq(extras, Notification.EXTRA_BIG_TEXT);
         if (title.isEmpty()) title = firstNonEmpty(text, sub);
         if (title.isEmpty() && token == null) return null;
 
         String artist = !text.isEmpty() && !text.equals(title) ? text
                 : !sub.isEmpty() && !sub.equals(title) ? sub
-                : !info.isEmpty() && !info.equals(title) ? info : "";
+                : !info.isEmpty() && !info.equals(title) ? info
+                : !big.isEmpty() && !big.equals(title) ? big : "";
         String album = !sub.isEmpty() && !sub.equals(title) && !sub.equals(artist) ? sub : "";
 
         Notification.Action[] actions = n.actions;

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.os.Looper;
 import android.text.TextPaint;
@@ -13,35 +14,43 @@ import android.widget.FrameLayout;
 
 import java.util.function.Consumer;
 
-/** The 88 px column on the left: clock, temperature, Wi-Fi, ADB dot, the main views and settings/apps. */
+/** The 88 px column on the left: clock, temperature, Wi-Fi, ADB dot, the four views and settings/apps. */
 final class RailView extends FrameLayout implements Theme.Themed {
-    // 72 px wide and 56-68 tall: a thumb's width on this 6 inch screen. Up to 5 center tabs + AUX sit
+    // 72 px wide and 62-68 tall: a thumb's width on this 6 inch screen. Up to 4 center tabs + AUX sit
     // above SEPARATOR (444), followed by Settings (456) and Apps (524).
     private static final int CENTER_TOP_4 = 92, CENTER_STEP_4 = 74, CENTER_H_4 = 68;
     private static final int CENTER_TOP_5 = 82, CENTER_STEP_5 = 61, CENTER_H_5 = 56;
     static final int SEPARATOR = 444;
     static final int AUX_HEIGHT = 48;
-    private static final int CENTER_COUNT = 5;
-    private static final int IDX_AA = 1, IDX_RADIO = 2, IDX_MUSIC = 3, IDX_VIDEO = 4;
-    private static final int[] TOPS = {82, 143, 204, 265, 326, 456, 524};
-    private static final int[] HEIGHTS = {56, 56, 56, 56, 56, 62, 62};
+    private static final int CENTER_COUNT = 4;
+    private static final int IDX_RADIO = 1, IDX_MUSIC = 2, IDX_VIDEO = 3;
+    private static final int[] TOPS = {92, 166, 240, 314, 456, 524};
+    private static final int[] HEIGHTS = {68, 68, 68, 68, 62, 62};
     private static final int[] ICONS = {
-            R.drawable.ic_car, R.drawable.ic_aa, R.drawable.ic_radio, R.drawable.ic_music, R.drawable.ic_video,
+            R.drawable.ic_car, R.drawable.ic_radio, R.drawable.ic_music, R.drawable.ic_video,
             R.drawable.ic_sliders, R.drawable.ic_apps
     };
     private static final Screen[] SCREENS = {
-            Screen.HOME, Screen.AA, Screen.RADIO, Screen.MUSIC, Screen.VIDEO,
+            Screen.HOME, Screen.RADIO, Screen.MUSIC, Screen.VIDEO,
             Screen.SETTINGS, Screen.APPS
     };
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF pillRect = new RectF();
     private final Status status;
     private final Btn[] buttons = new Btn[SCREENS.length];
+    private final int[] btnTops = new int[SCREENS.length];
+    private final int[] btnHeights = new int[SCREENS.length];
+    private final float[] selectWeight = new float[SCREENS.length];
+    private final float[] weightFrom = new float[SCREENS.length];
+    private final float[] weightTo = new float[SCREENS.length];
     private final int[] centerMetrics = new int[3];
     private Theme theme = Theme.DAY;
     private Screen active = Screen.HOME;
-    private boolean aaLinked, aaConnecting;
-    private int auxTop = CENTER_TOP_5 + CENTER_COUNT * CENTER_STEP_5;
+    private int auxTop = CENTER_TOP_4 + CENTER_COUNT * CENTER_STEP_4;
+    private float pillTop = TOPS[0], pillH = HEIGHTS[0], pillAlpha = 1f;
+    private float pillTopFrom, pillTopTo, pillHFrom, pillHTo, pillAlphaFrom, pillAlphaTo;
+    private ValueAnimator tabAnim;
 
     RailView(Context c, Consumer<Screen> onPick) {
         super(c);
@@ -49,10 +58,13 @@ final class RailView extends FrameLayout implements Theme.Themed {
         status = Ui.place(this, new Status(c), 0, 0, 88, 76);
         for (int i = 0; i < SCREENS.length; i++) {
             boolean util = i >= CENTER_COUNT;
-            Btn b = new Btn(c).icon(ICONS[i], util ? 30 : 34).radius(18);
+            Btn b = new Btn(c).icon(ICONS[i], util ? 30 : 36).radius(18);
             final Screen s = SCREENS[i];
             b.setOnClickListener(v -> onPick.accept(s));
             b.setContentDescription(s.name());
+            btnTops[i] = TOPS[i];
+            btnHeights[i] = HEIGHTS[i];
+            selectWeight[i] = s == active ? 1f : 0f;
             buttons[i] = Ui.place(this, b, 8, TOPS[i], 72, HEIGHTS[i]);
         }
         applyTheme(theme);
@@ -60,7 +72,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
     /** Computes {top, step, height} for the visible center tabs so AUX stays safely above SEPARATOR. */
     static void computeCenterLayout(int visibleCount, int[] outTopStepHeight) {
-        if (visibleCount >= CENTER_COUNT) {
+        if (visibleCount > CENTER_COUNT) {
             outTopStepHeight[0] = CENTER_TOP_5;
             outTopStepHeight[1] = CENTER_STEP_5;
             outTopStepHeight[2] = CENTER_H_5;
@@ -71,36 +83,68 @@ final class RailView extends FrameLayout implements Theme.Themed {
         }
     }
 
+    private int indexOf(Screen s) {
+        if (s == null) return -1;
+        for (int i = 0; i < SCREENS.length; i++) {
+            if (SCREENS[i] == s) return i;
+        }
+        return -1;
+    }
+
     void setActive(Screen s) {
         if (active == s) return;
         active = s;
-        restyle();
+        transitionIndicator(isAttachedToWindow() && isShown());
     }
 
-    /** Shows or hides the optional center tabs and compacts their Y positions without blank gaps. */
+    /** Shows or hides the optional center tabs (radio, music, video) and compacts their Y positions smoothly. */
     void setVisibleTabs(boolean radio, boolean music, boolean video) {
-        setVisibleTabs(true, radio, music, video);
-    }
-
-    /** Shows or hides the optional center tabs (AA, radio, music, video) and compacts their Y positions. */
-    void setVisibleTabs(boolean aa, boolean radio, boolean music, boolean video) {
-        boolean[] show = {true, aa, radio, music, video};
+        boolean[] show = {true, radio, music, video};
         int visibleCount = 0;
         for (boolean s : show) if (s) visibleCount++;
         computeCenterLayout(visibleCount, centerMetrics);
         int top = centerMetrics[0], step = centerMetrics[1], h = centerMetrics[2];
         int slot = 0;
+        boolean animate = isAttachedToWindow() && isShown();
         for (int i = 0; i < CENTER_COUNT; i++) {
-            Btn b = buttons[i];
+            int nextTop = top + slot * step;
             if (show[i]) {
-                b.setVisibility(VISIBLE);
-                Ui.move(b, 8, top + slot * step, 72, h);
+                btnTops[i] = nextTop;
+                btnHeights[i] = h;
                 slot++;
-            } else {
-                b.setVisibility(GONE);
             }
+            placeTab(buttons[i], show[i], nextTop, h, animate);
         }
         auxTop = top + slot * step;
+        transitionIndicator(animate);
+    }
+
+    // A fading-out button is still VISIBLE. Remember the target so a quick
+    // re-enable cancels the exit even if its slot has not moved.
+    static void placeTab(Btn button, boolean show, int top, int height, boolean animate) {
+        boolean wasVisible = button.getTag() instanceof Boolean
+                ? (Boolean) button.getTag() : button.getVisibility() == VISIBLE;
+        button.setTag(show);
+        if (!show) {
+            if (!animate) Ui.hideNow(button);
+            else if (wasVisible) Ui.popOut(button, Ui.DUR_FAST);
+            return;
+        }
+        int oldTop = ((LayoutParams) button.getLayoutParams()).topMargin;
+        Ui.move(button, 8, top, 72, height);
+        if (!animate) {
+            Ui.cancelAnim(button);
+            button.setAlpha(1f);
+            button.setScaleX(1f);
+            button.setScaleY(1f);
+            button.setTranslationY(0f);
+            button.setVisibility(VISIBLE);
+        } else if (!wasVisible || oldTop != top) {
+            if (button.getVisibility() == VISIBLE) {
+                button.setTranslationY(oldTop - top + button.getTranslationY());
+            }
+            Ui.popIn(button, Ui.DUR_MEDIUM);
+        }
     }
 
     /** Y coordinate directly below the last visible center tab where the AUX button sits. */
@@ -115,16 +159,6 @@ final class RailView extends FrameLayout implements Theme.Themed {
         buttons[IDX_VIDEO].setBadge(video);
     }
 
-    /** Android Auto connection indicator dot on the AA rail tab (green linked, amber connecting). */
-    void setAaStatus(boolean linked, boolean connecting) {
-        if (aaLinked == linked && aaConnecting == connecting) return;
-        aaLinked = linked;
-        aaConnecting = connecting;
-        buttons[IDX_AA].badgeColor(linked ? theme.green : (connecting ? theme.amber : theme.accent));
-        buttons[IDX_AA].setBadge(linked || connecting);
-        buttons[IDX_AA].invalidate();
-    }
-
     void setClock(String s) { status.setClock(s); }
     void setTemp(int t) { status.setTemp(t); }
     void setWifi(int level) { status.setWifi(level); }
@@ -132,20 +166,88 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
     @Override public void applyTheme(Theme t) {
         theme = t;
-        restyle();
+        for (int i = 0; i < SCREENS.length; i++) {
+            buttons[i].badgeColor(t.accent);
+        }
+        applyButtonColors();
         status.theme(t);
         invalidate();
     }
 
-    private void restyle() {
-        for (int i = 0; i < SCREENS.length; i++) {
-            boolean on = SCREENS[i] == active;
-            int badgeCol = i == IDX_AA
-                    ? (aaLinked ? theme.green : (aaConnecting ? theme.amber : theme.accent))
-                    : theme.accent;
-            buttons[i].colors(on ? theme.accentSoft : 0, on ? theme.accentSoft : theme.fill, on ? theme.accent : theme.ink2)
-                    .badgeColor(badgeCol);
+    private void transitionIndicator(boolean animate) {
+        if (tabAnim != null) {
+            tabAnim.cancel();
+            tabAnim = null;
         }
+        int idx = indexOf(active);
+        boolean hasTarget = idx >= 0 && buttons[idx].getVisibility() == VISIBLE;
+        pillTopFrom = pillTop;
+        pillHFrom = pillH;
+        pillAlphaFrom = pillAlpha;
+        if (hasTarget) {
+            if (pillAlpha <= 0.01f) {
+                pillTopFrom = btnTops[idx];
+                pillHFrom = btnHeights[idx];
+            }
+            pillTopTo = btnTops[idx];
+            pillHTo = btnHeights[idx];
+            pillAlphaTo = 1f;
+        } else {
+            pillTopTo = pillTop;
+            pillHTo = pillH;
+            pillAlphaTo = 0f;
+        }
+        for (int i = 0; i < SCREENS.length; i++) {
+            weightFrom[i] = selectWeight[i];
+            weightTo[i] = (hasTarget && i == idx) ? 1f : 0f;
+        }
+        if (!animate) {
+            pillTop = pillTopTo;
+            pillH = pillHTo;
+            pillAlpha = pillAlphaTo;
+            System.arraycopy(weightTo, 0, selectWeight, 0, SCREENS.length);
+            applyButtonColors();
+            invalidate();
+            return;
+        }
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f).setDuration(220L);
+        a.setInterpolator(Ui.OUT);
+        a.addUpdateListener(anim -> {
+            float k = (float) anim.getAnimatedValue();
+            pillTop = pillTopFrom + (pillTopTo - pillTopFrom) * k;
+            pillH = pillHFrom + (pillHTo - pillHFrom) * k;
+            pillAlpha = pillAlphaFrom + (pillAlphaTo - pillAlphaFrom) * k;
+            for (int i = 0; i < SCREENS.length; i++) {
+                if (weightFrom[i] != weightTo[i]) {
+                    selectWeight[i] = weightFrom[i] + (weightTo[i] - weightFrom[i]) * k;
+                    applyButtonColor(i);
+                }
+            }
+            invalidate();
+        });
+        tabAnim = a;
+        a.start();
+    }
+
+    private void applyButtonColor(int i) {
+        float w = selectWeight[i];
+        int fg = Ui.lerpColor(theme.ink2, theme.accent, w);
+        int pressed = w > 0.5f ? theme.accentSoft : theme.fill;
+        buttons[i].colors(0, pressed, fg);
+    }
+
+    private void applyButtonColors() {
+        for (int i = 0; i < SCREENS.length; i++) {
+            applyButtonColor(i);
+        }
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (tabAnim != null) {
+            tabAnim.cancel();
+            tabAnim = null;
+        }
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onDraw(Canvas c) {
@@ -155,6 +257,12 @@ final class RailView extends FrameLayout implements Theme.Themed {
         c.drawRect(87, 0, 88, getHeight(), paint);
         // The separator above settings and apps
         c.drawRect(24, SEPARATOR, 64, SEPARATOR + 1, paint);
+        // Smooth sliding active tab pill drawn behind the rail buttons
+        if (pillAlpha > 0.005f) {
+            paint.setColor(Theme.alpha(theme.accentSoft, pillAlpha));
+            pillRect.set(8f, pillTop, 80f, pillTop + pillH);
+            c.drawRoundRect(pillRect, 18f, 18f, paint);
+        }
     }
 
     /** Clock, temperature and the symbols beside it. */

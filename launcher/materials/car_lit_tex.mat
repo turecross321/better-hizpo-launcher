@@ -23,7 +23,8 @@ material {
         { type : samplerCubemap, name : env },
         { type : float,  name : envMaxLod },
         { type : mat3,      name : baseColorUvMatrix },
-        { type : sampler2d, name : baseColorMap }
+        { type : sampler2d, name : baseColorMap },
+        { type : sampler2d, name : metallicRoughnessMap }
     ]
 }
 vertex {
@@ -50,7 +51,9 @@ fragment {
     void material(inout MaterialInputs material) {
         prepareMaterial(material);
         vec4 base = materialParams.baseColorFactor * texture(materialParams_baseColorMap, getUV0());
-        material.baseColor = vec4(display(shade(base, materialParams.roughnessFactor, materialParams.metallicFactor,
+        // gltfio binds this one in linear space. Plate and dashboard use a white texel.
+        vec2 rm = texture(materialParams_metallicRoughnessMap, getUV0()).gb;
+        material.baseColor = vec4(display(shade(base, materialParams.roughnessFactor * rm.x, materialParams.metallicFactor * rm.y,
                 variable_normal.xyz, variable_ambient.rgb)), base.a);
     }
 }

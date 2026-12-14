@@ -6,6 +6,8 @@ import android.util.Log;
 
 import java.util.Arrays;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -89,9 +91,12 @@ public final class AaSession {
 
     private final Object videoFocusLock = new Object();
     private final AtomicBoolean endedNotified = new AtomicBoolean(false);
+    private final AtomicBoolean closedFlag = new AtomicBoolean(false);
     private TlsChannel tls;
     private volatile boolean encrypted;
     private volatile boolean closed;
+    private volatile boolean micActive;
+    private volatile boolean sessionReady;
     private volatile boolean shutdownByPeer;
     private volatile boolean nightMode;
     private volatile boolean sensorStarted;
@@ -129,23 +134,37 @@ public final class AaSession {
 
     private void onMediaFocusLost() {
         if (!encrypted || closed) return;
-        pingExec.execute(() -> {
-            if (!encrypted || closed) return;
-            try {
-                transport.sendMessage(0, MSG_AUDIO_FOCUS_RESP,
-                        new ProtoWire.Writer(12).varintField(1, 3 /* LOSS */).boolField(2, true).toByteArray(),
-                        true, false);
-            } catch (Exception ignored) { }
-        });
+        try {
+            pingExec.execute(() -> {
+                if (!encrypted || closed) return;
+                try {
+                    transport.sendMessage(0, MSG_AUDIO_FOCUS_RESP,
+                            new ProtoWire.Writer(12).varintField(1, 3 /* LOSS */).boolField(2, true).toByteArray(),
+                            true, false);
+                } catch (Exception ignored) { }
+            });
+        } catch (RejectedExecutionException ignored) { }
     }
 
     public void requestShutdown() {
-        if (!encrypted || closed || shutdownByPeer) return;
+        if (!encrypted || closed || shutdownByPeer || isStale(5_000L)) return;
+        // A stalled write (including a ping already holding the transport lock) must
+        // never prevent the lifecycle thread from reaching close() on ACC off.
         try {
-            byte[] req = new ProtoWire.Writer(8).varintField(1, 1).toByteArray(); // 1 = USER_SELECTION
-            transport.sendMessage(0, MSG_SHUTDOWN_REQ, req, true, false);
-            try { Thread.sleep(40L); } catch (InterruptedException ignored) { }
+            Future<?> sent = pingExec.submit(() -> {
+                byte[] req = new ProtoWire.Writer(8).varintField(1, 1).toByteArray(); // 1 = USER_SELECTION
+                transport.sendMessage(0, MSG_SHUTDOWN_REQ, req, true, false);
+                return null;
+            });
+            sent.get(200L, TimeUnit.MILLISECONDS);
+            Thread.sleep(40L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) { }
+    }
+
+    public boolean isSessionReady() {
+        return sessionReady;
     }
 
     public boolean isStale(long maxSilenceMs) {
@@ -295,13 +314,19 @@ public final class AaSession {
     }
 
     public void close() {
-        if (closed) return;
+        if (!closedFlag.compareAndSet(false, true)) return;
         closed = true;
         pingExec.shutdownNow();
-        micSource.stop();
+        transport.close();
+        synchronized (micSource) {
+            micSource.stop();
+            if (micActive) {
+                micActive = false;
+                if (callbacks != null) callbacks.onMicState(false, 0f);
+            }
+        }
         audioSink.release();
         metadata.clearSessionState();
-        transport.close();
     }
 
     private void handleMessage(int ch, int msgType, byte[] body) throws Exception {
@@ -390,7 +415,15 @@ public final class AaSession {
                     .varintField(2, 0)
                     .toByteArray();
             transport.sendMessage(ServiceDiscovery.CH_MIC, 0x8006, resp, true, false);
+            setMicOpen(open);
+        }
+    }
+
+    private void setMicOpen(boolean open) {
+        synchronized (micSource) {
+            if (closed) return;
             if (open) {
+                micActive = true;
                 if (callbacks != null) callbacks.onMicState(true, 0f);
                 micSource.start(new MicSource.FrameSink() {
                     @Override public void onMicPcm(byte[] pcm, int len) {
@@ -408,11 +441,12 @@ public final class AaSession {
                     }
 
                     @Override public void onMicLevel(float level) {
-                        if (callbacks != null) callbacks.onMicState(true, level);
+                        if (!closed && micActive && callbacks != null) callbacks.onMicState(true, level);
                     }
                 });
             } else {
                 micSource.stop();
+                micActive = false;
                 if (callbacks != null) callbacks.onMicState(false, 0f);
             }
         }
@@ -447,6 +481,8 @@ public final class AaSession {
                         + " dpi=" + density + " dock=" + driverPos + " res=" + touchW + "x" + touchH + " fps=" + videoFps + ")");
                 transport.sendMessage(0, MSG_SERVICE_DISC_RESP,
                         ServiceDiscovery.buildResponse(btMac, density, driverPos, videoRes, videoFps), true, false);
+                sessionReady = true;
+                transport.setReadTimeout(15_000);
                 callbacks.onSessionReady();
                 break;
             case MSG_CHANNEL_OPEN_REQ: {

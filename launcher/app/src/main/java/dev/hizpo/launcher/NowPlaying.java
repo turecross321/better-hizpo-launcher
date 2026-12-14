@@ -488,24 +488,25 @@ class NowPlaying {
                         .put("speed", m.playing ? 1f : 0f)
                         .put("seek", false);
             }
-            if (m.artBytes != null && m.artBytes.length > 0) {
-                String key = "aa\u0001" + m.song + "\u0001" + m.artBytes.length;
-                if (!key.equals(artKeyDone)) {
-                    artKeyDone = key;
-                    Bitmap raw = BitmapFactory.decodeByteArray(m.artBytes, 0, m.artBytes.length);
-                    Bitmap made = raw != null ? square(raw) : null;
-                    if (raw != null) raw.recycle();
-                    artBitmap = made;
-                    artBitmapKey = made != null ? key : "";
-                }
-                o.put("art", artBitmapKey.equals(key) ? key : "");
-            } else {
-                o.put("art", "");
-            }
+            o.put("art", decodeAaArt(m.song, m.artBytes));
             return o.toString();
         } catch (JSONException e) {
             return "";
         }
+    }
+
+    private String decodeAaArt(String song, byte[] artBytes) {
+        if (artBytes == null || artBytes.length == 0) return "";
+        String key = "aa\u0001" + song + "\u0001" + artBytes.length + ":" + Arrays.hashCode(artBytes);
+        if (!key.equals(artKeyDone)) {
+            artKeyDone = key;
+            Bitmap raw = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.length);
+            Bitmap made = raw != null ? square(raw) : null;
+            if (raw != null) raw.recycle();
+            artBitmap = made;
+            artBitmapKey = made != null ? key : "";
+        }
+        return artBitmapKey.equals(key) ? key : "";
     }
 
     private String notifJson(MediaListener.MediaNotif n, boolean isPlaying) {
@@ -545,6 +546,12 @@ class NowPlaying {
             String album = track != null ? safeString(track, MediaMetadata.METADATA_KEY_ALBUM) : "";
             if (album.isEmpty() && notif != null) album = notif.album;
 
+            boolean isAa = AndroidAuto.PACKAGE.equals(pkg);
+            NavFeed.AaMedia aa = isAa ? aaMedia : null;
+            if (isAa && aa != null && !aa.song.isEmpty() && (title.isEmpty() || "Android Auto".equals(title))) {
+                title = aa.song;
+                if (!aa.artist.isEmpty()) artist = aa.artist;
+            }
             if (title.isEmpty()) {
                 if (!album.isEmpty()) {
                     title = album;
@@ -552,12 +559,21 @@ class NowPlaying {
                     title = artist;
                     artist = "";
                 } else {
-                    title = appName(context, pkg);
+                    title = isAa ? "Android Auto" : appName(context, pkg);
                 }
             }
 
             JSONObject o = new JSONObject(json(title, artist, playing(c), true, pkg));
+            if (isAa) {
+                Bundle ex = c.getExtras();
+                String aaApp = ex != null ? ex.getString("aaApp", "") : "";
+                if (aaApp == null || aaApp.isEmpty()) {
+                    aaApp = aa != null && !aa.source.isEmpty() ? aa.source : (notif != null ? notif.album : "");
+                }
+                if (aaApp != null && !aaApp.isEmpty()) o.put("aaApp", aaApp);
+            }
             long duration = track != null ? track.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0L;
+            if (duration <= 0 && aa != null && aa.durationMs > 0) duration = aa.durationMs;
             PlaybackState state = c.getPlaybackState();
             if (duration > 0 && state != null && state.getPosition() >= 0) {
                 // getPosition() is the position as of getLastPositionUpdateTime(); both stay put while it plays
@@ -569,6 +585,9 @@ class NowPlaying {
             String artKey = track != null ? cover(track, title, album) : "";
             if (artKey.isEmpty() && notif != null) {
                 artKey = coverFromNotif(notif, title, album);
+            }
+            if (artKey.isEmpty() && aa != null && aa.artBytes != null && aa.artBytes.length > 0) {
+                artKey = decodeAaArt(aa.song, aa.artBytes);
             }
             o.put("art", artKey);
             return o.toString();
@@ -759,7 +778,7 @@ class NowPlaying {
         Rect from = new Rect((src.getWidth() - side) / 2, (src.getHeight() - side) / 2,
                 (src.getWidth() + side) / 2, (src.getHeight() + side) / 2);
         c.drawBitmap(src, from, new Rect(0, 0, ART_PX, ART_PX), new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
-        return out;
+        return Ui.freezeBitmap(out);
     }
 
     /**

@@ -66,6 +66,7 @@ import java.util.concurrent.Executors;
  */
 final class RadioLogoStore {
     static final int SIZE_PX = 96; // matches NowPlaying.ART_PX
+    static final float CORNER_R = 22f; // pre-baked rounded corners (~22.9%) for shader-free drawBitmap blits
     static final String ART_PREFIX = "radio\u0001";
 
     private static final int RAM_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -243,8 +244,10 @@ final class RadioLogoStore {
         badgePrimaryP.setTextAlign(Paint.Align.CENTER);
         badgeSubP.setTextAlign(Paint.Align.CENTER);
 
-        io.execute(this::prewarmFromDisk);
-        registerObservers();
+        io.execute(() -> {
+            prewarmFromDisk();
+            registerObservers();
+        });
     }
 
     void addListener(Runnable r) {
@@ -253,6 +256,51 @@ final class RadioLogoStore {
 
     void removeListener(Runnable r) {
         listeners.remove(r);
+    }
+
+    /** Cached validated Wi-Fi state (updated on background observers; zero main-thread IPC). */
+    boolean isOnlineWifi() {
+        return onlineWifi;
+    }
+
+    /**
+     * True when validated Wi-Fi is unavailable and at least one named FM station still lacks
+     * a cached Tier 2 channel icon on disk/RAM. Zero main-thread I/O or IPC.
+     */
+    boolean needsWifiForIcons(List<RadioStationStore.Station> fmStations) {
+        if (onlineWifi || fmStations == null || fmStations.isEmpty()) return false;
+        boolean idxReady;
+        synchronized (diskLock) {
+            idxReady = indexLoaded;
+        }
+        for (int i = 0; i < fmStations.size(); i++) {
+            RadioStationStore.Station s = fmStations.get(i);
+            if (s == null || s.am() || !s.named()) continue;
+            String key = RadioLogoCatalog.stationKey(false, s.freq, s.name);
+            if (key == null || !key.startsWith("n:")) continue;
+            LogoResult ramRes = getFromRam(key);
+            boolean hasRamTier2 = ramRes != null && ramRes.tier >= 2;
+            IndexEntry e = null;
+            if (!hasRamTier2 && idxReady) {
+                synchronized (diskLock) {
+                    e = index.get(key);
+                }
+            }
+            if (isNamedIconUncached(onlineWifi, key, hasRamTier2, idxReady, e)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isNamedIconUncached(boolean onlineWifi, String stationKey, boolean hasRamTier2,
+                                       boolean indexLoaded, IndexEntry entry) {
+        if (onlineWifi || stationKey == null || !stationKey.startsWith("n:")) return false;
+        if (hasRamTier2) return false;
+        if (indexLoaded && entry != null && ("ok".equals(entry.status) || "miss".equals(entry.status))) {
+            return false;
+        }
+        return true;
     }
 
     void setLocationHint(double lat, double lon) {
@@ -396,18 +444,25 @@ final class RadioLogoStore {
                         .build();
                 cm.registerNetworkCallback(req, new ConnectivityManager.NetworkCallback() {
                     @Override public void onAvailable(Network network) {
+                        boolean changed = !onlineWifi;
                         onlineWifi = true;
                         onValidatedWifiUp();
+                        if (changed) notifyListenersMain();
                     }
 
                     @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities nc) {
                         boolean valid = hasValidatedWifi(nc);
+                        boolean changed = onlineWifi != valid;
                         onlineWifi = valid;
                         if (valid) onValidatedWifiUp();
+                        if (changed) notifyListenersMain();
                     }
 
                     @Override public void onLost(Network network) {
-                        onlineWifi = isOnlineWifi(app);
+                        boolean valid = isOnlineWifi(app);
+                        boolean changed = onlineWifi != valid;
+                        onlineWifi = valid;
+                        if (changed) notifyListenersMain();
                     }
                 });
             }
@@ -467,7 +522,7 @@ final class RadioLogoStore {
                 }
             }
         }
-        if (anyAdded) notifyListenersMain();
+        if (anyAdded || !online) notifyListenersMain();
         if (online) scheduleSweep();
     }
 
@@ -572,8 +627,11 @@ final class RadioLogoStore {
                     saveIndex();
                     trimDiskIfNeeded();
                 }
-                putInRam(key, outcome.bitmap, 2);
-                upgraded = true;
+                Bitmap rounded = Ui.roundCorners(outcome.bitmap, CORNER_R);
+                if (rounded != null) {
+                    putInRam(key, rounded, 2);
+                    upgraded = true;
+                }
             } else if (outcome.definitiveMiss && diskBmp == null) {
                 IndexEntry miss = new IndexEntry();
                 miss.file = "";
@@ -621,12 +679,12 @@ final class RadioLogoStore {
             if (am) {
                 drawFrequencyPlate(c, RadioLogoCatalog.BRONZE_TOP, RadioLogoCatalog.BRONZE_BOTTOM,
                         RadioLogoCatalog.formatPlateFreq(true, freq), "kHz");
-                return out;
+                return Ui.roundCorners(out, CORNER_R);
             }
             if (key.startsWith("f:")) {
                 drawFrequencyPlate(c, RadioLogoCatalog.SLATE_TOP, RadioLogoCatalog.SLATE_BOTTOM,
                         RadioLogoCatalog.formatPlateFreq(false, freq), "MHz");
-                return out;
+                return Ui.roundCorners(out, CORNER_R);
             }
 
             String ck = key.startsWith("n:") ? key.substring(2) : RadioStationStore.channelKey(ps);
@@ -641,7 +699,7 @@ final class RadioLogoStore {
                 if (mono.isEmpty()) mono = "?";
                 drawUnknownBadge(c, top, bottom, mono);
             }
-            return out;
+            return Ui.roundCorners(out, CORNER_R);
         }
     }
 
@@ -1007,7 +1065,7 @@ final class RadioLogoStore {
             c.drawColor(plate);
             drawFitCenter(c, src, 10f, p);
         }
-        return out;
+        return Ui.freezeBitmap(out);
     }
 
     private static void drawFitCenter(Canvas c, Bitmap src, float pad, Paint p) {
@@ -1159,7 +1217,7 @@ final class RadioLogoStore {
         }
         long now = System.currentTimeMillis();
         if (now - f.lastModified() > 3600_000L) f.setLastModified(now);
-        return bmp;
+        return Ui.roundCorners(bmp, CORNER_R);
     }
 
     private String saveDiskPng(String key, Bitmap bmp) {

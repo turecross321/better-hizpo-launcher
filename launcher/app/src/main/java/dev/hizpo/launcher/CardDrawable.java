@@ -55,10 +55,23 @@ final class CardDrawable extends Drawable {
         float l = getBounds().left, t = getBounds().top, rr = getBounds().right, b = getBounds().bottom;
         paint.setStyle(Paint.Style.FILL);
         if (shadow && shadowAlpha > 0) {
-            for (int i = reach; i >= 1; i--) {
-                paint.setColor(shadowAlpha << 24);
-                r.set(l - i + .5f, t - i + dy + .5f, rr + i - .5f, b + i + dy - .5f);
-                c.drawRoundRect(r, radius + i, radius + i, paint);
+            if (reach <= 2) {
+                for (int i = reach; i >= 1; i--) {
+                    paint.setColor(shadowAlpha << 24);
+                    r.set(l - i + .5f, t - i + dy + .5f, rr + i - .5f, b + i + dy - .5f);
+                    c.drawRoundRect(r, radius + i, radius + i, paint);
+                }
+            } else {
+                // Night mode uses reach=5; cap to 2 blended layers to cut PowerVR fragment overdraw by 60%.
+                int outerA = Math.min(255, Math.round(shadowAlpha * 1.6f));
+                paint.setColor(outerA << 24);
+                r.set(l - reach + .5f, t - reach + dy + .5f, rr + reach - .5f, b + reach + dy - .5f);
+                c.drawRoundRect(r, radius + reach, radius + reach, paint);
+                int inner = Math.max(1, reach / 2);
+                int innerA = Math.min(255, Math.round(shadowAlpha * 2.6f));
+                paint.setColor(innerA << 24);
+                r.set(l - inner + .5f, t - inner + dy + .5f, rr + inner - .5f, b + inner + dy - .5f);
+                c.drawRoundRect(r, radius + inner, radius + inner, paint);
             }
         }
         paint.setColor(fill);

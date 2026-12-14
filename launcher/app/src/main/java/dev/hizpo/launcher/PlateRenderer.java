@@ -13,6 +13,9 @@ import com.google.android.filament.Texture;
 import com.google.android.filament.TextureSampler;
 import com.google.android.filament.android.TextureHelper;
 
+import java.util.List;
+import java.util.Locale;
+
 /** Draws the Swedish 520x110 mm number plate to a Filament Texture. */
 final class PlateRenderer {
     private static final int W = 520, H = 110;
@@ -20,7 +23,7 @@ final class PlateRenderer {
     static String format(String text) {
         if (text == null) return "206 CC";
         StringBuilder sb = new StringBuilder();
-        String upper = text.toUpperCase().trim().replaceAll("\\s+", " ");
+        String upper = text.toUpperCase(Locale.ROOT).trim().replaceAll("\\s+", " ");
         for (int i = 0; i < upper.length() && sb.length() < 8; i++) {
             char c = upper.charAt(i);
             if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == 'Å' || c == 'Ä' || c == 'Ö') {
@@ -33,6 +36,10 @@ final class PlateRenderer {
     }
 
     static Texture createAndApply(Engine engine, MaterialInstance mat, Texture existing, String rawText) {
+        return createAndApply(engine, java.util.Collections.singletonList(mat), existing, rawText);
+    }
+
+    static Texture createAndApply(Engine engine, List<MaterialInstance> mats, Texture existing, String rawText) {
         String text = format(rawText);
         Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
@@ -84,18 +91,19 @@ final class PlateRenderer {
         c.restore();
 
         Texture tex = existing != null ? existing : new Texture.Builder()
-                .width(W).height(H).levels(8)
-                .usage(Texture.Usage.DEFAULT | Texture.Usage.GEN_MIPMAPPABLE)
+                .width(W).height(H).levels(1)
+                .usage(Texture.Usage.DEFAULT)
                 .sampler(Texture.Sampler.SAMPLER_2D)
                 .format(Texture.InternalFormat.SRGB8_A8)
                 .build(engine);
         TextureHelper.setBitmap(engine, tex, 0, bmp);
-        tex.generateMipmaps(engine);
-        bmp.recycle();
 
         TextureSampler sampler = new TextureSampler(
-                TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR, TextureSampler.MagFilter.LINEAR, TextureSampler.WrapMode.CLAMP_TO_EDGE);
-        mat.setParameter("baseColorMap", tex, sampler);
+                TextureSampler.MinFilter.LINEAR, TextureSampler.MagFilter.LINEAR, TextureSampler.WrapMode.CLAMP_TO_EDGE);
+        for (int i = 0, n = mats.size(); i < n; i++) {
+            MaterialInstance mat = mats.get(i);
+            if (mat != null) mat.setParameter("baseColorMap", tex, sampler);
+        }
         return tex;
     }
 }

@@ -61,6 +61,7 @@ final class NavFeed {
 
     interface Listener {
         void onNavChanged(NavInfo info);
+        default void onNavHeartbeat(long packetMs) {}
         default void onMediaChanged(AaMedia media) {}
     }
 
@@ -401,23 +402,35 @@ final class NavFeed {
         return lastPacketElapsedMs;
     }
 
+    /** Whether Android Auto has an active navigation session right now. */
+    synchronized boolean isNavigationActive() {
+        return active;
+    }
+
+    /** True only when the phone is linked to AA and has an active navigation session. */
+    static boolean hasActiveNavigationSession(NavInfo info, boolean phoneLinked) {
+        return phoneLinked && info != null && info.active;
+    }
+
     synchronized void handlePacket(int type, byte[] payload) {
+        NavInfo previous = lastEmitted;
+        boolean navPacket = false;
         try {
             if (type == TYPE_AA_NAVI_STATUS) {
                 decodeNaviStatus(payload);
-                if (active) lastPacketElapsedMs = SystemClock.elapsedRealtime();
+                navPacket = true;
             } else if (type == TYPE_AA_TURN) {
                 decodeTurnEvent(payload);
-                lastPacketElapsedMs = SystemClock.elapsedRealtime();
+                navPacket = true;
             } else if (type == TYPE_AA_DISTANCE) {
                 decodeDistanceEvent(payload);
-                lastPacketElapsedMs = SystemClock.elapsedRealtime();
+                navPacket = true;
             } else if (type == TYPE_AA_NAV_NOTIFICATION) {
                 decodeNavNotification(payload);
-                lastPacketElapsedMs = SystemClock.elapsedRealtime();
+                navPacket = true;
             } else if (type == TYPE_AA_NAV_CURRENT_POS) {
                 decodeNavCurrentPosition(payload);
-                lastPacketElapsedMs = SystemClock.elapsedRealtime();
+                navPacket = true;
             } else if (type == TYPE_AA_MEDIA_STATUS) {
                 decodeMediaStatus(payload);
             } else if (type == TYPE_AA_MEDIA_META) {
@@ -428,7 +441,11 @@ final class NavFeed {
         } catch (RuntimeException ignored) {
             // Malformed payload: ignore safely
         }
+        if (navPacket && active) lastPacketElapsedMs = SystemClock.elapsedRealtime();
         emitIfChanged();
+        // AA quantizes distance. Identical navigation packets still confirm a live
+        // link, but unrelated media updates and UI redraws do not.
+        if (navPacket && active && lastEmitted == previous) listener.onNavHeartbeat(lastPacketElapsedMs);
         emitMediaIfChanged();
     }
 
@@ -555,6 +572,7 @@ final class NavFeed {
                     active = true;
                 } else {
                     active = false;
+                    lastPacketElapsedMs = 0L;
                     road = "";
                     distance = "";
                     distanceMeters = -1;

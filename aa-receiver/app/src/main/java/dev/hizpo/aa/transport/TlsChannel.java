@@ -18,32 +18,51 @@ import javax.net.ssl.X509TrustManager;
 import dev.hizpo.aa.R;
 
 /**
- * TLS 1.2 SSLEngine wrapper for Android Auto Protocol (server mode: HU presents cert to phone).
+ * TLS 1.2 SSLEngine wrapper for Android Auto Protocol (HU acts as TLS client).
  */
 public final class TlsChannel {
+    private static final Object CTX_LOCK = new Object();
+    private static volatile SSLContext cachedContext;
+
     private final SSLEngine engine;
     private ByteBuffer peerNetData;
     private ByteBuffer myAppData;
+    private ByteBuffer myNetData;
+
+    private static SSLContext getOrCreateContext(Context context) throws Exception {
+        SSLContext ctx = cachedContext;
+        if (ctx != null) return ctx;
+        synchronized (CTX_LOCK) {
+            ctx = cachedContext;
+            if (ctx != null) return ctx;
+            KeyStore ks = KeyStore.getInstance("PKCS12");
+            try (InputStream is = context.getResources().openRawResource(R.raw.aa_hu)) {
+                ks.load(is, "aa1234".toCharArray());
+            }
+            KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            kmf.init(ks, "aa1234".toCharArray());
+
+            TrustManager[] trustAll = new TrustManager[]{new X509TrustManager() {
+                @Override public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                @Override public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a) {}
+                @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                    return new java.security.cert.X509Certificate[0];
+                }
+            }};
+
+            ctx = SSLContext.getInstance("TLSv1.2");
+            ctx.init(kmf.getKeyManagers(), trustAll, null);
+            cachedContext = ctx;
+            return ctx;
+        }
+    }
 
     public TlsChannel(Context context) throws Exception {
-        KeyStore ks = KeyStore.getInstance("PKCS12");
-        try (InputStream is = context.getResources().openRawResource(R.raw.aa_hu)) {
-            ks.load(is, "aa1234".toCharArray());
-        }
-        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(ks, "aa1234".toCharArray());
+        this(getOrCreateContext(context).createSSLEngine());
+    }
 
-        TrustManager[] trustAll = new TrustManager[]{new X509TrustManager() {
-            @Override public void checkClientTrusted(java.security.cert.X509Certificate[] c, String a) {}
-            @Override public void checkServerTrusted(java.security.cert.X509Certificate[] c, String a) {}
-            @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                return new java.security.cert.X509Certificate[0];
-            }
-        }};
-
-        SSLContext ctx = SSLContext.getInstance("TLSv1.2");
-        ctx.init(kmf.getKeyManagers(), trustAll, null);
-        this.engine = ctx.createSSLEngine();
+    TlsChannel(SSLEngine engine) throws Exception {
+        this.engine = engine;
         this.engine.setUseClientMode(true);
         this.engine.beginHandshake();
 
@@ -51,6 +70,7 @@ public final class TlsChannel {
         int appSize = engine.getSession().getApplicationBufferSize();
         this.peerNetData = ByteBuffer.allocate(netSize * 2);
         this.myAppData = ByteBuffer.allocate(appSize * 2);
+        this.myNetData = ByteBuffer.allocate(netSize + 4096);
     }
 
     public synchronized boolean isHandshakeFinished() {
@@ -74,7 +94,6 @@ public final class TlsChannel {
         }
 
         ByteArrayOutputStream outBytes = new ByteArrayOutputStream();
-        ByteBuffer netOut = ByteBuffer.allocate(engine.getSession().getPacketBufferSize() + 4096);
         ByteBuffer emptyApp = ByteBuffer.allocate(0);
 
         boolean progress = true;
@@ -98,17 +117,17 @@ public final class TlsChannel {
                     break;
                 }
                 case NEED_WRAP: {
-                    netOut.clear();
-                    SSLEngineResult res = engine.wrap(emptyApp, netOut);
+                    myNetData.clear();
+                    SSLEngineResult res = engine.wrap(emptyApp, myNetData);
                     if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
-                        netOut = ByteBuffer.allocate(netOut.capacity() * 2);
+                        myNetData = ByteBuffer.allocate(myNetData.capacity() * 2);
                         progress = true;
                     } else if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
                         throw new EOFException("TLS closed during handshake wrap");
                     } else if (res.getStatus() == SSLEngineResult.Status.OK) {
-                        netOut.flip();
-                        byte[] b = new byte[netOut.remaining()];
-                        netOut.get(b);
+                        myNetData.flip();
+                        byte[] b = new byte[myNetData.remaining()];
+                        myNetData.get(b);
                         outBytes.write(b);
                         progress = true;
                     }
@@ -131,24 +150,32 @@ public final class TlsChannel {
 
     public synchronized byte[] encrypt(byte[] plain) throws Exception {
         ByteBuffer src = ByteBuffer.wrap(plain);
-        ByteBuffer dst = ByteBuffer.allocate(Math.max(engine.getSession().getPacketBufferSize(), plain.length + 1024));
-        ByteArrayOutputStream out = new ByteArrayOutputStream(plain.length + 64);
+        ByteArrayOutputStream out = null;
         while (src.hasRemaining()) {
-            dst.clear();
-            SSLEngineResult res = engine.wrap(src, dst);
+            myNetData.clear();
+            SSLEngineResult res = engine.wrap(src, myNetData);
             if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
-                dst = ByteBuffer.allocate(dst.capacity() * 2);
+                myNetData = ByteBuffer.allocate(myNetData.capacity() * 2);
                 continue;
             }
             if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
                 throw new EOFException("TLS closed during encrypt");
             }
-            dst.flip();
-            byte[] chunk = new byte[dst.remaining()];
-            dst.get(chunk);
+            if (res.bytesConsumed() == 0 && res.bytesProduced() == 0) {
+                throw new javax.net.ssl.SSLException("TLS wrap stalled: " + res.getHandshakeStatus());
+            }
+            myNetData.flip();
+            byte[] chunk = new byte[myNetData.remaining()];
+            myNetData.get(chunk);
+            if (out == null && !src.hasRemaining()) {
+                return chunk;
+            }
+            if (out == null) {
+                out = new ByteArrayOutputStream(plain.length + 128);
+            }
             out.write(chunk);
         }
-        return out.toByteArray();
+        return out != null ? out.toByteArray() : new byte[0];
     }
 
     public synchronized byte[] decrypt(byte[] cipher) throws Exception {
@@ -181,6 +208,9 @@ public final class TlsChannel {
             }
             if (res.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW || peerNetData.position() == 0) {
                 break;
+            }
+            if (res.bytesConsumed() == 0 && res.bytesProduced() == 0) {
+                throw new javax.net.ssl.SSLException("TLS unwrap stalled: " + res.getHandshakeStatus());
             }
         }
         return out.toByteArray();

@@ -1,10 +1,12 @@
 package dev.hizpo.launcher;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.Handler;
 import android.text.TextPaint;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Every app, four to a row, wrapped in {@link BounceScrollView} for smooth fling and rubber-band overscroll. */
@@ -31,6 +34,7 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
     private final Consumer<AppCatalog.App> launch;
     private List<AppCatalog.App> primaryApps = Collections.emptyList();
     private List<AppCatalog.App> redundantApps = Collections.emptyList();
+    private List<AppCatalog.App> lastSourceApps;
     private Theme theme = Theme.DAY;
     private boolean expanded;
 
@@ -42,6 +46,73 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
         grid = new GridBody(c);
         addView(grid, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         applyTheme(Theme.DAY);
+    }
+
+    @Override public boolean hasOverlappingRendering() {
+        return false;
+    }
+
+    static final int CULL_MARGIN_PX = 180;
+
+    /**
+     * Marks off-screen app cells {@link View#INVISIBLE} (never {@link View#GONE}) based on scroll
+     * position so entering Apps only records DisplayLists for visible rows while preserving exact
+     * scroll layout (no {@code drawChild} override).
+     */
+    void updateVisibleCells() {
+        if (grid == null || grid.collapsing) return;
+        int vh = getHeight();
+        if (vh <= 0) vh = 600;
+        int sy = getScrollY();
+        int ty = Math.round(grid.getTranslationY());
+        int top = sy - ty - CULL_MARGIN_PX;
+        int bottom = sy - ty + vh + CULL_MARGIN_PX;
+        for (int i = 0, n = grid.getChildCount(); i < n; i++) {
+            View child = grid.getChildAt(i);
+            int ct = child.getTop();
+            int cb = child.getBottom();
+            if (cb <= ct) continue;
+            int vis = (cb > top && ct < bottom) ? VISIBLE : INVISIBLE;
+            if (child.getVisibility() != vis) {
+                child.setVisibility(vis);
+            }
+        }
+    }
+
+    @Override protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        super.onScrollChanged(l, t, oldl, oldt);
+        updateVisibleCells();
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        updateVisibleCells();
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (changedView == this && visibility == VISIBLE) {
+            updateVisibleCells();
+        }
+    }
+
+    /**
+     * Pre-uploads visible app icon bitmaps to SkiaGL's GPU texture cache in staggered idle batches
+     * so Frame 1 of the APPS tab switch never stalls on RenderThread Sync & Upload.
+     */
+    void prewarmTextures(Handler targetUi, BooleanSupplier alive) {
+        prewarmTextures(targetUi, alive, null);
+    }
+
+    void prewarmTextures(Handler targetUi, BooleanSupplier alive, BooleanSupplier paused) {
+        int limit = Math.min(primaryApps.size(), 24);
+        if (limit <= 0) return;
+        List<Bitmap> icons = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
+            Bitmap b = primaryApps.get(i).icon;
+            if (b != null && !b.isRecycled()) icons.add(b);
+        }
+        Ui.prewarmBitmaps(targetUi, icons, 4, 40L, alive, paused);
     }
 
     /** Returns true for stock/legacy apps made redundant by this launcher and aa-receiver. */
@@ -84,6 +155,8 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
     }
 
     void setApps(List<AppCatalog.App> list) {
+        if (list != null && list == lastSourceApps) return;
+        lastSourceApps = list;
         if (list == null || list.isEmpty()) {
             primaryApps = Collections.emptyList();
             redundantApps = Collections.emptyList();
@@ -117,13 +190,48 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             if (app != null) launch.accept(app);
         };
         private final SectionHeader header;
+        private boolean collapsing;
 
         GridBody(Context c) {
             super(c);
-            header = new SectionHeader(c, () -> {
+            header = new SectionHeader(c, this::toggleSection);
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
+        private void toggleSection() {
+            int first = indexOfChild(header) + 1;
+            if (!expanded || !isShown() || first >= getChildCount()) {
                 expanded = !expanded;
-                sync();
-            });
+                sync(true);
+                return;
+            }
+            // Keep the rows measured until the fade and scroll finish. Otherwise
+            // ScrollView clamps to the shorter content height in a single frame.
+            collapsing = !collapsing;
+            header.bind(redundantApps.size(), !collapsing, theme, true);
+            if (collapsing) {
+                int bottom = Math.max(0, header.getBottom() + PAD_V - AppsGridView.this.getHeight());
+                if (AppsGridView.this.getScrollY() > bottom) AppsGridView.this.smoothScrollTo(0, bottom);
+            }
+            for (int i = first; i < getChildCount(); i++) {
+                View cell = getChildAt(i);
+                cell.animate().cancel();
+                cell.setVisibility(VISIBLE);
+                cell.setEnabled(!collapsing);
+                cell.animate().alpha(collapsing ? 0f : 1f).translationY(collapsing ? -10f : 0f)
+                        .setStartDelay(0).setDuration(250L).setInterpolator(collapsing ? Ui.IN : Ui.OUT)
+                        .withEndAction(collapsing && i == first ? this::finishCollapse : null).start();
+            }
+        }
+
+        private void finishCollapse() {
+            if (collapsing) {
+                sync(false);
+                updateVisibleCells();
+            }
         }
 
         void applyTheme(Theme t) {
@@ -146,6 +254,19 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
         }
 
         void sync() {
+            sync(false);
+        }
+
+        void sync(boolean animateReveal) {
+            if (collapsing) {
+                collapsing = false;
+                expanded = false;
+                for (int i = indexOfChild(header) + 1; i < getChildCount(); i++) {
+                    View cell = getChildAt(i);
+                    cell.animate().cancel();
+                    cell.setEnabled(true);
+                }
+            }
             int primaryCount = primaryApps.size();
             int redundantCount = redundantApps.size();
             int neededCells = primaryCount + (expanded ? redundantCount : 0);
@@ -166,7 +287,7 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             }
 
             if (canToggleInPlace(primaryCount, redundantCount)) {
-                header.bind(redundantCount, expanded, theme);
+                header.bind(redundantCount, expanded, theme, animateReveal && isShown());
                 int tailStart = primaryCount + 1;
                 if (expanded) {
                     int existingTail = getChildCount() - tailStart;
@@ -181,15 +302,36 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
                     }
                     if (!tailMatches) {
                         if (existingTail > 0) removeViews(tailStart, existingTail);
+                        boolean doAnim = animateReveal && isShown();
                         for (int i = 0; i < redundantCount; i++) {
                             Cell cell = pool.get(primaryCount + i);
                             if (cell.getParent() != null) {
                                 ((ViewGroup) cell.getParent()).removeView(cell);
                             }
+                            cell.animate().cancel();
+                            cell.setVisibility(VISIBLE);
                             addView(cell);
+                            if (doAnim) {
+                                int row = i / COLS;
+                                cell.setAlpha(0f);
+                                cell.setTranslationY(12f);
+                                cell.animate().alpha(1f).translationY(0f)
+                                        .setStartDelay(Math.min(row * 20L, 80L))
+                                        .setDuration(220L).setInterpolator(Ui.OUT)
+                                        .withEndAction(null).start();
+                            } else {
+                                cell.setAlpha(1f);
+                                cell.setTranslationY(0f);
+                            }
                         }
                     }
                 } else if (getChildCount() > tailStart) {
+                    for (int i = tailStart; i < getChildCount(); i++) {
+                        View child = getChildAt(i);
+                        child.animate().cancel();
+                        child.setAlpha(1f);
+                        child.setTranslationY(0f);
+                    }
                     removeViews(tailStart, getChildCount() - tailStart);
                 }
                 requestLayout();
@@ -199,14 +341,22 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             removeAllViews();
             int cellIdx = 0;
             for (int i = 0; i < primaryCount; i++) {
-                addView(pool.get(cellIdx++));
+                Cell cell = pool.get(cellIdx++);
+                cell.animate().cancel();
+                cell.setAlpha(1f);
+                cell.setTranslationY(0f);
+                addView(cell);
             }
             if (redundantCount > 0) {
-                header.bind(redundantCount, expanded, theme);
+                header.bind(redundantCount, expanded, theme, false);
                 addView(header);
                 if (expanded) {
                     for (int i = 0; i < redundantCount; i++) {
-                        addView(pool.get(cellIdx++));
+                        Cell cell = pool.get(cellIdx++);
+                        cell.animate().cancel();
+                        cell.setAlpha(1f);
+                        cell.setTranslationY(0f);
+                        addView(cell);
                     }
                 }
             }
@@ -298,11 +448,12 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint labelPaint = Ui.text(Ui.MEDIUM, 14f);
         private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path chevronPath = new Path();
         private final RectF rect = new RectF();
         private String title = "";
         private int lastCount = -1;
         private boolean expanded;
+        private float chevronDeg;
+        private ValueAnimator chevronAnim;
 
         SectionHeader(Context c, Runnable onToggle) {
             super(c);
@@ -317,6 +468,10 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             setOnClickListener(v -> onToggle.run());
         }
 
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
         void applyTheme(Theme t) {
             bgPaint.setColor(t.surface2);
             borderPaint.setColor(t.hairline);
@@ -325,13 +480,35 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             invalidate();
         }
 
-        void bind(int count, boolean expanded, Theme t) {
+        void bind(int count, boolean expanded, Theme t, boolean animate) {
             if (count != lastCount) {
                 lastCount = count;
                 this.title = "Replaced apps (" + count + ")";
             }
+            boolean changed = this.expanded != expanded;
             this.expanded = expanded;
+            float targetDeg = expanded ? 90f : 0f;
+            if (changed) {
+                if (chevronAnim != null) chevronAnim.cancel();
+                if (animate && isShown()) {
+                    chevronAnim = ValueAnimator.ofFloat(chevronDeg, targetDeg);
+                    chevronAnim.setDuration(220L);
+                    chevronAnim.setInterpolator(Ui.OUT);
+                    chevronAnim.addUpdateListener(a -> {
+                        chevronDeg = (float) a.getAnimatedValue();
+                        invalidate();
+                    });
+                    chevronAnim.start();
+                } else {
+                    chevronDeg = targetDeg;
+                }
+            }
             applyTheme(t);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (chevronAnim != null) chevronAnim.cancel();
+            super.onDetachedFromWindow();
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -346,17 +523,11 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
 
             float cx = w - 22f;
             float cy = h / 2f;
-            chevronPath.rewind();
-            if (expanded) {
-                chevronPath.moveTo(cx - 5f, cy - 2.5f);
-                chevronPath.lineTo(cx, cy + 2.5f);
-                chevronPath.lineTo(cx + 5f, cy - 2.5f);
-            } else {
-                chevronPath.moveTo(cx - 2.5f, cy - 5f);
-                chevronPath.lineTo(cx + 2.5f, cy);
-                chevronPath.lineTo(cx - 2.5f, cy + 5f);
-            }
-            c.drawPath(chevronPath, chevronPaint);
+            c.save();
+            c.rotate(chevronDeg, cx, cy);
+            c.drawLine(cx - 2.5f, cy - 5f, cx + 2.5f, cy, chevronPaint);
+            c.drawLine(cx + 2.5f, cy, cx - 2.5f, cy + 5f, chevronPaint);
+            c.restore();
         }
     }
 
@@ -374,6 +545,10 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             setOnClickListener(v -> onTap.accept(app));
         }
 
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
         void setInk(int ink) {
             label.setColor(ink);
             invalidate();
@@ -383,8 +558,14 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             label.setColor(ink);
             if (a != app) {
                 app = a;
-                text = "";
-                textWidth = -1;
+                int w = getWidth();
+                if (app != null && w > 0) {
+                    textWidth = w;
+                    text = Ui.fit(app.label, label, w);
+                } else {
+                    text = "";
+                    textWidth = -1;
+                }
             }
             invalidate();
         }
@@ -393,6 +574,13 @@ final class AppsGridView extends BounceScrollView implements Theme.Themed {
             app = null;
             text = "";
             textWidth = -1;
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            if (app != null && w > 0 && textWidth != w) {
+                textWidth = w;
+                text = Ui.fit(app.label, label, w);
+            }
         }
 
         @Override protected void onDraw(Canvas c) {

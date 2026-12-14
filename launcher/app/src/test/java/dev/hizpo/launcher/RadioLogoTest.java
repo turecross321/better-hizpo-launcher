@@ -188,5 +188,16 @@ public class RadioLogoTest {
         assertEquals(RadioLogoStore.sha256_16("n:P3 SR"), RadioLogoStore.sha256_16("n:P3 SR"));
         assertNull(RadioLogoStore.getCachedForArtKey(null));
         assertNull(RadioLogoStore.getCachedForArtKey("aa\u0001abc"));
+
+        RadioLogoStore.IndexEntry okEntry = new RadioLogoStore.IndexEntry();
+        okEntry.status = "ok";
+        RadioLogoStore.IndexEntry missEntry = new RadioLogoStore.IndexEntry();
+        missEntry.status = "miss";
+        assertTrue(RadioLogoStore.isNamedIconUncached(false, "n:P3 SR", false, true, null));
+        assertFalse(RadioLogoStore.isNamedIconUncached(true, "n:P3 SR", false, true, null));
+        assertFalse(RadioLogoStore.isNamedIconUncached(false, "n:P3 SR", true, false, null));
+        assertFalse(RadioLogoStore.isNamedIconUncached(false, "n:P3 SR", false, true, okEntry));
+        assertFalse(RadioLogoStore.isNamedIconUncached(false, "n:P3 SR", false, true, missEntry));
+        assertFalse(RadioLogoStore.isNamedIconUncached(false, "f:9850", false, true, null));
     }
 }

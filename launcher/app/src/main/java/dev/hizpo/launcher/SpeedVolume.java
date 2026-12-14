@@ -25,7 +25,7 @@ final class SpeedVolume {
     private static final SpeedVolume SHARED = new SpeedVolume();
     private static volatile boolean loaded;
 
-    private int mode = MEDIUM;
+    private int mode = OFF;
     private float smoothed = Float.NaN; // km/h, low-passed
     private long lastMs = -1;
     private long lastStepMs = Long.MIN_VALUE / 2;
@@ -52,7 +52,7 @@ final class SpeedVolume {
     // ---- the engine -------------------------------------------------------------------------------
 
     synchronized void setEngineMode(int mode) {
-        this.mode = mode < OFF || mode > HIGH ? MEDIUM : mode;
+        this.mode = mode < OFF || mode > HIGH ? OFF : mode;
     }
 
     synchronized int engineMode() {
@@ -160,11 +160,11 @@ final class SpeedVolume {
 
     // ---- the app's one engine ---------------------------------------------------------------------
 
-    /** The saved strength; MEDIUM until the driver changes it. */
+    /** The saved strength; OFF until the driver changes it. */
     static int mode(Context c) {
         if (!loaded) {
             synchronized (SHARED) {
-                SHARED.setEngineMode(c.getApplicationContext().getSharedPreferences("home", Context.MODE_PRIVATE).getInt(PREF, MEDIUM));
+                SHARED.setEngineMode(c.getApplicationContext().getSharedPreferences("home", Context.MODE_PRIVATE).getInt(PREF, OFF));
                 loaded = true;
             }
         }
@@ -172,7 +172,7 @@ final class SpeedVolume {
     }
 
     static void setMode(Context c, int mode) {
-        int m = mode < OFF || mode > HIGH ? MEDIUM : mode;
+        int m = mode < OFF || mode > HIGH ? OFF : mode;
         c.getApplicationContext().getSharedPreferences("home", Context.MODE_PRIVATE).edit().putInt(PREF, m).apply();
         SHARED.setEngineMode(m);
         loaded = true;

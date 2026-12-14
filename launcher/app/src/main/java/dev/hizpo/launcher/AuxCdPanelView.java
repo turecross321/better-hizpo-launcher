@@ -134,6 +134,10 @@ public class AuxCdPanelView extends FrameLayout implements Theme.Themed {
         refresh();
     }
 
+    @Override public boolean hasOverlappingRendering() {
+        return false;
+    }
+
     public AuxCdController controller() {
         return controller;
     }
@@ -305,6 +309,7 @@ public class AuxCdPanelView extends FrameLayout implements Theme.Themed {
     // Left Hero Card
 
     private final class HeroCard extends View implements Theme.Themed {
+        @Override public boolean hasOverlappingRendering() { return false; }
         private final CardDrawable card = new CardDrawable(22);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
@@ -482,6 +487,7 @@ public class AuxCdPanelView extends FrameLayout implements Theme.Themed {
     // Right Status & Guidance Card
 
     private final class DetailCard extends View implements Theme.Themed {
+        @Override public boolean hasOverlappingRendering() { return false; }
         private final CardDrawable card = new CardDrawable(22);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
@@ -656,6 +662,7 @@ public class AuxCdPanelView extends FrameLayout implements Theme.Themed {
     // Segmented Tab Pill & Status Pill & Eject Button
 
     private final class Seg extends View implements Theme.Themed {
+        @Override public boolean hasOverlappingRendering() { return false; }
         private final String[] labels;
         private int sel;
         private final TextPaint tp = Ui.text(Ui.BOLD, 17);
@@ -719,6 +726,7 @@ public class AuxCdPanelView extends FrameLayout implements Theme.Themed {
     }
 
     private final class StatusPill extends View implements Theme.Themed {
+        @Override public boolean hasOverlappingRendering() { return false; }
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint tp = Ui.text(Ui.BOLD, 13);
         private final RectF r = new RectF();
@@ -760,6 +768,7 @@ public class AuxCdPanelView extends FrameLayout implements Theme.Themed {
 
     /** Round eject button drawing a crisp vector eject glyph matching {@link Btn}. */
     private final class EjectBtn extends View implements Theme.Themed {
+        @Override public boolean hasOverlappingRendering() { return false; }
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path tri = new Path();
         private final RectF r = new RectF();

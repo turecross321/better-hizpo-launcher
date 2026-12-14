@@ -21,8 +21,11 @@ import android.provider.Settings;
 import android.util.Log;
 
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -36,8 +39,50 @@ final class DeviceControl {
     private static final String PREF_LAST_WIFI_SSID = "lastWifiSsid";
     private static final String PREF_LAST_WIFI_NET_ID = "lastWifiNetId";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final long CONNECTING_GRACE_MS = 4500L;
     private static volatile boolean resetting;
+    private static volatile long connectingGraceUntilMs;
     private static final AtomicBoolean reconnecting = new AtomicBoolean(false);
+    private static final AtomicInteger snapshotGen = new AtomicInteger(0);
+    private static final ExecutorService STATUS_IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "device-status");
+        t.setDaemon(true);
+        return t;
+    });
+
+    static final class Snapshot {
+        final String wifiStatus;
+        final boolean adbEnabled;
+        final String adbStatus;
+
+        Snapshot(String wifiStatus, boolean adbEnabled, String adbStatus) {
+            this.wifiStatus = wifiStatus;
+            this.adbEnabled = adbEnabled;
+            this.adbStatus = adbStatus;
+        }
+    }
+
+    /** Reads live Wi-Fi and ADB status off the main thread, coalescing rapid bursts, and posts back to UI. */
+    static void readSnapshotAsync(Context c, Consumer<Snapshot> onResult) {
+        if (onResult == null) return;
+        if (c == null) {
+            MAIN.post(() -> onResult.accept(new Snapshot("Not connected", false, "Off")));
+            return;
+        }
+        final Context app = c.getApplicationContext();
+        final int gen = snapshotGen.incrementAndGet();
+        STATUS_IO.execute(() -> {
+            if (gen != snapshotGen.get()) return;
+            String wifi = wifiStatus(app);
+            boolean adbOn = isAdbEnabled(app);
+            String adbText = resolveAdbStatus(adbOn, adbOn ? AndroidAuto.property("service.adb.tcp.port") : "");
+            if (gen != snapshotGen.get()) return;
+            Snapshot snap = new Snapshot(wifi, adbOn, adbText);
+            MAIN.post(() -> {
+                if (gen == snapshotGen.get()) onResult.accept(snap);
+            });
+        });
+    }
 
     private DeviceControl() {}
 
@@ -59,70 +104,150 @@ final class DeviceControl {
                 .getString(PREF_LAST_WIFI_SSID, "");
     }
 
-    /** A short line for the Settings card: "Connected · MyHotspot", "Connecting…", "Wi-Fi off" or "Not connected". */
+    private static final class WifiReading {
+        static final WifiReading OFFLINE = new WifiReading("Not connected", 0);
+        final String status;
+        final int strength;
+
+        WifiReading(String status, int strength) {
+            this.status = status;
+            this.strength = strength;
+        }
+    }
+
+    static int wifiStrength(Context c) {
+        return readWifi(c).strength;
+    }
+
+    // Independent of the settings card's snapshot generation. Polling the offline
+    // map must not cancel an in-flight settings refresh.
+    static void readWifiStatusAsync(Context c, Consumer<String> result) {
+        Context app = c.getApplicationContext();
+        STATUS_IO.execute(() -> {
+            String status = wifiStatus(app);
+            MAIN.post(() -> result.accept(status));
+        });
+    }
+
     static String wifiStatus(Context c) {
-        if (c == null) return "Not connected";
+        return readWifi(c).status;
+    }
+
+    private static WifiReading readWifi(Context c) {
+        if (c == null) return WifiReading.OFFLINE;
         try {
             Context app = c.getApplicationContext();
             WifiManager wifi = app.getSystemService(WifiManager.class);
-            if (wifi == null) return "Not connected";
+            if (wifi == null) return WifiReading.OFFLINE;
             int wifiState = wifi.getWifiState();
-            if (wifiState == WifiManager.WIFI_STATE_DISABLING) return "Turning off…";
-            if (wifiState == WifiManager.WIFI_STATE_DISABLED) return "Wi-Fi off";
-            if (wifiState == WifiManager.WIFI_STATE_ENABLING) return "Turning on…";
-            if (wifiState != WifiManager.WIFI_STATE_ENABLED && !wifi.isWifiEnabled()) return "Wi-Fi off";
+            boolean wifiEnabled = false;
+            try {
+                wifiEnabled = wifi.isWifiEnabled();
+            } catch (RuntimeException ignored) {}
 
-            boolean connected = false;
+            boolean cmConnected = false;
             NetworkInfo.DetailedState netDetailed = null;
             ConnectivityManager cm = app.getSystemService(ConnectivityManager.class);
             if (cm != null) {
-                Network active = cm.getActiveNetwork();
-                if (active != null) {
-                    NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                        connected = true;
-                    }
-                }
                 @SuppressWarnings("deprecation")
                 NetworkInfo wifiNet = cm.getNetworkInfo(ConnectivityManager.TYPE_WIFI);
                 if (wifiNet != null) {
-                    if (wifiNet.isConnected()) connected = true;
                     netDetailed = wifiNet.getDetailedState();
+                    if (wifiNet.isConnected()) cmConnected = true;
+                }
+                for (Network net : cm.getAllNetworks()) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        @SuppressWarnings("deprecation")
+                        NetworkInfo ni = cm.getNetworkInfo(net);
+                        if (ni != null) {
+                            if (ni.isConnected()) {
+                                cmConnected = true;
+                                netDetailed = ni.getDetailedState();
+                            } else if (netDetailed == null
+                                    || netDetailed == NetworkInfo.DetailedState.IDLE
+                                    || netDetailed == NetworkInfo.DetailedState.DISCONNECTED) {
+                                netDetailed = ni.getDetailedState();
+                            }
+                        } else if (net.equals(cm.getActiveNetwork())) {
+                            cmConnected = true;
+                        }
+                    }
                 }
             }
 
             WifiInfo info = wifi.getConnectionInfo();
             SupplicantState st = info == null ? null : info.getSupplicantState();
-            if (!connected && netDetailed == NetworkInfo.DetailedState.OBTAINING_IPADDR) {
-                return "Getting IP…";
-            }
-            if (connected || (st == SupplicantState.COMPLETED
-                    && netDetailed != NetworkInfo.DetailedState.CONNECTING
-                    && netDetailed != NetworkInfo.DetailedState.AUTHENTICATING
-                    && netDetailed != NetworkInfo.DetailedState.SCANNING
-                    && netDetailed != NetworkInfo.DetailedState.DISCONNECTED
-                    && netDetailed != NetworkInfo.DetailedState.DISCONNECTING)) {
-                String ssid = cleanSsid(info == null ? null : info.getSSID());
-                if (!ssid.isEmpty() && info != null && info.getNetworkId() >= 0) {
-                    saveLastWifi(app, ssid, info.getNetworkId());
+            String ssid = cleanSsid(info == null ? null : info.getSSID());
+            int netId = info == null ? -1 : info.getNetworkId();
+            @SuppressWarnings("deprecation")
+            int ipAddress = info == null ? 0 : info.getIpAddress();
+            boolean connectingAttempt = reconnecting.get() || SystemClock.uptimeMillis() < connectingGraceUntilMs;
+
+            String status = resolveWifiStatus(wifiState, wifiEnabled, cmConnected, netDetailed,
+                    st, ssid, netId, ipAddress, connectingAttempt);
+            if (status.startsWith("Connected")) {
+                connectingGraceUntilMs = 0L;
+                if (!ssid.isEmpty() && netId >= 0) {
+                    saveLastWifi(app, ssid, netId);
                 }
-                return ssid.isEmpty() ? "Connected" : "Connected · " + ssid;
+            } else if ("Wi-Fi off".equals(status) || "Turning off…".equals(status)) {
+                connectingGraceUntilMs = 0L;
             }
-            if (st == SupplicantState.AUTHENTICATING || st == SupplicantState.ASSOCIATING
-                    || st == SupplicantState.ASSOCIATED || st == SupplicantState.FOUR_WAY_HANDSHAKE
-                    || st == SupplicantState.GROUP_HANDSHAKE
-                    || netDetailed == NetworkInfo.DetailedState.CONNECTING
-                    || netDetailed == NetworkInfo.DetailedState.AUTHENTICATING) {
-                return "Connecting…";
-            }
-            if (st == SupplicantState.SCANNING || netDetailed == NetworkInfo.DetailedState.SCANNING) {
-                return "Scanning…";
-            }
-            return "Not connected";
+            int strength = status.startsWith("Connected") && info != null
+                    ? 1 + WifiManager.calculateSignalLevel(info.getRssi(), 4) : 0;
+            return new WifiReading(status, strength);
         } catch (RuntimeException e) {
             Log.w(TAG, "wifiStatus failed: " + e);
-            return "Not connected";
+            return WifiReading.OFFLINE;
         }
+    }
+
+    /** Pure Wi-Fi state resolver used by {@link #wifiStatus(Context)} and unit tests. */
+    static String resolveWifiStatus(int wifiState, boolean wifiEnabled, boolean cmConnected,
+                                    NetworkInfo.DetailedState netDetailed, SupplicantState supplicantState,
+                                    String ssid, int networkId, int ipAddress, boolean connectingAttempt) {
+        if (wifiState == WifiManager.WIFI_STATE_DISABLING) return "Turning off\u2026";
+        if (wifiState == WifiManager.WIFI_STATE_DISABLED) return "Wi-Fi off";
+        if (wifiState == WifiManager.WIFI_STATE_ENABLING) return "Turning on\u2026";
+        if (wifiState != WifiManager.WIFI_STATE_ENABLED && !wifiEnabled) return "Wi-Fi off";
+
+        boolean supplicantConnecting = supplicantState == SupplicantState.AUTHENTICATING
+                || supplicantState == SupplicantState.ASSOCIATING
+                || supplicantState == SupplicantState.ASSOCIATED
+                || supplicantState == SupplicantState.FOUR_WAY_HANDSHAKE
+                || supplicantState == SupplicantState.GROUP_HANDSHAKE;
+        boolean supplicantDisconnected = supplicantState == SupplicantState.DISCONNECTED
+                || supplicantState == SupplicantState.INACTIVE
+                || supplicantState == SupplicantState.INTERFACE_DISABLED;
+        boolean obtainingIp = netDetailed == NetworkInfo.DetailedState.OBTAINING_IPADDR;
+        boolean netConnecting = netDetailed == NetworkInfo.DetailedState.CONNECTING
+                || netDetailed == NetworkInfo.DetailedState.AUTHENTICATING
+                || netDetailed == NetworkInfo.DetailedState.VERIFYING_POOR_LINK
+                || netDetailed == NetworkInfo.DetailedState.CAPTIVE_PORTAL_CHECK;
+        boolean netDisconnected = netDetailed == NetworkInfo.DetailedState.DISCONNECTED
+                || netDetailed == NetworkInfo.DetailedState.DISCONNECTING
+                || netDetailed == NetworkInfo.DetailedState.FAILED;
+
+        boolean connected = cmConnected
+                && !obtainingIp
+                && !netConnecting
+                && !netDisconnected
+                && !supplicantConnecting
+                && !supplicantDisconnected
+                && (ipAddress != 0 || netDetailed == NetworkInfo.DetailedState.CONNECTED);
+        if (connected) {
+            return (ssid == null || ssid.isEmpty()) ? "Connected" : "Connected \u00b7 " + ssid;
+        }
+        if (obtainingIp) {
+            return "Getting IP\u2026";
+        }
+        if (supplicantConnecting || netConnecting
+                || (!netDisconnected && supplicantState == SupplicantState.COMPLETED && networkId >= 0)
+                || connectingAttempt) {
+            return "Connecting\u2026";
+        }
+        return "Not connected";
     }
 
     private static void saveLastWifi(Context app, String ssid, int netId) {
@@ -154,7 +279,10 @@ final class DeviceControl {
             postResult(onResult, "Wi-Fi unavailable");
             return;
         }
-        if (resetting || !reconnecting.compareAndSet(false, true)) return;
+        if (resetting || !reconnecting.compareAndSet(false, true)) {
+            postResult(onResult, "Wi-Fi busy");
+            return;
+        }
         Context app = c.getApplicationContext();
         Thread t = new Thread(() -> {
             String result = "Reconnecting Wi-Fi…";
@@ -164,52 +292,43 @@ final class DeviceControl {
                     result = "Wi-Fi unavailable";
                     return;
                 }
+                int wifiState = WifiManager.WIFI_STATE_UNKNOWN;
                 boolean enabled = false;
                 try {
-                    enabled = wifi.isWifiEnabled();
-                    if (!enabled) {
-                        wifi.setWifiEnabled(true);
-                    }
+                    wifiState = wifi.getWifiState();
+                    enabled = wifiState == WifiManager.WIFI_STATE_ENABLED && wifi.isWifiEnabled();
                 } catch (RuntimeException e) {
-                    Log.w(TAG, "wifi enable failed: " + e);
+                    Log.w(TAG, "wifi state check failed: " + e);
                 }
+                boolean justEnabled = false;
                 if (!enabled) {
-                    long deadline = SystemClock.uptimeMillis() + 1500L;
-                    while (SystemClock.uptimeMillis() < deadline) {
-                        try {
-                            if (wifi.isWifiEnabled()) break;
-                        } catch (RuntimeException ignored) {}
-                        sleep(150);
+                    if (!enableWifiAndWait(app, wifi, 6000L)) {
+                        result = "Couldn\u2019t turn on Wi-Fi";
+                        return;
                     }
+                    justEnabled = true;
+                    // Give wpa_supplicant a short beat to load saved networks after cold enable.
+                    sleep(350);
                 }
 
                 SharedPreferences prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                 String savedSsid = prefs.getString(PREF_LAST_WIFI_SSID, "");
                 int savedNetId = prefs.getInt(PREF_LAST_WIFI_NET_ID, -1);
 
-                List<WifiConfiguration> configured = null;
-                try {
-                    @SuppressWarnings("deprecation")
-                    List<WifiConfiguration> list = wifi.getConfiguredNetworks();
-                    configured = list;
-                } catch (RuntimeException e) {
-                    Log.w(TAG, "getConfiguredNetworks failed: " + e);
+                List<WifiConfiguration> configured = readConfiguredNetworks(wifi);
+                if (justEnabled && (configured == null || configured.isEmpty())) {
+                    sleep(450);
+                    configured = readConfiguredNetworks(wifi);
                 }
 
-                List<android.net.wifi.ScanResult> scans = null;
-                try {
-                    @SuppressWarnings("deprecation")
-                    boolean started = wifi.startScan();
-                    scans = wifi.getScanResults();
-                } catch (RuntimeException e) {
-                    Log.w(TAG, "getScanResults failed: " + e);
-                }
+                List<android.net.wifi.ScanResult> scans = scanAndReadResults(app, wifi, justEnabled ? 2500L : 800L);
 
                 WifiConfiguration target = findBestAvailableNetwork(configured, scans);
                 if (target == null) target = findTargetNetwork(configured, savedSsid, savedNetId);
                 if (target != null) {
                     String ssid = cleanSsid(target.SSID);
                     if (ssid.isEmpty()) ssid = savedSsid;
+                    connectingGraceUntilMs = SystemClock.uptimeMillis() + CONNECTING_GRACE_MS;
                     try {
                         wifi.disconnect();
                         wifi.enableNetwork(target.networkId, true);
@@ -219,6 +338,9 @@ final class DeviceControl {
                     }
                     result = ssid.isEmpty() ? "Connecting to best Wi-Fi\u2026" : "Connecting to " + ssid + "\u2026";
                 } else {
+                    if (configured == null || !configured.isEmpty()) {
+                        connectingGraceUntilMs = SystemClock.uptimeMillis() + CONNECTING_GRACE_MS;
+                    }
                     try {
                         wifi.reconnect();
                     } catch (RuntimeException e) {
@@ -235,6 +357,154 @@ final class DeviceControl {
         }, "wifi-reconnect");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** Enables Wi-Fi and waits up to {@code timeoutMs} for {@link WifiManager#WIFI_STATE_ENABLED}. */
+    private static boolean enableWifiAndWait(Context app, WifiManager wifi, long timeoutMs) {
+        final Object lock = new Object();
+        final boolean[] sawEnabledBroadcast = {false};
+        BroadcastReceiver stateRx = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent intent) {
+                int st = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN);
+                if (st == WifiManager.WIFI_STATE_ENABLED) {
+                    synchronized (lock) {
+                        sawEnabledBroadcast[0] = true;
+                        lock.notifyAll();
+                    }
+                }
+            }
+        };
+        boolean registered = false;
+        try {
+            app.registerReceiver(stateRx, new IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION));
+            registered = true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "registerReceiver WIFI_STATE_CHANGED failed: " + e);
+        }
+        try {
+            boolean reqOk = false;
+            try {
+                reqOk = wifi.setWifiEnabled(true);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "wifi.setWifiEnabled(true) failed: " + e);
+            }
+            if (!reqOk) {
+                root("svc wifi enable", 5);
+            }
+            long deadline = SystemClock.uptimeMillis() + timeoutMs;
+            boolean rootTried = !reqOk;
+            long startMs = SystemClock.uptimeMillis();
+            while (true) {
+                try {
+                    if (wifi.getWifiState() == WifiManager.WIFI_STATE_ENABLED) return true;
+                } catch (RuntimeException ignored) {}
+                synchronized (lock) {
+                    if (sawEnabledBroadcast[0]) return true;
+                    long remain = deadline - SystemClock.uptimeMillis();
+                    if (remain <= 0L) break;
+                    if (!rootTried && SystemClock.uptimeMillis() - startMs >= 2500L) {
+                        try {
+                            if (wifi.getWifiState() == WifiManager.WIFI_STATE_DISABLED) {
+                                rootTried = true;
+                                root("svc wifi enable", 5);
+                            }
+                        } catch (RuntimeException ignored) {}
+                    }
+                    try {
+                        lock.wait(Math.min(200L, remain));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+            }
+            try {
+                return wifi.getWifiState() == WifiManager.WIFI_STATE_ENABLED;
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        } finally {
+            if (registered) {
+                try {
+                    app.unregisterReceiver(stateRx);
+                } catch (RuntimeException ignored) {}
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static List<WifiConfiguration> readConfiguredNetworks(WifiManager wifi) {
+        try {
+            return wifi.getConfiguredNetworks();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "getConfiguredNetworks failed: " + e);
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static List<android.net.wifi.ScanResult> scanAndReadResults(Context app, WifiManager wifi, long scanWaitMs) {
+        final Object lock = new Object();
+        final boolean[] scanArrived = {false};
+        BroadcastReceiver scanRx = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent intent) {
+                synchronized (lock) {
+                    scanArrived[0] = true;
+                    lock.notifyAll();
+                }
+            }
+        };
+        boolean registered = false;
+        try {
+            app.registerReceiver(scanRx, new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION));
+            registered = true;
+        } catch (RuntimeException ignored) {}
+        try {
+            boolean started = false;
+            try {
+                started = wifi.startScan();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "startScan failed: " + e);
+            }
+            List<android.net.wifi.ScanResult> scans = null;
+            try {
+                scans = wifi.getScanResults();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "getScanResults failed: " + e);
+            }
+            if ((scans == null || scans.isEmpty()) && started && scanWaitMs > 0L) {
+                long deadline = SystemClock.uptimeMillis() + scanWaitMs;
+                while (true) {
+                    synchronized (lock) {
+                        if (scanArrived[0]) break;
+                        long remain = deadline - SystemClock.uptimeMillis();
+                        if (remain <= 0L) break;
+                        try {
+                            lock.wait(Math.min(250L, remain));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    try {
+                        List<android.net.wifi.ScanResult> fresh = wifi.getScanResults();
+                        if (fresh != null && !fresh.isEmpty()) return fresh;
+                    } catch (RuntimeException ignored) {}
+                }
+                try {
+                    scans = wifi.getScanResults();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "getScanResults retry failed: " + e);
+                }
+            }
+            return scans;
+        } finally {
+            if (registered) {
+                try {
+                    app.unregisterReceiver(scanRx);
+                } catch (RuntimeException ignored) {}
+            }
+        }
     }
 
     private static WifiConfiguration findBestAvailableNetwork(
@@ -297,7 +567,7 @@ final class DeviceControl {
             @Override
             public void onReceive(Context context, Intent intent) {
                 MAIN.removeCallbacks(onChange);
-                MAIN.post(onChange);
+                MAIN.postDelayed(onChange, 80L);
             }
         };
         try {
@@ -307,6 +577,10 @@ final class DeviceControl {
             Log.w(TAG, "registerWifiListener failed: " + e);
             return null;
         }
+    }
+
+    static void cancelWifiRefresh(Runnable onChange) {
+        MAIN.removeCallbacks(onChange);
     }
 
     /**
@@ -330,6 +604,7 @@ final class DeviceControl {
                     }
                     sleep(1500);
                     try {
+                        connectingGraceUntilMs = SystemClock.uptimeMillis() + CONNECTING_GRACE_MS;
                         wifi.setWifiEnabled(true);
                         wifi.reconnect();
                     } catch (RuntimeException e) {
@@ -344,8 +619,10 @@ final class DeviceControl {
                         root("svc wifi disable; sleep 1; svc wifi enable", 8);
                         sleep(1000);
                     }
+                    connectingGraceUntilMs = SystemClock.uptimeMillis() + CONNECTING_GRACE_MS;
                 } else {
                     root("svc wifi disable; sleep 1; svc wifi enable", 8);
+                    connectingGraceUntilMs = SystemClock.uptimeMillis() + CONNECTING_GRACE_MS;
                 }
             } finally {
                 resetting = false;
@@ -365,38 +642,128 @@ final class DeviceControl {
         }
     }
 
+    /**
+     * True only when USB debugging is genuinely enabled in system settings AND active in the USB
+     * configuration (when USB config properties are populated) and adbd is not stopped.
+     */
+    static boolean isAdbActuallyEnabled(boolean adbSettingOn, String usbConfig,
+                                        String persistUsbConfig, String adbdSvc) {
+        if (!adbSettingOn) return false;
+        // A saved boot configuration can still include adb after live USB has switched to MTP.
+        String config = usbConfig == null || usbConfig.trim().isEmpty() ? persistUsbConfig : usbConfig;
+        if (config != null && !config.trim().isEmpty() && !containsCommaToken(config, "adb")) return false;
+        String svc = adbdSvc == null ? "" : adbdSvc.trim();
+        return svc.isEmpty() || "running".equalsIgnoreCase(svc);
+    }
+
+    private static boolean containsCommaToken(String csv, String token) {
+        if (csv == null || csv.isEmpty()) return false;
+        for (String part : csv.split(",")) {
+            if (token.equalsIgnoreCase(part.trim())) return true;
+        }
+        return false;
+    }
+
+    /** Pure ADB status string helper: never reports ON unless USB debugging is actually active. */
+    static String resolveAdbStatus(boolean adbActuallyEnabled, String tcpPort) {
+        if (!adbActuallyEnabled) return "Off";
+        String port = tcpPort == null ? "" : tcpPort.trim();
+        if (!port.isEmpty()) {
+            try {
+                int number = Integer.parseInt(port);
+                if (number > 0 && number <= 65535) return "On \u00b7 :" + number;
+            } catch (NumberFormatException ignored) {}
+        }
+        return "On (USB)";
+    }
+
+    /** True only when live system state confirms USB debugging is enabled. */
+    static boolean isAdbEnabled(Context c) {
+        if (c == null) return false;
+        try {
+            boolean setting = Settings.Global.getInt(c.getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 1;
+            if (!setting) return false;
+            String usbCfg = AndroidAuto.property("sys.usb.config");
+            String persistUsbCfg = AndroidAuto.property("persist.sys.usb.config");
+            String adbdSvc = AndroidAuto.property("init.svc.adbd");
+            return isAdbActuallyEnabled(setting, usbCfg, persistUsbCfg, adbdSvc);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** Short ADB status for Settings: "On · :5555", "On (USB)" or "Off". */
     static String adbStatus(Context c) {
+        if (c == null) return "Off";
         try {
-            boolean usb = Settings.Global.getInt(c.getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 1;
-            String port = AndroidAuto.property("service.adb.tcp.port");
-            boolean tcp = port != null && !port.isEmpty() && !"-1".equals(port) && !"0".equals(port);
-            if (tcp && usb) return "On \u00b7 :" + port;
-            if (tcp) return "TCP :" + port;
-            return usb ? "On (USB)" : "Off";
+            return resolveAdbStatus(isAdbEnabled(c), AndroidAuto.property("service.adb.tcp.port"));
         } catch (RuntimeException e) {
-            return "Unknown";
+            return "Off";
         }
     }
 
     /**
-     * Enables USB debugging and wireless ADB on TCP port 5555 via root (restarting adbd so `adb connect` works
-     * immediately). Calls onDone(success) on the main thread.
+     * Enables USB debugging and wireless ADB on TCP port 5555 via root (updating {@code adb_enabled},
+     * {@code persist.sys.usb.config}/{@code sys.usb.config}, and restarting {@code adbd}). Calls
+     * {@code onDone} on the main thread with the verified live state.
      */
-    static void enableAdb(Context c, java.util.function.Consumer<Boolean> onDone) {
+    static void enableAdb(Context c, Consumer<Boolean> onDone) {
+        setAdbEnabled(c, true, onDone);
+    }
+
+    /**
+     * Enables or disables USB debugging via root (falling back to {@link Settings.Global#putInt} if
+     * privileged), then verifies the actual live state before reporting success.
+     */
+    static void setAdbEnabled(Context c, boolean enable, Consumer<Boolean> onDone) {
+        if (c == null) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(false));
+            return;
+        }
         Context app = c.getApplicationContext();
         Thread t = new Thread(() -> {
-            boolean ok = root("settings put global adb_enabled 1; setprop service.adb.tcp.port 5555; stop adbd; start adbd", 8);
-            if (!ok) {
+            if (enable) {
+                String cmd = "settings put global development_settings_enabled 1; "
+                        + "settings put global adb_enabled 1; "
+                        + "cfg=$(getprop persist.sys.usb.config); "
+                        + "case \",$cfg,\" in *,adb,*) ;; ,,|,none,) setprop persist.sys.usb.config mtp,adb ;; *) setprop persist.sys.usb.config \"$cfg,adb\" ;; esac; "
+                        + "ucfg=$(getprop sys.usb.config); "
+                        + "case \",$ucfg,\" in *,adb,*) ;; ,,|,none,) setprop sys.usb.config mtp,adb ;; *) setprop sys.usb.config \"$ucfg,adb\" ;; esac; "
+                        + "setprop service.adb.tcp.port 5555; "
+                        + "stop adbd 2>/dev/null; start adbd 2>/dev/null || setprop ctl.restart adbd 2>/dev/null || setprop ctl.start adbd 2>/dev/null";
+                root(cmd, 8);
                 try {
-                    ok = Settings.Global.putInt(app.getContentResolver(), Settings.Global.ADB_ENABLED, 1);
-                } catch (RuntimeException e) {
-                    Log.w(TAG, "enableAdb fallback failed: " + e);
+                    Settings.Global.putInt(app.getContentResolver(), Settings.Global.ADB_ENABLED, 1);
+                } catch (RuntimeException ignored) {}
+                sleep(300);
+                boolean live = isAdbEnabled(app);
+                if (!live) {
+                    sleep(250);
+                    live = isAdbEnabled(app);
                 }
+                final boolean result = live;
+                if (onDone != null) MAIN.post(() -> onDone.accept(result));
+            } else {
+                String cmd = "settings put global adb_enabled 0; "
+                        + "strip_adb() { out=''; IFS=','; for x in $1; do [ \"$x\" = 'adb' ] || [ -z \"$x\" ] || out=\"${out:+$out,}$x\"; done; echo \"${out:-mtp}\"; }; "
+                        + "setprop persist.sys.usb.config \"$(strip_adb \"$(getprop persist.sys.usb.config)\")\"; "
+                        + "setprop sys.usb.config \"$(strip_adb \"$(getprop sys.usb.config)\")\"; "
+                        + "setprop service.adb.tcp.port -1; "
+                        + "stop adbd 2>/dev/null || setprop ctl.stop adbd 2>/dev/null";
+                root(cmd, 8);
+                try {
+                    Settings.Global.putInt(app.getContentResolver(), Settings.Global.ADB_ENABLED, 0);
+                } catch (RuntimeException ignored) {}
+                sleep(250);
+                // A failed read or a transient adbd restart does not confirm the setting was cleared.
+                boolean disabled = false;
+                try {
+                    disabled = Settings.Global.getInt(app.getContentResolver(), Settings.Global.ADB_ENABLED, -1) == 0;
+                } catch (RuntimeException ignored) {}
+                final boolean result = disabled;
+                if (onDone != null) MAIN.post(() -> onDone.accept(result));
             }
-            final boolean result = ok;
-            if (onDone != null) MAIN.post(() -> onDone.accept(result));
-        }, "enable-adb");
+        }, "toggle-adb");
         t.setDaemon(true);
         t.start();
     }
@@ -435,12 +802,109 @@ final class DeviceControl {
         t.start();
     }
 
+    static final class SaveLogResult {
+        final boolean ok;
+        final String path;
+        final int lines;
+        final String error;
+
+        SaveLogResult(boolean ok, String path, int lines, String error) {
+            this.ok = ok;
+            this.path = path == null ? "" : path;
+            this.lines = lines;
+            this.error = error == null ? "" : error;
+        }
+    }
+
+    static String formatLogcatSince(long sinceWallMs) {
+        return new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+                .format(new java.util.Date(sinceWallMs));
+    }
+
+    /**
+     * Captures logcat for the past {@code minutes} minutes on a background thread and writes it to
+     * {@code Download/hizpo-log-<minutes>m-<timestamp>.txt} (falling back to app external files).
+     */
+    static void saveLogForMinutes(Context c, int minutes, Consumer<SaveLogResult> onDone) {
+        if (c == null) {
+            if (onDone != null) MAIN.post(() -> onDone.accept(new SaveLogResult(false, "", 0, "No context")));
+            return;
+        }
+        final int clampedMin = Math.max(1, Math.min(240, minutes));
+        final Context app = c.getApplicationContext();
+        Thread t = new Thread(() -> {
+            long now = System.currentTimeMillis();
+            long since = now - clampedMin * 60_000L;
+            String sinceArg = formatLogcatSince(since);
+            String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                    .format(new java.util.Date(now));
+            String fileName = "hizpo-log-" + clampedMin + "m-" + stamp + ".txt";
+
+            java.io.File dir = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS);
+            if (dir == null || (!dir.exists() && !dir.mkdirs()) || !dir.canWrite()) {
+                java.io.File fallback = app.getExternalFilesDir(null);
+                if (fallback != null) dir = fallback;
+            }
+            if (dir == null || (!dir.exists() && !dir.mkdirs())) {
+                SaveLogResult res = new SaveLogResult(false, "", 0, "Storage unavailable");
+                if (onDone != null) MAIN.post(() -> onDone.accept(res));
+                return;
+            }
+            java.io.File outFile = new java.io.File(dir, fileName);
+            SaveLogResult res = writeLogcatWindow(sinceArg, outFile);
+            if (onDone != null) MAIN.post(() -> onDone.accept(res));
+        }, "save-log");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static SaveLogResult writeLogcatWindow(String sinceArg, java.io.File outFile) {
+        String[][] cmds = {
+                {"logcat", "-d", "-v", "threadtime", "-T", sinceArg},
+                {"logcat", "-d", "-v", "threadtime"}
+        };
+        String lastErr = "logcat failed";
+        for (String[] cmd : cmds) {
+            Process p = null;
+            int lines = 0;
+            try {
+                p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                try (java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8));
+                     java.io.BufferedWriter bw = new java.io.BufferedWriter(
+                             new java.io.OutputStreamWriter(new java.io.FileOutputStream(outFile),
+                                     java.nio.charset.StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        bw.write(line);
+                        bw.newLine();
+                        lines++;
+                    }
+                }
+                boolean exited = p.waitFor(10, TimeUnit.SECONDS);
+                if (exited && p.exitValue() == 0 && lines > 0) {
+                    return new SaveLogResult(true, outFile.getAbsolutePath(), lines, "");
+                }
+                lastErr = "logcat exited " + (exited ? p.exitValue() : "timeout") + " (" + lines + " lines)";
+            } catch (java.io.IOException | RuntimeException e) {
+                lastErr = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new SaveLogResult(false, outFile.getAbsolutePath(), lines, "Interrupted");
+            } finally {
+                if (p != null) p.destroy();
+            }
+        }
+        return new SaveLogResult(false, outFile.getAbsolutePath(), 0, lastErr);
+    }
+
     /** Runs one command as root; true if su started and exited 0 inside the timeout. Never throws. */
     private static boolean root(String command, int timeoutSeconds) {
         Process p = null;
         try {
             p = Runtime.getRuntime().exec(new String[]{"su", "-c", command});
-            if (!p.waitFor(timeoutSeconds, TimeUnit.SECONDS)) return true; // still running: a reboot kills us, a stuck su is not worth waiting for
+            if (!p.waitFor(timeoutSeconds, TimeUnit.SECONDS)) return false;
             return p.exitValue() == 0;
         } catch (java.io.IOException | RuntimeException e) {
             Log.w(TAG, "su '" + command + "' failed: " + e);

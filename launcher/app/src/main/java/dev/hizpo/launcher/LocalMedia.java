@@ -37,6 +37,9 @@ class LocalMedia {
     private static final String EXTRA_APPID = "extra_appid";
     private static final long TICK_MS = 500L;
 
+    static final String PREF_LAST_VIDEO_PATH = "last_video_path";
+    static final String PREF_LAST_VIDEO_POS = "last_video_pos";
+
     static final class Item {
         final long id;
         final String path;
@@ -44,14 +47,25 @@ class LocalMedia {
         final String artist;
         final String album;
         final long durationMs;
+        final int width;
+        final int height;
+        final String folder;
 
         Item(long id, String path, String title, String artist, String album, long durationMs) {
+            this(id, path, title, artist, album, durationMs, 0, 0, "");
+        }
+
+        Item(long id, String path, String title, String artist, String album, long durationMs,
+             int width, int height, String folder) {
             this.id = id;
             this.path = path;
             this.title = title;
             this.artist = artist;
             this.album = album;
             this.durationMs = durationMs;
+            this.width = width;
+            this.height = height;
+            this.folder = folder != null ? folder : "";
         }
     }
 
@@ -293,6 +307,10 @@ class LocalMedia {
             if (released) return;
             List<Item> list = ensureListLocked(kind);
             if (index < 0 || index >= list.size()) return;
+            if ("video".equals(kind) && "video".equals(activeKind) && index == currentIndex
+                    && currentItem != null && (isPlaying || playWhenPrepared)) {
+                return;
+            }
             playItemLocked(kind, index, list.get(index));
         }
         notifyMediaChanged();
@@ -617,23 +635,35 @@ class LocalMedia {
 
     private List<Item> queryList(String kind) {
         List<Item> result = new ArrayList<>();
+        boolean isVideo = "video".equals(kind);
         Uri uri;
         if ("audio".equals(kind)) {
             uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-        } else if ("video".equals(kind)) {
+        } else if (isVideo) {
             uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
         } else {
             return result;
         }
 
-        String[] projection = {
-                MediaStore.MediaColumns._ID,
-                MediaStore.MediaColumns.DATA,
-                MediaStore.MediaColumns.TITLE,
-                MediaStore.Audio.AudioColumns.ARTIST,
-                MediaStore.Audio.AudioColumns.ALBUM,
-                MediaStore.MediaColumns.DURATION
-        };
+        String[] projection = isVideo
+                ? new String[]{
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DATA,
+                        MediaStore.MediaColumns.TITLE,
+                        MediaStore.MediaColumns.DURATION,
+                        MediaStore.Video.VideoColumns.WIDTH,
+                        MediaStore.Video.VideoColumns.HEIGHT,
+                        MediaStore.Video.VideoColumns.RESOLUTION,
+                        MediaStore.Video.VideoColumns.BUCKET_DISPLAY_NAME
+                }
+                : new String[]{
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.DATA,
+                        MediaStore.MediaColumns.TITLE,
+                        MediaStore.Audio.AudioColumns.ARTIST,
+                        MediaStore.Audio.AudioColumns.ALBUM,
+                        MediaStore.MediaColumns.DURATION
+                };
         String selection = MediaStore.MediaColumns.DATA + " IS NOT NULL AND "
                 + MediaStore.MediaColumns.DURATION + " > 0";
         String sortOrder = MediaStore.MediaColumns.TITLE + " COLLATE NOCASE ASC";
@@ -644,9 +674,13 @@ class LocalMedia {
             int idCol = c.getColumnIndex(MediaStore.MediaColumns._ID);
             int pathCol = c.getColumnIndex(MediaStore.MediaColumns.DATA);
             int titleCol = c.getColumnIndex(MediaStore.MediaColumns.TITLE);
-            int artistCol = c.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST);
-            int albumCol = c.getColumnIndex(MediaStore.Audio.AudioColumns.ALBUM);
+            int artistCol = isVideo ? -1 : c.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST);
+            int albumCol = isVideo ? -1 : c.getColumnIndex(MediaStore.Audio.AudioColumns.ALBUM);
             int durCol = c.getColumnIndex(MediaStore.MediaColumns.DURATION);
+            int widthCol = isVideo ? c.getColumnIndex(MediaStore.Video.VideoColumns.WIDTH) : -1;
+            int heightCol = isVideo ? c.getColumnIndex(MediaStore.Video.VideoColumns.HEIGHT) : -1;
+            int resCol = isVideo ? c.getColumnIndex(MediaStore.Video.VideoColumns.RESOLUTION) : -1;
+            int bucketCol = isVideo ? c.getColumnIndex(MediaStore.Video.VideoColumns.BUCKET_DISPLAY_NAME) : -1;
 
             while (c.moveToNext()) {
                 long id = idCol >= 0 ? c.getLong(idCol) : -1L;
@@ -657,12 +691,46 @@ class LocalMedia {
                 String artist = artistCol >= 0 ? cleanMeta(c.getString(artistCol)) : "";
                 String album = albumCol >= 0 ? cleanMeta(c.getString(albumCol)) : "";
                 long durationMs = durCol >= 0 ? c.getLong(durCol) : 0L;
-                result.add(new Item(id, path, title, artist, album, durationMs));
+                int width = widthCol >= 0 ? c.getInt(widthCol) : 0;
+                int height = heightCol >= 0 ? c.getInt(heightCol) : 0;
+                if (isVideo && (width <= 0 || height <= 0) && resCol >= 0) {
+                    String res = c.getString(resCol);
+                    int[] parsed = parseResolution(res);
+                    if (parsed != null) {
+                        width = parsed[0];
+                        height = parsed[1];
+                    }
+                }
+                String folder = "";
+                if (isVideo) {
+                    if (bucketCol >= 0) folder = cleanMeta(c.getString(bucketCol));
+                    if (folder.isEmpty()) folder = folderFromPath(path);
+                }
+                result.add(new Item(id, path, title, artist, album, durationMs, width, height, folder));
             }
         } catch (SecurityException | IllegalArgumentException e) {
             Log.w(TAG, "MediaStore query failed for " + kind, e);
         }
         return result;
+    }
+
+    private static int[] parseResolution(String res) {
+        if (res == null || res.isEmpty()) return null;
+        int sep = res.indexOf('x');
+        if (sep < 0) sep = res.indexOf('X');
+        if (sep < 0) sep = res.indexOf('\u00d7');
+        if (sep <= 0 || sep >= res.length() - 1) return null;
+        try {
+            int w = Integer.parseInt(res.substring(0, sep).trim());
+            int h = Integer.parseInt(res.substring(sep + 1).trim());
+            if (w > 0 && h > 0) return new int[]{w, h};
+        } catch (NumberFormatException ignored) { }
+        return null;
+    }
+
+    private static String folderFromPath(String path) {
+        File parent = new File(path).getParentFile();
+        return parent != null ? parent.getName() : "";
     }
 
     private void playItemLocked(String kind, int index, Item item) {
@@ -729,7 +797,8 @@ class LocalMedia {
                 int dur = mp.getDuration();
                 if (dur > 0 && currentItem != null && currentItem.durationMs <= 0) {
                     currentItem = new Item(currentItem.id, currentItem.path, currentItem.title,
-                            currentItem.artist, currentItem.album, dur);
+                            currentItem.artist, currentItem.album, dur,
+                            currentItem.width, currentItem.height, currentItem.folder);
                     if ("audio".equals(activeKind) && lastAudioItem != null
                             && currentItem.path.equals(lastAudioItem.path)) {
                         lastAudioItem = currentItem;
@@ -861,12 +930,12 @@ class LocalMedia {
         if (isAaConnected()) return;
         android.content.SharedPreferences prefs = context.getSharedPreferences("home", Context.MODE_PRIVATE);
         if (!"local".equals(prefs.getString("last_source", ""))) return;
-        if (android.provider.Settings.System.getInt(context.getContentResolver(), "mcu_current_source", 0) == 4) return;
         long lastId = prefs.getLong("last_audio_id", -1L);
         int lastPos = prefs.getInt("last_audio_pos", 0);
         final boolean restorePaused = prefs.getBoolean("last_user_paused", false);
         if (lastId <= 0) return;
         new Thread(() -> {
+            if (android.provider.Settings.System.getInt(context.getContentResolver(), "mcu_current_source", 0) == 4) return;
             List<Item> items = queryList("audio");
             if (items.isEmpty()) return;
             int idx = -1;
@@ -975,6 +1044,10 @@ class LocalMedia {
             lastVideoIndex = index;
             lastVideoItem = item;
             lastVideoPos = clampedPos;
+            context.getSharedPreferences("home", Context.MODE_PRIVATE).edit()
+                    .putString(PREF_LAST_VIDEO_PATH, item.path)
+                    .putInt(PREF_LAST_VIDEO_POS, clampedPos)
+                    .apply();
         }
     }
 
@@ -983,6 +1056,20 @@ class LocalMedia {
         Item savedItem = "video".equals(kind) ? lastVideoItem : lastAudioItem;
         int savedIndex = "video".equals(kind) ? lastVideoIndex : lastAudioIndex;
         int savedPos = "video".equals(kind) ? lastVideoPos : lastAudioPos;
+
+        if ("video".equals(kind) && savedItem == null) {
+            android.content.SharedPreferences prefs = context.getSharedPreferences("home", Context.MODE_PRIVATE);
+            String savedPath = prefs.getString(PREF_LAST_VIDEO_PATH, "");
+            int prefPos = Math.max(0, prefs.getInt(PREF_LAST_VIDEO_POS, 0));
+            if (!savedPath.isEmpty()) {
+                for (int i = 0; i < list.size(); i++) {
+                    if (savedPath.equals(list.get(i).path)) {
+                        playItemLocked(kind, i, list.get(i), prefPos);
+                        return true;
+                    }
+                }
+            }
+        }
 
         if (savedItem != null) {
             int idx = resolveItemIndexLocked(list, savedIndex, savedItem);

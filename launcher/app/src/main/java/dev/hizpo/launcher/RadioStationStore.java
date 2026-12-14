@@ -36,6 +36,14 @@ final class RadioStationStore {
     private static final Pattern FREQ_ECHO = Pattern.compile(
             "(?i)^(?:(?:FM|AM|MHZ|KHZ)\\s*)*[0-9]+(?:[.,][0-9]+)?(?:\\s*(?:FM|AM|MHZ|KHZ))*$");
     private static final Pattern UNIT_ONLY = Pattern.compile("(?i)^(?:FM|AM|MHZ|KHZ)$");
+    private static final Pattern RDS_NOISE_SYMBOLS = Pattern.compile("[?@#$%^~=<>\\{\\}\\[\\]\\\\|;\uFFFD]");
+    private static final Pattern REPEATED_PUNCT = Pattern.compile("[-_.*,/+'!:]{2,}");
+    private static final Pattern URL_OR_DOMAIN = Pattern.compile(
+            "(?i)(?:https?://|www\\.|\\b\\S+\\.(?:com|net|org|eu|se|fi|no|dk|nu|info|io)\\b)");
+    private static final Pattern TIME_OR_TEMP = Pattern.compile(
+            "(?i)^(?:\\d{1,2}[:.]\\d{2}[a-z]?|-?\\d{1,2}\\s*°?\\s*[CF])$");
+    private static final Pattern RT_PREFIX_OR_CONTACT = Pattern.compile(
+            "(?i)^(?:(?:NOW|NYT|SMS|TEL|URL|WEB)\\s*[:-]|(?:SMS|TEL)\\s+\\d)");
 
     /** One remembered station. Plain fields so that Gson can read and write it. */
     static final class Station {
@@ -233,13 +241,57 @@ final class RadioStationStore {
             sb.setLength(MAX_NAME);
         }
         String s = sb.toString().trim();
-        if (letters == 0 || letters + digits < 2 || others > letters + digits) return "";
+        if (s.isEmpty() || letters == 0 || letters + digits < 2) return "";
+        if (others > 2 || others * 2 > letters + digits) return "";
+        if (hasBrokenEdgeDelimiter(s) || hasFourIdenticalChars(s)) return "";
+        if (RDS_NOISE_SYMBOLS.matcher(s).find() || REPEATED_PUNCT.matcher(s).find()) return "";
+        if (URL_OR_DOMAIN.matcher(s).find() || TIME_OR_TEMP.matcher(s).matches()
+                || RT_PREFIX_OR_CONTACT.matcher(s).find()) {
+            return "";
+        }
+        if (isShortAllLowerFragment(s, digits)) return "";
         if (FREQ_ECHO.matcher(s).matches() || UNIT_ONLY.matcher(s).matches()) return "";
         if (freq > 0 && onlyDigits(s).equals(onlyDigits(formatEcho(freq))) && letters <= 3
                 && s.toUpperCase(Locale.ROOT).replaceAll("[^\\p{L}]", "").matches("(?:FM|AM|MHZ|KHZ)*")) {
             return "";
         }
         return s;
+    }
+
+    private static boolean hasBrokenEdgeDelimiter(String s) {
+        char first = s.charAt(0);
+        char last = s.charAt(s.length() - 1);
+        if (isBrokenDelimiter(first) || first == '+' || first == '!') return true;
+        return isBrokenDelimiter(last);
+    }
+
+    private static boolean isBrokenDelimiter(char c) {
+        return c == '-' || c == '_' || c == '*' || c == '/' || c == '.'
+                || c == ',' || c == ':' || c == '\'' || c == '"';
+    }
+
+    private static boolean hasFourIdenticalChars(String s) {
+        int run = 1;
+        char prev = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = Character.toUpperCase(s.charAt(i));
+            if (i > 0 && c == prev && !Character.isWhitespace(c)) {
+                if (++run >= 4) return true;
+            } else {
+                prev = c;
+                run = 1;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isShortAllLowerFragment(String s, int digits) {
+        if (s.length() > 3 || digits > 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isUpperCase(c) || !Character.isLetter(c)) return false;
+        }
+        return true;
     }
 
     private static String formatEcho(int freq) {
@@ -324,10 +376,19 @@ final class RadioStationStore {
             changed = true;
         }
         if (!cleanName.isEmpty() && !cleanName.equals(s.name)) {
-            boolean keepKnownBrand = !s.name.isEmpty()
-                    && RadioLogoCatalog.match(s.name) != null
-                    && RadioLogoCatalog.match(cleanName) == null;
-            if (!keepKnownBrand) {
+            boolean keepExisting = false;
+            if (!s.name.isEmpty()) {
+                String existingKey = channelKey(s.name);
+                String newKey = channelKey(cleanName);
+                boolean keepKnownBrand = RadioLogoCatalog.match(s.name) != null
+                        && RadioLogoCatalog.match(cleanName) == null;
+                boolean truncatedFragment = !newKey.isEmpty()
+                        && existingKey.contains(newKey)
+                        && cleanName.length() < s.name.length();
+                boolean unverifiedPresetOverwrite = !heard && !(newKey.contains(existingKey) && cleanName.length() > s.name.length());
+                keepExisting = keepKnownBrand || truncatedFragment || unverifiedPresetOverwrite;
+            }
+            if (!keepExisting) {
                 s.name = cleanName;
                 changed = true;
             }

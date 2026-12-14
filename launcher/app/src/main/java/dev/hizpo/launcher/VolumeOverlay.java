@@ -51,8 +51,13 @@ class VolumeOverlay {
 
     private final Context context;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService ipc = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "206VolIpc");
+        t.setDaemon(true);
+        return t;
+    });
     private VolumeView view;
-    private IBinder service;
+    private volatile IBinder service;
     private long connected;
     private int kind = MEDIA;
     private boolean held; // a finger is on it
@@ -267,9 +272,12 @@ class VolumeOverlay {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             service = binder;
             connected = SystemClock.elapsedRealtime();
-            call(REGISTER_CALLBACK, data -> data.writeStrongBinder(callback));
-            if (mediaLevel < 0) mediaLevel = query(MEDIA);
-            muteChanged();
+            ipc.execute(() -> {
+                if (service != binder) return;
+                call(REGISTER_CALLBACK, data -> data.writeStrongBinder(callback));
+                if (mediaLevel < 0) mediaLevel = query(MEDIA);
+                handler.post(VolumeOverlay::muteChanged);
+            });
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             service = null;

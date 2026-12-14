@@ -33,6 +33,12 @@ public final class AaWifiBootstrap {
     };
 
     private static final int MAX_RFCOMM_PROTO_LEN = 8192;
+    public static final int STATUS_UNSET = Integer.MIN_VALUE;
+
+    public interface Listener {
+        default void onPhoneRfcommReady() {}
+        default void onWifiConnectStatus(int status) {}
+    }
 
     interface RfcommSender {
         void sendRfcomm(byte[] data);
@@ -40,19 +46,88 @@ public final class AaWifiBootstrap {
 
     private final RfcommSender sender;
     private final int tcpPort;
+    private final Listener listener;
     private final ByteArrayOutputStream rxBuf = new ByteArrayOutputStream(256);
     private SoftApController.ApInfo apInfo;
     private boolean active;
+    private boolean verReqSent;
     private boolean pendingInfoReq;
     private boolean pendingVerResp;
+    private boolean verRespReceived;
+    private boolean infoReqReceived;
+    private boolean startRespReceived;
+    private int connectStatus = STATUS_UNSET;
 
     public AaWifiBootstrap(ZbtClient zbt, int tcpPort) {
-        this(zbt::sendRfcomm, tcpPort);
+        this(zbt::sendRfcomm, tcpPort, null);
+    }
+
+    public AaWifiBootstrap(ZbtClient zbt, int tcpPort, Listener listener) {
+        this(zbt::sendRfcomm, tcpPort, listener);
     }
 
     AaWifiBootstrap(RfcommSender sender, int tcpPort) {
+        this(sender, tcpPort, null);
+    }
+
+    AaWifiBootstrap(RfcommSender sender, int tcpPort, Listener listener) {
         this.sender = sender;
         this.tcpPort = tcpPort;
+        this.listener = listener;
+    }
+
+    /**
+     * Sends WifiVersionRequest before SoftAP finishes starting so the phone's RFCOMM exchange
+     * runs in parallel with hotspot startup. Preserves any already-queued handshake response.
+     */
+    public synchronized void prepareForSession() {
+        if (active) return;
+        if (!pendingVerResp && !pendingInfoReq) {
+            rxBuf.reset();
+            verRespReceived = false;
+            infoReqReceived = false;
+            startRespReceived = false;
+            connectStatus = STATUS_UNSET;
+            verReqSent = true;
+            sendVersionRequest();
+        }
+    }
+
+    /** Sends a lightweight WifiVersionRequest probe while idle to detect when a locked phone wakes AA. */
+    public synchronized boolean sendProbeIfIdle() {
+        if (active || pendingVerResp || pendingInfoReq) return false;
+        rxBuf.reset();
+        verRespReceived = false;
+        infoReqReceived = false;
+        startRespReceived = false;
+        connectStatus = STATUS_UNSET;
+        verReqSent = true;
+        sendVersionRequest();
+        return true;
+    }
+
+    /** Re-sends WifiVersionRequest during an active wait if the phone has not replied yet. */
+    public synchronized boolean resendVersionRequestIfNoResponse() {
+        if (!active || verRespReceived || infoReqReceived) return false;
+        verReqSent = true;
+        sendVersionRequest();
+        return true;
+    }
+
+    public synchronized boolean hasAnyRfcommResponse() {
+        return verRespReceived || infoReqReceived || startRespReceived || connectStatus != STATUS_UNSET;
+    }
+
+    public synchronized boolean hasPendingHandshake() {
+        return pendingVerResp || pendingInfoReq;
+    }
+
+    public synchronized boolean hasWifiJoinFailed() {
+        return connectStatus != STATUS_UNSET && connectStatus != 0;
+    }
+
+    public synchronized int getConnectStatus() {
+        return connectStatus;
     }
 
     public synchronized void start(SoftApController.ApInfo ap) {
@@ -62,7 +137,8 @@ public final class AaWifiBootstrap {
             pendingVerResp = false;
             Log.i(TAG, "Fulfilling queued WifiVersionResponse -> sending WifiStartRequest");
             sendStartRequest();
-        } else {
+        } else if (!verReqSent) {
+            verReqSent = true;
             sendVersionRequest();
         }
         if (pendingInfoReq) {
@@ -75,39 +151,61 @@ public final class AaWifiBootstrap {
     public synchronized void reset() {
         this.active = false;
         this.apInfo = null;
+        this.verReqSent = false;
         this.pendingInfoReq = false;
         this.pendingVerResp = false;
+        this.verRespReceived = false;
+        this.infoReqReceived = false;
+        this.startRespReceived = false;
+        this.connectStatus = STATUS_UNSET;
         this.rxBuf.reset();
     }
 
-    public synchronized void onRfcommData(byte[] raw) {
+    public void onRfcommData(byte[] raw) {
         if (raw == null || raw.length == 0) return;
-        rxBuf.write(raw, 0, raw.length);
-        byte[] buf = rxBuf.toByteArray();
-        int off = 0;
-        while (buf.length - off >= 4) {
-            int protoLen = ((buf[off] & 0xff) << 8) | (buf[off + 1] & 0xff);
-            int msgId = ((buf[off + 2] & 0xff) << 8) | (buf[off + 3] & 0xff);
-            if (protoLen > MAX_RFCOMM_PROTO_LEN) {
-                Log.w(TAG, "Corrupt RFCOMM protoLen=" + protoLen + " msg=" + msgId + ", resetting buffer");
-                rxBuf.reset();
-                return;
+        boolean notifyReady = false;
+        int notifyConnStatus = STATUS_UNSET;
+        synchronized (this) {
+            rxBuf.write(raw, 0, raw.length);
+            byte[] buf = rxBuf.toByteArray();
+            int off = 0;
+            while (buf.length - off >= 4) {
+                int protoLen = ((buf[off] & 0xff) << 8) | (buf[off + 1] & 0xff);
+                int msgId = ((buf[off + 2] & 0xff) << 8) | (buf[off + 3] & 0xff);
+                if (protoLen > MAX_RFCOMM_PROTO_LEN) {
+                    Log.w(TAG, "Corrupt RFCOMM protoLen=" + protoLen + " msg=" + msgId + ", resetting buffer");
+                    rxBuf.reset();
+                    return;
+                }
+                if (buf.length - off < 4 + protoLen) {
+                    break; // wait for remaining bytes of fragmented RFCOMM frame
+                }
+                byte[] proto = Arrays.copyOfRange(buf, off + 4, off + 4 + protoLen);
+                off += 4 + protoLen;
+                int prevConnect = connectStatus;
+                handleRfcommMsg(msgId, proto);
+                if (!active && (msgId == RFCOMM_WIFI_VER_RESP || msgId == RFCOMM_WIFI_INFO_REQ)
+                        && (pendingVerResp || pendingInfoReq)) {
+                    notifyReady = true;
+                }
+                if (connectStatus != STATUS_UNSET && connectStatus != prevConnect) {
+                    notifyConnStatus = connectStatus;
+                }
             }
-            if (buf.length - off < 4 + protoLen) {
-                break; // wait for remaining bytes of fragmented RFCOMM frame
+            rxBuf.reset();
+            if (off < buf.length) {
+                rxBuf.write(buf, off, buf.length - off);
             }
-            byte[] proto = Arrays.copyOfRange(buf, off + 4, off + 4 + protoLen);
-            off += 4 + protoLen;
-            handleRfcommMsg(msgId, proto);
         }
-        rxBuf.reset();
-        if (off < buf.length) {
-            rxBuf.write(buf, off, buf.length - off);
+        if (listener != null) {
+            if (notifyReady) listener.onPhoneRfcommReady();
+            if (notifyConnStatus != STATUS_UNSET) listener.onWifiConnectStatus(notifyConnStatus);
         }
     }
 
     private void handleRfcommMsg(int msgId, byte[] proto) {
         if (msgId == RFCOMM_WIFI_INFO_REQ) {
+            infoReqReceived = true;
             if (active && apInfo != null) {
                 Log.i(TAG, "WifiInfoRequest received -> sending credentials");
                 sendInfoResponse();
@@ -118,6 +216,7 @@ public final class AaWifiBootstrap {
             return;
         }
         if (msgId == RFCOMM_WIFI_VER_RESP) {
+            verRespReceived = true;
             if (active && apInfo != null) {
                 Log.i(TAG, "WifiVersionResponse received -> sending WifiStartRequest");
                 sendStartRequest();
@@ -131,10 +230,12 @@ public final class AaWifiBootstrap {
 
         switch (msgId) {
             case RFCOMM_WIFI_START_RESP:
+                startRespReceived = true;
                 Log.i(TAG, "WifiStartResponse received status=" + parseFirstVarint(proto));
                 break;
             case RFCOMM_WIFI_CONN_STATUS:
-                Log.i(TAG, "WifiConnectStatus received status=" + parseFirstVarint(proto));
+                connectStatus = parseFirstVarint(proto);
+                Log.i(TAG, "WifiConnectStatus received status=" + connectStatus);
                 break;
             default:
                 Log.d(TAG, "Unknown RFCOMM msg=" + msgId + " len=" + proto.length);

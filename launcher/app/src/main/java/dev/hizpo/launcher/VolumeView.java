@@ -32,6 +32,7 @@ final class VolumeView extends View {
     private final CardDrawable disc = new CardDrawable(64);
     private Theme theme = Theme.DAY;
     private int kind = MEDIA, current, max = 40;
+    private String currentText = "0";
     private boolean dragging, shown, drawn;
     private float ring = -1f; // the level as drawn, 0..1: it glides to the real one
     private long ringAt;
@@ -76,6 +77,7 @@ final class VolumeView extends View {
         kind = type;
         if (!dragging && level != current) {
             current = level;
+            currentText = String.valueOf(level);
             invalidate();
         } else if (!dragging) {
             // The same level again at an end: the buttons are still being pushed against the stop
@@ -181,7 +183,7 @@ final class VolumeView extends View {
         paint.setStrokeWidth(3);
         paint.setColor(theme.accent);
         c.drawCircle(kx, ky, 5, paint);
-        c.drawText(String.valueOf(current), CX, 12 + 66, value);
+        c.drawText(currentText, CX, 12 + 66, value);
         Drawable icon = kind == CALL ? phone : kind == GUIDE ? guide
                 : speaker[current == 0 ? 0 : current > max / 2 ? 2 : 1];
         int ix = (int) CX - 9, iy = 12 + 73;
@@ -206,6 +208,7 @@ final class VolumeView extends View {
             return;
         }
         current = v;
+        currentText = String.valueOf(v);
         invalidate();
         listener.set(v);
     }

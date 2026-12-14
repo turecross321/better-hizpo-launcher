@@ -90,7 +90,12 @@ class CallOverlay {
 
     /** The home screen came, went, opened its app list or loaded its page. */
     static void follow() {
-        if (instance != null) instance.update();
+        CallOverlay o = instance;
+        if (o == null) return;
+        // ContentObserver already tracks key_bt_state transitions; when no call is active,
+        // skip the synchronous Settings.System Binder IPC and redundant HomeActivity.call(null).
+        if (!o.debug && o.state < INCOMING) return;
+        o.update();
     }
 
     /** A button on the home screen's call card. Main thread only. */

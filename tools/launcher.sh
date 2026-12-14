@@ -32,6 +32,7 @@ case ${1:-} in
     adb shell pm grant $pkg android.permission.RECORD_AUDIO || true # live Visualizer(0) FFT for the music visualizer
     adb shell pm grant $pkg android.permission.ACCESS_FINE_LOCATION
     adb shell pm grant $pkg android.permission.READ_EXTERNAL_STORAGE
+    adb shell pm grant $pkg android.permission.WRITE_EXTERNAL_STORAGE || true
     adb shell pm grant $pkg android.permission.CAMERA
     adb shell pm grant $pkg android.permission.READ_CONTACTS || true
     adb shell appops set $pkg SYSTEM_ALERT_WINDOW allow # the volume bar and call screen

@@ -1,5 +1,8 @@
 package dev.hizpo.launcher;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -8,6 +11,7 @@ import android.graphics.RectF;
 import android.text.TextPaint;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 
 import java.util.Locale;
@@ -122,14 +126,7 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
 
         resetBtn = Ui.place(sheet, new Btn(c).label("Reset", Ui.text(Ui.BOLD, 14.5f)), 758, 11, 86, 42);
         resetBtn.radius(14);
-        resetBtn.setOnClickListener(v -> {
-            density = DEFAULT_DPI;
-            dockRight = false;
-            res = 2;
-            fps = 1;
-            syncControls(true);
-            emit();
-        });
+        resetBtn.setOnClickListener(v -> resetDefaults());
 
         doneBtn = Ui.place(sheet, new Btn(c).label("Done", Ui.text(Ui.BOLD, 15.5f)), 854, 11, 106, 42);
         doneBtn.radius(14);
@@ -154,32 +151,28 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
         minusBtn = Ui.place(controlsCard, new Btn(c).label("\u2212 5", Ui.text(Ui.BOLD, 14.5f)), 16, 110, 88, 38);
         minusBtn.radius(12);
         minusBtn.setOnClickListener(v -> {
-            int next = Math.max(MIN_DPI, density - 5);
-            if (next != density) {
-                density = next;
-                syncControls(false);
-                emit();
+            int base = dpiSlider.targetOrCurrentDensity();
+            int next = Math.max(MIN_DPI, base - 5);
+            if (next != base || next != density) {
+                dpiSlider.glideToDensity(next, true);
             }
         });
 
         defaultDpiBtn = Ui.place(controlsCard, new Btn(c).label("Default", Ui.text(Ui.BOLD, 14f)), 112, 110, 102, 38);
         defaultDpiBtn.radius(12);
         defaultDpiBtn.setOnClickListener(v -> {
-            if (density != DEFAULT_DPI) {
-                density = DEFAULT_DPI;
-                syncControls(false);
-                emit();
+            if (dpiSlider.targetOrCurrentDensity() != DEFAULT_DPI || density != DEFAULT_DPI) {
+                dpiSlider.glideToDensity(DEFAULT_DPI, true);
             }
         });
 
         plusBtn = Ui.place(controlsCard, new Btn(c).label("+ 5", Ui.text(Ui.BOLD, 14.5f)), 222, 110, 88, 38);
         plusBtn.radius(12);
         plusBtn.setOnClickListener(v -> {
-            int next = Math.min(MAX_DPI, density + 5);
-            if (next != density) {
-                density = next;
-                syncControls(false);
-                emit();
+            int base = dpiSlider.targetOrCurrentDensity();
+            int next = Math.min(MAX_DPI, base + 5);
+            if (next != base || next != density) {
+                dpiSlider.glideToDensity(next, true);
             }
         });
 
@@ -218,10 +211,13 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
         }), 16, 394, 294, 42);
 
         applyTheme(Theme.DAY);
-        syncControls(true);
+        syncControls(true, true);
     }
 
     void setOpenState(boolean isOpen) {
+        // The host decides whether to reconnect immediately after closing.
+        // Commit a tap still in flight before it reads the changed flag.
+        if (open && !isOpen) dpiSlider.finishSelection();
         this.open = isOpen;
     }
 
@@ -234,7 +230,17 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
         this.dockRight = dockRight;
         this.res = (res >= 1 && res <= 3) ? res : 2;
         this.fps = (fps == 2) ? 2 : 1;
-        syncControls(true);
+        syncControls(true, true);
+    }
+
+    private void resetDefaults() {
+        dockRight = false;
+        res = 2;
+        fps = 1;
+        dockSeg.select(0);
+        resSeg.select(1);
+        fpsSeg.select(0);
+        dpiSlider.glideToDensity(DEFAULT_DPI, true);
     }
 
     private void closePressed() {
@@ -245,17 +251,14 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
         if (listener != null) listener.onChanged(density, dockRight, res, fps);
     }
 
-    private void syncControls(boolean updateSegments) {
+    private void syncControls(boolean updateSegments, boolean immediate) {
         updateCachedStrings();
         if (updateSegments) {
             dockSeg.select(dockRight ? 1 : 0);
             resSeg.select(res - 1);
             fpsSeg.select(fps == 2 ? 1 : 0);
         }
-        boolean dirty = density != DEFAULT_DPI || dockRight || res != 2 || fps != 1;
-        resetBtn.setEnabled(dirty);
-        resetBtn.setAlpha(dirty ? 1f : 0.38f);
-        dpiSlider.invalidate();
+        dpiSlider.syncToDensity(immediate);
         controlsCard.invalidate();
         sheet.invalidate();
     }
@@ -628,33 +631,233 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF track = new RectF();
         private final RectF marker = new RectF();
+        private final int touchSlop;
+        private float displayDensity = DEFAULT_DPI;
+        private float thumbScale = 1f;
+        private float downX;
+        private boolean movedPastSlop;
+        private boolean pendingEmit;
+        private int tapTarget = DEFAULT_DPI;
+        private ValueAnimator tapAnim, scaleAnim;
         boolean dragging;
 
         DpiSlider(Context c) {
             super(c);
+            touchSlop = ViewConfiguration.get(c).getScaledTouchSlop();
             setClickable(true);
+        }
+
+        int targetOrCurrentDensity() {
+            return (tapAnim != null && tapAnim.isRunning()) ? tapTarget : density;
+        }
+
+        void syncToDensity(boolean immediate) {
+            if (immediate || !isAttachedToWindow() || !isShown()) {
+                pendingEmit = false;
+                cancelTapAnim();
+                displayDensity = density;
+                tapTarget = density;
+                invalidate();
+                return;
+            }
+            animateDisplayTo(density, false);
+        }
+
+        void glideToDensity(int targetDpi, boolean emitOnEnd) {
+            int clamped = clampSnapped(targetDpi);
+            if (!isAttachedToWindow() || !isShown()) {
+                pendingEmit = false;
+                cancelTapAnim();
+                displayDensity = clamped;
+                tapTarget = clamped;
+                density = clamped;
+                updateCachedStrings();
+                controlsCard.invalidate();
+                sheet.invalidate();
+                invalidate();
+                if (emitOnEnd) emit();
+                return;
+            }
+            animateDisplayTo(clamped, emitOnEnd);
+        }
+
+        private void cancelTapAnim() {
+            if (tapAnim != null) {
+                tapAnim.cancel();
+                tapAnim = null;
+            }
+        }
+
+        private void animateThumbScale(float to, long ms) {
+            if (scaleAnim != null) {
+                scaleAnim.cancel();
+                scaleAnim = null;
+            }
+            if (!isAttachedToWindow() || !isShown()) {
+                thumbScale = to;
+                invalidate();
+                return;
+            }
+            if (Math.abs(thumbScale - to) < 0.005f) {
+                thumbScale = to;
+                return;
+            }
+            ValueAnimator a = ValueAnimator.ofFloat(thumbScale, to);
+            a.setDuration(ms);
+            a.setInterpolator(Ui.OUT);
+            a.addUpdateListener(anim -> {
+                thumbScale = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            a.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (scaleAnim == a) scaleAnim = null;
+                }
+            });
+            scaleAnim = a;
+            a.start();
+        }
+
+        private void animateDisplayTo(float target, boolean emitOnEnd) {
+            int targetInt = clampSnapped(target);
+            if (tapAnim != null && tapAnim.isRunning() && tapTarget == targetInt) {
+                if (emitOnEnd) pendingEmit = true;
+                return;
+            }
+            cancelTapAnim();
+            tapTarget = targetInt;
+            pendingEmit = emitOnEnd;
+            if (Math.abs(displayDensity - targetInt) < 0.1f) {
+                displayDensity = targetInt;
+                density = targetInt;
+                updateCachedStrings();
+                controlsCard.invalidate();
+                sheet.invalidate();
+                invalidate();
+                if (pendingEmit) {
+                    pendingEmit = false;
+                    emit();
+                }
+                return;
+            }
+            ValueAnimator a = ValueAnimator.ofFloat(displayDensity, targetInt);
+            a.setDuration(200L);
+            a.setInterpolator(Ui.OUT);
+            a.addUpdateListener(anim -> {
+                displayDensity = (float) anim.getAnimatedValue();
+                int stepped = clampSnapped(displayDensity);
+                if (stepped != density) {
+                    density = stepped;
+                    updateCachedStrings();
+                    controlsCard.invalidate();
+                    sheet.invalidate();
+                }
+                invalidate();
+            });
+            a.addListener(new AnimatorListenerAdapter() {
+                private boolean canceled;
+                @Override public void onAnimationCancel(Animator animation) { canceled = true; }
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (tapAnim == a) tapAnim = null;
+                    if (!canceled) {
+                        displayDensity = targetInt;
+                        if (targetInt != density) {
+                            density = targetInt;
+                            updateCachedStrings();
+                            controlsCard.invalidate();
+                            sheet.invalidate();
+                        }
+                        invalidate();
+                        if (pendingEmit) {
+                            pendingEmit = false;
+                            emit();
+                        }
+                    }
+                }
+            });
+            tapAnim = a;
+            a.start();
+        }
+
+        void finishSelection() {
+            boolean shouldEmit = pendingEmit || dragging;
+            boolean finishTap = tapAnim != null;
+            dragging = false;
+            pendingEmit = false;
+            cancelTapAnim();
+            if (scaleAnim != null) {
+                scaleAnim.cancel();
+                scaleAnim = null;
+            }
+            thumbScale = 1f;
+            if (shouldEmit) {
+                if (finishTap) density = tapTarget;
+                displayDensity = density;
+                updateCachedStrings();
+                invalidate();
+                emit();
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            finishSelection();
+            super.onDetachedFromWindow();
         }
 
         @Override public boolean onTouchEvent(MotionEvent ev) {
             switch (ev.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_DOWN: {
                     dragging = true;
+                    pendingEmit = false;
+                    downX = ev.getX();
                     if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                    updateFromX(ev.getX());
+                    animateThumbScale(1.125f, 120L);
+                    float usable = Math.max(1f, getWidth() - 2f * PAD_X);
+                    float knobX = PAD_X + ((displayDensity - MIN_DPI) / (MAX_DPI - MIN_DPI)) * usable;
+                    if (Math.abs(downX - knobX) <= 26f) {
+                        movedPastSlop = true;
+                        cancelTapAnim();
+                        updateFromX(downX);
+                    } else {
+                        movedPastSlop = false;
+                        int target = snappedAtX(downX);
+                        animateDisplayTo(target, false);
+                    }
                     invalidate();
                     return true;
+                }
                 case MotionEvent.ACTION_MOVE:
                     if (dragging) {
-                        updateFromX(ev.getX());
+                        if (!movedPastSlop && Math.abs(ev.getX() - downX) > touchSlop) {
+                            movedPastSlop = true;
+                            pendingEmit = false;
+                            cancelTapAnim();
+                            updateFromX(ev.getX());
+                        } else if (movedPastSlop) {
+                            updateFromX(ev.getX());
+                        }
                         return true;
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
+                    animateThumbScale(1f, 140L);
                     if (dragging) {
                         dragging = false;
+                        if (ev.getActionMasked() == MotionEvent.ACTION_UP) {
+                            if (movedPastSlop) {
+                                updateFromX(ev.getX());
+                                emit();
+                            } else {
+                                int target = snappedAtX(ev.getX());
+                                animateDisplayTo(target, true);
+                            }
+                        } else {
+                            cancelTapAnim();
+                            displayDensity = density;
+                            emit();
+                        }
                         invalidate();
-                        emit();
                         return true;
                     }
                     return true;
@@ -663,19 +866,28 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
             }
         }
 
-        private void updateFromX(float x) {
+        private int snappedAtX(float x) {
             float usable = Math.max(1f, getWidth() - 2f * PAD_X);
             float frac = clamp((x - PAD_X) / usable, 0f, 1f);
-            int raw = Math.round(MIN_DPI + frac * (MAX_DPI - MIN_DPI));
+            return clampSnapped(MIN_DPI + frac * (MAX_DPI - MIN_DPI));
+        }
+
+        private int clampSnapped(float raw) {
             int snapped = Math.round(raw / 5f) * 5;
-            snapped = Math.max(MIN_DPI, Math.min(MAX_DPI, snapped));
+            return Math.max(MIN_DPI, Math.min(MAX_DPI, snapped));
+        }
+
+        private void updateFromX(float x) {
+            int snapped = snappedAtX(x);
+            displayDensity = snapped;
+            tapTarget = snapped;
             if (snapped != density) {
                 density = snapped;
                 updateCachedStrings();
                 controlsCard.invalidate();
                 sheet.invalidate();
-                invalidate();
             }
+            invalidate();
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -684,7 +896,7 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
             float left = PAD_X;
             float right = w - PAD_X;
             float usable = Math.max(1f, right - left);
-            float frac = (float) (density - MIN_DPI) / (MAX_DPI - MIN_DPI);
+            float frac = clamp((displayDensity - MIN_DPI) / (MAX_DPI - MIN_DPI), 0f, 1f);
             float knobX = left + frac * usable;
 
             track.set(left, cy - 4f, right, cy + 4f);
@@ -702,7 +914,7 @@ final class AaPreviewOverlayView extends FrameLayout implements Theme.Themed {
             marker.set(thX - 1.5f, cy - 9f, thX + 1.5f, cy + 9f);
             c.drawRoundRect(marker, 1.5f, 1.5f, p);
 
-            float r = dragging ? 13.5f : 12f;
+            float r = 12f * thumbScale;
             p.setColor(0x28000000);
             c.drawCircle(knobX, cy + 1f, r + 2f, p);
             p.setColor(0xFFFFFFFF);

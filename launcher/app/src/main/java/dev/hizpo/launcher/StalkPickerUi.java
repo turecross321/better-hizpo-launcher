@@ -56,7 +56,7 @@ final class StalkPickerUi {
                 }
                 StalkKeys.setAction(c, slot, a.id, null);
                 if (onChanged != null) onChanged.run();
-                f.dialog.dismiss();
+                f.dismiss();
             });
             f.add(row, ACTION_ROW_H);
             if (active) activeY = y;
@@ -72,7 +72,7 @@ final class StalkPickerUi {
                                 Runnable onChanged, Dialog parent) {
         String[] current = StalkKeys.parseAppComponent(StalkKeys.actionId(c, slot));
         Frame f = new Frame(c, t, "Open custom app", StalkKeys.LABELS[slot], true);
-        f.back.setOnClickListener(v -> f.dialog.dismiss());
+        f.back.setOnClickListener(v -> f.dismiss());
 
         int y = 0, activeY = -1;
         if (installedApps == null || installedApps.isEmpty()) {
@@ -86,7 +86,7 @@ final class StalkPickerUi {
                 row.setOnClickListener(v -> {
                     StalkKeys.setAction(c, slot, StalkKeys.formatAppAction(app.pkg, app.activity), app.label);
                     if (onChanged != null) onChanged.run();
-                    f.dialog.dismiss();
+                    f.dismiss();
                     if (parent != null) parent.dismiss();
                 });
                 f.add(row, APP_ROW_H);
@@ -104,6 +104,7 @@ final class StalkPickerUi {
         final Dialog dialog;
         final Btn back;
         private final Context c;
+        private final FrameLayout outer;
         private final LinearLayout column;
         private final BounceScrollView scroll;
         private final int listH;
@@ -113,7 +114,7 @@ final class StalkPickerUi {
             dialog = new Dialog(c);
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-            FrameLayout outer = new FrameLayout(c);
+            outer = new FrameLayout(c);
             outer.setPadding(PAD, PAD, PAD, PAD);
             outer.setClipChildren(false);
             outer.setClipToPadding(false);
@@ -138,7 +139,7 @@ final class StalkPickerUi {
             Ui.place(card, new HeaderView(c, t, title, subtitle), 0, 0, CARD_W - 22 - 40 - 12, HEADER_H);
             CloseBtn close = new CloseBtn(c, t);
             close.setContentDescription("Close");
-            close.setOnClickListener(v -> dialog.dismiss());
+            close.setOnClickListener(v -> dismiss());
             Ui.place(card, close, CARD_W - 22 - 40, (HEADER_H - 40) / 2, 40, 40);
             View topDiv = new View(c);
             topDiv.setBackgroundColor(t.hairline);
@@ -191,7 +192,11 @@ final class StalkPickerUi {
                 w.setDimAmount(0.55f);
                 w.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             }
-            dialog.show();
+            Ui.showDialog(dialog, outer);
+        }
+
+        void dismiss() {
+            Ui.dismissDialog(dialog, outer, null);
         }
     }
 

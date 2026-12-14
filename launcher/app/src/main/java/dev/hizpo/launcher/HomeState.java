@@ -133,7 +133,7 @@ final class HomeState {
         // The trip figures and temperature from last time stay until the car reports again. Doors,
         // lights and the like are not remembered: they must show how the car is now.
         String plateSaved = prefs.getString("plate", null);
-        if (plateSaved != null && !plateSaved.isEmpty()) plate = plateSaved;
+        if (plateSaved != null && !plateSaved.isEmpty()) plate = PlateRenderer.format(plateSaved);
         rideFront = clampRide(prefs.getInt("rideFront", DEFAULT_RIDE));
         rideRear = clampRide(prefs.getInt("rideRear", DEFAULT_RIDE));
         stuntHazards = prefs.getBoolean("stuntHazards", true);
@@ -158,6 +158,11 @@ final class HomeState {
 
     boolean linked() {
         return !link.isEmpty() && !link.equals(AndroidAuto.CONNECTING);
+    }
+
+    /** Whether Android Auto navigation integration in the home launcher is enabled (default OFF). */
+    boolean isAaNavEnabled() {
+        return DriveOptions.isAaNavEnabled();
     }
 
     private static int clampRide(int mm) {

@@ -335,6 +335,7 @@ final class MapStageLayer {
     private final List<Retired> retired = new ArrayList<>(4);
     private float lastNight = -1f, lastIcy = -1f;
     private float lastBgNight = -1f;
+    private float lastRoadsAlpha = -1f, lastBuildingsAlpha = -1f;
     private float lastRouteNight = -1f, lastRouteIcy = -1f;
     private float lastCarAlong = Float.NaN;
     private float chevronPhase;
@@ -449,6 +450,17 @@ final class MapStageLayer {
     boolean wallActive() {
         return wall.active.has || wall.stagingPending || wallVis > 0.001f
                 || blockers.active.has || blockers.stagingPending || blockerVis > 0.001f;
+    }
+
+    /** True if any layer is currently visible in the scene, fading, or has a pending staging swap to commit/hide. */
+    boolean needsStepWhenHidden() {
+        return roads.active.inScene || buildings.active.inScene
+                || wall.active.inScene || blockers.active.inScene
+                || (route != null && route.active.inScene)
+                || wallVis > 0f || blockerVis > 0f || routeVis > 0f
+                || roads.stagingPending || buildings.stagingPending
+                || wall.stagingPending || blockers.stagingPending
+                || (route != null && route.stagingPending);
     }
 
     /** New road mesh from the map thread. */
@@ -576,14 +588,21 @@ final class MapStageLayer {
                         (0xf2 + (0x0b - 0xf2) * nightClamped) / 255f,
                         (0xf7 + (0x0e - 0xf7) * nightClamped) / 255f);
             }
-            roads.material.setParameter("alpha", alpha);
+            if (alpha != lastRoadsAlpha) {
+                lastRoadsAlpha = alpha;
+                roads.material.setParameter("alpha", alpha);
+            }
             roads.stepAge(elapsedMs);
             place(roads, carXm, carYm, headingDeg);
         }
         roads.show(showRoads);
         boolean showBuildings = showRoads && buildingsOn && buildings.active.has;
         if (showBuildings) {
-            buildings.material.setParameter("alpha", alpha * BUILDING_ALPHA);
+            float bAlpha = alpha * BUILDING_ALPHA;
+            if (bAlpha != lastBuildingsAlpha) {
+                lastBuildingsAlpha = bAlpha;
+                buildings.material.setParameter("alpha", bAlpha);
+            }
             buildings.stepAge(elapsedMs);
             place(buildings, carXm, carYm, headingDeg);
         }

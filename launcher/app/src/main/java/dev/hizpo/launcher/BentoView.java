@@ -57,6 +57,9 @@ final class BentoView extends FrameLayout implements Theme.Themed {
     private final Pager pager;
     private HomeState.Media mediaState;
     private CallInfo callInfo;
+    private boolean liveOn;
+    private boolean calmOn = true;
+    private boolean eqCalmOn = true;
 
     BentoView(Context c, Actions a) {
         super(c);
@@ -111,6 +114,10 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         arrange(false);
     }
 
+    @Override public boolean hasOverlappingRendering() {
+        return false;
+    }
+
     @Override public void applyTheme(Theme t) {
         // The cards pick the palette up themselves (Ui.theme walks the tree)
     }
@@ -160,32 +167,51 @@ final class BentoView extends FrameLayout implements Theme.Themed {
     }
 
     void setMedia(HomeState.Media m) {
+        setMedia(m, true);
+    }
+
+    void setMedia(HomeState.Media m, boolean animate) {
         mediaState = m;
-        media.set(m);
-        arrange(true);
+        media.set(m, animate);
+        arrange(animate);
+        syncMediaLive();
     }
 
     void setCall(CallInfo c) {
+        if (callInfo == null && c == null) return;
         callInfo = c;
         call.set(c);
         arrange(true);
     }
 
     /**
-     * Whether anything on the column may move: the bars and the spinner only run while seen. `calm` is false
-     * while the car stage is using the frames: the animations wait then, but the seek bar does not. It
-     * redraws twice a second, which costs next to nothing, and if it waited its times would stay wherever
-     * the last redraw (a new track, at 0:00) left them for as long as the car kept moving.
+     * Whether anything on the column may move: the bars and the spinner only run while seen. {@code calm}
+     * is false while the 3D car stage is actively animating/dragging so SkiaGL's RenderThread does not
+     * compete with Filament's 60 fps SurfaceView on PowerVR GE8300.
      */
     void setLive(boolean on, boolean calm) {
         setLive(on, calm, on && calm);
     }
 
     void setLive(boolean on, boolean calm, boolean autoLive) {
-        boolean playing = mediaState != null && mediaState.playing;
-        media.eq.setRunning(on && calm && playing);
-        media.progress.setRunning(on && playing);
+        setLive(on, calm, autoLive, true);
+    }
+
+    void setLive(boolean on, boolean calm, boolean autoLive, boolean eqCalm) {
+        liveOn = on;
+        calmOn = calm;
+        eqCalmOn = eqCalm;
+        syncMediaLive();
         auto.setLive(autoLive);
+    }
+
+    private void syncMediaLive() {
+        boolean playing = mediaState != null && mediaState.playing;
+        media.eq.setRunning(liveOn && playing);
+        if (media.eq instanceof SmoothEqView) {
+            ((SmoothEqView) media.eq).setYielding(!eqCalmOn);
+        }
+        media.progress.setRunning(liveOn && playing);
     }
 
     /** Which of the cards in the middle shows, and where the trip card then starts. */
@@ -198,7 +224,19 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         if (mediaOn) Ui.move(media, 12, MID_Y, 332, mediaHeight(mediaState));
         showCard(media, mediaOn, animate);
         showCard(call, callOn, animate);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pager.getLayoutParams();
+        int oldY = lp != null ? lp.topMargin : y;
         Ui.move(pager, 12, y, 332, 584 - y);
+        if (animate && oldY != y && isShown()) {
+            float startDy = (oldY - y) + pager.getTranslationY();
+            pager.animate().cancel();
+            pager.setTranslationY(startDy);
+            pager.animate().translationY(0f).setDuration(280L).setInterpolator(Ui.OUT)
+                    .withEndAction(null).start();
+        } else if (!animate) {
+            pager.animate().cancel();
+            pager.setTranslationY(0f);
+        }
     }
 
     private static int mediaHeight(HomeState.Media m) {
@@ -206,12 +244,16 @@ final class BentoView extends FrameLayout implements Theme.Themed {
     }
 
     private void showCard(View card, boolean show, boolean animate) {
-        if (!animate) {
-            card.animate().cancel();
+        if (!animate || !isShown()) {
+            Ui.cancelAnim(card);
             card.setAlpha(1f);
+            card.setScaleX(1f);
+            card.setScaleY(1f);
+            card.setTranslationY(0f);
             card.setVisibility(show ? VISIBLE : GONE);
         } else if (show != (card.getVisibility() == VISIBLE)) {
-            Ui.fade(card, show, 250);
+            if (show) Ui.popIn(card, 260L);
+            else Ui.popOut(card, Ui.DUR_EXIT);
         }
     }
 
@@ -247,8 +289,9 @@ final class BentoView extends FrameLayout implements Theme.Themed {
     private static final class AutoCard extends FrameLayout implements Theme.Themed {
         private static final int IDLE = 0, OPENING = 1, CONNECTING = 2, CONNECTED = 3, FAILED = 4,
                 BT_CONNECTING = 5, BT_READY = 6;
+        private static volatile Bitmap cachedLogo;
         private final CardDrawable card = new CardDrawable(22);
-        private final Bitmap logo;
+        private Bitmap logo;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         // The picture is drawn with a paint of its own: sharing the ring's (a hairline, 7% opaque)
         // drew the logo at 7%, which is why it looked white on white
@@ -259,7 +302,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         final Btn disconnectBtn;
         private final ValueAnimator change = ValueAnimator.ofFloat(0f, 1f);
         private final Runnable hideDisconnect = () -> showDisconnect(false);
-        private final boolean available;
+        private boolean available = true;
         private Theme t = Theme.DAY;
         private String link = "", phone = "", launchText = "", failText = "", stage = "idle", error = "";
         private int btState;
@@ -277,12 +320,40 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             setClipChildren(false);
             Ui.press(this);
             setClickable(true);
-            available = AndroidAuto.installed(c);
-            Bitmap src = BitmapFactory.decodeResource(c.getResources(), R.drawable.android_auto);
-            Bitmap half = Bitmap.createScaledBitmap(src, 64, 64, true); // in two steps, or it aliases
-            logo = Bitmap.createScaledBitmap(half, 34, 34, true);
-            if (half != logo) half.recycle();
-            src.recycle();
+            logo = cachedLogo;
+            final Context app = c.getApplicationContext();
+            Thread initThread = new Thread(() -> {
+                boolean aaOk = AndroidAuto.installed(app);
+                Bitmap bmp = cachedLogo;
+                if (bmp == null) {
+                    Bitmap src = BitmapFactory.decodeResource(app.getResources(), R.drawable.android_auto);
+                    if (src != null) {
+                        Bitmap half = Bitmap.createScaledBitmap(src, 64, 64, true); // in two steps, or it aliases
+                        bmp = Bitmap.createScaledBitmap(half, 34, 34, true);
+                        if (half != bmp) half.recycle();
+                        src.recycle();
+                        cachedLogo = bmp;
+                    }
+                }
+                final Bitmap ready = bmp;
+                post(() -> {
+                    boolean dirty = false;
+                    if (available != aaOk) {
+                        available = aaOk;
+                        if (phase == IDLE) {
+                            subText = idleText();
+                            dirty = true;
+                        }
+                    }
+                    if (ready != null && logo != ready) {
+                        logo = ready;
+                        dirty = true;
+                    }
+                    if (dirty) invalidate();
+                });
+            }, "AaCardInit");
+            initThread.setDaemon(true);
+            initThread.start();
             chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
             spinner = Ui.place(this, new SpinnerView(c), 295, 36, 18, 18);
             spinner.setAlpha(0f);
@@ -323,6 +394,8 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             }
             disconnectShown = want;
             disconnectBtn.animate().cancel();
+            disconnectBtn.setPivotX(22f);
+            disconnectBtn.setPivotY(22f);
             if (want) {
                 disconnectBtn.setVisibility(VISIBLE);
                 disconnectBtn.setAlpha(0f);
@@ -330,7 +403,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                 disconnectBtn.setScaleY(0.72f);
                 disconnectBtn.animate()
                         .alpha(1f).scaleX(1f).scaleY(1f)
-                        .setDuration(180L).setInterpolator(Ui.OUT)
+                        .setDuration(180L).setInterpolator(Ui.OUT).withLayer()
                         .withEndAction(null)
                         .start();
                 spinner.setVisibility(INVISIBLE);
@@ -338,7 +411,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             } else {
                 disconnectBtn.animate()
                         .alpha(0f).scaleX(0.72f).scaleY(0.72f)
-                        .setDuration(140L).setInterpolator(Ui.OUT)
+                        .setDuration(140L).setInterpolator(Ui.IN).withLayer()
                         .withEndAction(() -> {
                             if (!disconnectShown) {
                                 disconnectBtn.setVisibility(GONE);
@@ -396,7 +469,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
 
         void setLive(boolean on) {
             live = on;
-            spinner.setRunning(live && busyTo > 0f);
+            spinner.setRunning(live && busyTo > 0f, busyTo > 0f);
         }
 
         private static String stageText(String st, String fallback) {
@@ -453,8 +526,11 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                 default:
                     nextSub = idleText();
             }
-            String fitted = Ui.fit(nextSub, sub, 198);
-            if (next == phase && nextTitle.equals(titleText) && fitted.equals(subText)) return;
+            int maxTextW = disconnectShown ? 178 : 198;
+            String fittedTitle = Ui.fit(nextTitle, title, maxTextW);
+            sub.setTypeface(next == IDLE ? Ui.REGULAR : Ui.MEDIUM);
+            String fitted = Ui.fit(nextSub, sub, maxTextW);
+            if (next == phase && fittedTitle.equals(titleText) && fitted.equals(subText)) return;
             // the next change starts from what is on screen now
             fillFrom = Ui.lerpColor(fillFrom, fillTo, k);
             borderFrom = Ui.lerpColor(borderFrom, borderTo, k);
@@ -466,7 +542,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                 prevColor = subColor;
             }
             phase = next;
-            titleText = nextTitle;
+            titleText = fittedTitle;
             subText = fitted;
             targets();
             setContentDescription(titleText + ", " + subText);
@@ -483,7 +559,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                 frame();
                 invalidate();
             }
-            spinner.setRunning(live && busyTo > 0f);
+            spinner.setRunning(live && busyTo > 0f, busyTo > 0f);
         }
 
         /** The colours and spinner the current look ends with. */
@@ -541,7 +617,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             paint.setStrokeWidth(1);
             paint.setColor(t.hairline);
             c.drawCircle(46, 44, 25.5f, paint);
-            c.drawBitmap(logo, 29, 27, logoPaint);
+            if (logo != null && !logo.isRecycled()) c.drawBitmap(logo, 29, 27, logoPaint);
             c.drawText(titleText, 88, 40, title);
             if (k >= 1f) {
                 drawSub(c, subText, subFace, subColor, 1f, 0f);
@@ -574,8 +650,9 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float[] line = new float[SPOKES * 4];
         private int color = 0xFF007AFF;
-        private boolean running, attached, viewVisible, choreoActive;
+        private boolean running, attached, viewVisible, choreoActive, keepAngleOnPause;
         private long startMs;
+        private float pausedAngle;
         private final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
             @Override public void doFrame(long frameTimeNanos) {
                 if (!choreoActive || !running || !attached || !viewVisible) {
@@ -583,7 +660,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                     return;
                 }
                 long elapsed = SystemClock.uptimeMillis() - startMs;
-                setRotation((elapsed % PERIOD_MS) * (360f / PERIOD_MS));
+                setRotation((pausedAngle + (elapsed % PERIOD_MS) * (360f / PERIOD_MS)) % 360f);
                 Choreographer.getInstance().postFrameCallback(this);
             }
         };
@@ -612,8 +689,15 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             invalidate();
         }
 
-        void setRunning(boolean on) {
-            if (on == running) return;
+        void setRunning(boolean on, boolean keepAngle) {
+            keepAngleOnPause = keepAngle;
+            if (on == running) {
+                if (!on && !keepAngle && getRotation() != 0f) {
+                    pausedAngle = 0f;
+                    setRotation(0f);
+                }
+                return;
+            }
             running = on;
             syncAnim();
         }
@@ -626,10 +710,14 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             ch.removeFrameCallback(frame);
             if (active) {
                 startMs = SystemClock.uptimeMillis();
-                invalidate();
                 ch.postFrameCallback(frame);
             } else if (!running) {
-                setRotation(0f);
+                if (keepAngleOnPause) {
+                    pausedAngle = getRotation();
+                } else {
+                    pausedAngle = 0f;
+                    if (getRotation() != 0f) setRotation(0f);
+                }
             }
         }
 
@@ -680,7 +768,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         private final RectF eyebrowClip = new RectF(17, 6, 290, 29);
         private final RectF textClip = new RectF(TEXT_X - 2, 29, 316, 90);
         private final Matrix thumbMatrix = new Matrix();
-        private final Drawable iconRadio, iconMusic, iconVideo;
+        private final Drawable iconRadio, iconMusic, iconVideo, iconAa;
         private Drawable fallback, prevFallback;
         private Bitmap currentThumbBmp, prevThumbBmp;
         private int eyebrowColor, titleColor, subColor, thumbFill, thumbBorderColor;
@@ -711,8 +799,9 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             iconRadio = c.getDrawable(R.drawable.ic_radio).mutate();
             iconMusic = c.getDrawable(R.drawable.ic_music).mutate();
             iconVideo = c.getDrawable(R.drawable.ic_video).mutate();
+            iconAa = c.getDrawable(R.drawable.ic_aa).mutate();
             fallback = iconMusic;
-            eq = Ui.place(this, new EqView(c), 298, 14, 15, 14);
+            eq = Ui.place(this, new SmoothEqView(c), 298, 14, 15, 14);
             progress = Ui.place(this, new ProgressView(c), 9, 92, 314, 36);
             progress.setVisibility(GONE);
             prev = pill(c, R.drawable.ic_prev, 19, 94);
@@ -790,7 +879,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             }
         }
 
-        void set(HomeState.Media m) {
+        void set(HomeState.Media m, boolean animate) {
             if (m == null) return;
             String nextSource = "com.nwd.radio".equals(m.source) ? "FM RADIO"
                     : "com.nwd.android.music.ui".equals(m.source) ? "LOCAL MUSIC"
@@ -803,7 +892,9 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             String nextTitle = Ui.fit(m.title, title, 332 - TEXT_X - 19);
             String nextSub = Ui.fit(m.artist, sub, 332 - TEXT_X - 19);
             Drawable nextFallback = "com.nwd.radio".equals(m.source) ? iconRadio
-                    : "com.nwd.android.video.ui".equals(m.source) ? iconVideo : iconMusic;
+                    : "com.nwd.android.video.ui".equals(m.source) ? iconVideo
+                    : AndroidAuto.PACKAGE.equals(m.source) ? iconAa
+                    : iconMusic;
 
             if (hasArt && (currentThumbBmp == null || currentThumbBmp.isRecycled())) {
                 hasArt = false;
@@ -819,7 +910,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                 nextHasArt = nextBmp != null && !nextBmp.isRecycled();
             }
 
-            boolean shownNow = boundOnce && isShown();
+            boolean shownNow = animate && boundOnce && isShown();
             boolean textChanged = !nextTitle.equals(titleText) || !nextSub.equals(subText) || !nextSource.equals(source);
             if (textChanged) {
                 textAnim.cancel();
@@ -896,6 +987,10 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             invalidate();
         }
 
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
         @Override public void applyTheme(Theme t) {
             card.theme(t);
             eyebrowColor = t.ink3;
@@ -907,7 +1002,10 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             eq.setColor(t.accent);
             thumbFill = t.fill;
             thumbBorderColor = t.hairline;
-            for (Drawable d : new Drawable[]{iconRadio, iconMusic, iconVideo}) d.setTint(t.ink3);
+            iconRadio.setTint(t.ink3);
+            iconMusic.setTint(t.ink3);
+            iconVideo.setTint(t.ink3);
+            iconAa.setTint(t.ink3);
             progress.applyTheme(t);
             for (Btn b : pills) b.colors(t.fill, t.fillActive, t.ink);
             invalidate();
@@ -1195,7 +1293,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                             dragMs = msAt(e);
                             // Where the finger let go is where the bar stays until the player says otherwise
                             m = new HomeState.Media(m.title, m.artist, m.source, m.playing, m.controls, m.art, m.duration,
-                                    dragMs, SystemClock.elapsedRealtime(), m.speed, m.seekable);
+                                    dragMs, SystemClock.elapsedRealtime(), m.speed, m.seekable, m.aaApp);
                             if (listener != null) listener.seek(dragMs);
                         }
                         invalidate();
@@ -1288,6 +1386,10 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         @Override protected void onDetachedFromWindow() {
             removeCallbacks(tick);
             super.onDetachedFromWindow();
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
         }
 
         @Override public void applyTheme(Theme t) {
@@ -1411,19 +1513,34 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             }
         }
 
+        private void setPageLayers(int layerType) {
+            if (first != null && first.getLayerType() != layerType) first.setLayerType(layerType, null);
+            if (second != null && second.getLayerType() != layerType) second.setLayerType(layerType, null);
+        }
+
         void goTo(float target, boolean immediate) {
             if (anim != null) anim.cancel();
             if (immediate || !isAttachedToWindow()) {
+                setPageLayers(LAYER_TYPE_NONE);
                 pos = target;
                 apply();
                 return;
             }
+            setPageLayers(LAYER_TYPE_HARDWARE);
             anim = ValueAnimator.ofFloat(pos, target);
             anim.setDuration(Math.round(120 + 200 * Math.abs(target - pos)));
             anim.setInterpolator(Ui.OUT);
             anim.addUpdateListener(a -> {
                 pos = (Float) a.getAnimatedValue();
                 apply();
+            });
+            anim.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    setPageLayers(LAYER_TYPE_NONE);
+                }
+                @Override public void onAnimationCancel(Animator animation) {
+                    setPageLayers(LAYER_TYPE_NONE);
+                }
             });
             anim.start();
         }
@@ -1509,6 +1626,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         @Override protected void onDetachedFromWindow() {
             removeCallbacks(recheck);
             if (anim != null) anim.cancel();
+            setPageLayers(LAYER_TYPE_NONE);
             super.onDetachedFromWindow();
         }
     }
@@ -1529,6 +1647,10 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             if (Math.abs(page - p) < 0.003f) return;
             p = page;
             invalidate();
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
         }
 
         @Override public void applyTheme(Theme t) {
@@ -1558,6 +1680,131 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         }
     }
 
+    /**
+     * Smooth 60 fps Choreographer-driven 3-bar equalizer for the Now Playing card (zero per-frame
+     * allocations). Gently eases down to rest when paused or hidden.
+     */
+    private static final class SmoothEqView extends EqView {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF barRect = new RectF();
+        private int barColor = 0xFF007AFF;
+        private boolean running, yielding, attached, viewVisible, choreoActive;
+        private long lastFrameNs;
+        private float phaseSec, envelope;
+        private final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
+            @Override public void doFrame(long frameTimeNanos) {
+                if (!choreoActive || !attached || !viewVisible) {
+                    choreoActive = false;
+                    return;
+                }
+                float dt = lastFrameNs == 0L ? 0.016f
+                        : Math.max(0.001f, Math.min(0.08f, (frameTimeNanos - lastFrameNs) / 1_000_000_000f));
+                lastFrameNs = frameTimeNanos;
+                phaseSec += dt;
+                if (running) {
+                    envelope = Math.min(1f, envelope + dt * 5.5f);
+                } else {
+                    envelope = Math.max(0f, envelope - dt * 5.0f);
+                }
+                invalidate();
+                if (running || envelope > 0.001f) {
+                    Choreographer ch = Choreographer.getInstance();
+                    if (yielding) ch.postFrameCallbackDelayed(this, 50L);
+                    else ch.postFrameCallback(this);
+                } else {
+                    envelope = 0f;
+                    choreoActive = false;
+                }
+            }
+        };
+
+        SmoothEqView(Context c) {
+            super(c);
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
+        @Override void setColor(int c) {
+            barColor = c;
+            invalidate();
+        }
+
+        @Override void setRunning(boolean on) {
+            if (running == on) return;
+            running = on;
+            syncAnim();
+        }
+
+        /** Throttles visualizer redraws to ~22 fps while actively dragging the 3D car camera. */
+        void setYielding(boolean yield) {
+            if (yielding == yield) return;
+            yielding = yield;
+            if (!yielding && choreoActive) {
+                Choreographer ch = Choreographer.getInstance();
+                ch.removeFrameCallback(frame);
+                ch.postFrameCallback(frame);
+            }
+        }
+
+        private void syncAnim() {
+            boolean want = attached && viewVisible && (running || envelope > 0.001f);
+            if (want == choreoActive) return;
+            choreoActive = want;
+            Choreographer ch = Choreographer.getInstance();
+            ch.removeFrameCallback(frame);
+            if (want) {
+                lastFrameNs = System.nanoTime();
+                if (yielding) ch.postFrameCallbackDelayed(frame, 50L);
+                else ch.postFrameCallback(frame);
+            } else if (!running) {
+                envelope = 0f;
+                invalidate();
+            }
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            attached = true;
+            viewVisible = isShown() && getWindowVisibility() == VISIBLE;
+            syncAnim();
+        }
+
+        @Override public void onVisibilityAggregated(boolean isVisible) {
+            super.onVisibilityAggregated(isVisible);
+            viewVisible = isVisible;
+            syncAnim();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            attached = false;
+            viewVisible = false;
+            choreoActive = false;
+            Choreographer.getInstance().removeFrameCallback(frame);
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            paint.setColor(barColor);
+            float h = getHeight();
+            if (h <= 0f) return;
+            float t = phaseSec;
+            float b0 = 0.50f + 0.34f * (float) Math.sin(t * 5.2f) + 0.16f * (float) Math.sin(t * 11.4f + 0.7f);
+            float b1 = 0.52f + 0.34f * (float) Math.sin(t * 6.4f + 2.1f) + 0.14f * (float) Math.sin(t * 13.1f + 1.5f);
+            float b2 = 0.48f + 0.35f * (float) Math.sin(t * 4.7f + 4.0f) + 0.17f * (float) Math.sin(t * 10.3f + 2.8f);
+            drawBar(c, 0f, h, b0);
+            drawBar(c, 6f, h, b1);
+            drawBar(c, 12f, h, b2);
+        }
+
+        private void drawBar(Canvas c, float x, float h, float level) {
+            float bar = 3.5f + envelope * Math.max(0f, h - 3.5f) * Ui.clamp(level, 0.08f, 1f);
+            barRect.set(x, h - bar, x + 3f, h);
+            c.drawRoundRect(barRect, 1.5f, 1.5f, paint);
+        }
+    }
+
     private static final class TripCard extends Card {
         private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), hero = Ui.text(Ui.MEDIUM, 74, -.035f),
                 km = Ui.text(Ui.MEDIUM, 20), value = Ui.text(Ui.BOLD, 24, -.02f), unit = Ui.text(Ui.MEDIUM, 11.5f),
@@ -1577,7 +1824,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
         private String range = "--", fuelText = "--", speedText = "--", distText = "--",
                 rangeUnitText = "km", fuelUnitText = "L/100km", speedUnitText = "km/h",
                 tripUnitText = "km", costPillText = "";
-        private float costPillW;
+        private float costPillW, rangeW, rangeUnitW;
         private boolean costPillAmber;
 
         TripCard(Context c) {
@@ -1589,6 +1836,8 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             fuelUnitText = Units.fuelUnit(imperial);
             speedUnitText = Units.speedUnit(imperial);
             tripUnitText = rangeUnitText;
+            rangeW = hero.measureText(range);
+            rangeUnitW = km.measureText(rangeUnitText);
             fuel = c.getDrawable(R.drawable.ic_fuel).mutate();
             value.setTextAlign(Paint.Align.CENTER);
             unit.setTextAlign(Paint.Align.CENTER);
@@ -1633,6 +1882,8 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             rangeUnitText = ru;
             fuelUnitText = fu;
             speedUnitText = su;
+            rangeW = hero.measureText(range);
+            rangeUnitW = km.measureText(rangeUnitText);
             invalidate();
         }
 
@@ -1709,10 +1960,10 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             }
             float trayTop = h - 96; // the tray sits 96 px above the card's bottom
             float base = ((33 + trayTop) / 2f) + 25;
-            float w = hero.measureText(range) + 8 + km.measureText(rangeUnitText);
+            float w = rangeW + 8 + rangeUnitW;
             float x = 166 - w / 2f;
             c.drawText(range, x, base, hero);
-            c.drawText(rangeUnitText, x + hero.measureText(range) + 8, base, km);
+            c.drawText(rangeUnitText, x + rangeW + 8, base, km);
             tray.set(19, trayTop, 313, trayTop + 81);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(t.surface2);

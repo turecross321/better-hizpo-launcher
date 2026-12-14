@@ -1,12 +1,5 @@
 package dev.hizpo.launcher;
 
-import android.app.SearchManager;
-import android.content.ActivityNotFoundException;
-import android.content.Context;
-import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.provider.MediaStore;
-
 import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -17,8 +10,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure-Java RDS RadioText song parser ({@link #parse(String, String, long)}) and optional
- * Spotify playback / offline-bookmark helper ({@link #playOnSpotify(Context, Song)}).
+ * Pure-Java RDS RadioText song parser ({@link #parse(String, String, int, boolean, long)}) for local
+ * radio song history and favorites tracking. Completely detached from Android Auto.
  *
  * <p>Designed to fail safe: ambiguous RadioText, URLs, phone numbers, SMS shortcodes, ads,
  * news/weather/traffic bulletins, and station slogans return {@code null} rather than showing
@@ -27,19 +20,10 @@ import java.util.regex.Pattern;
 public final class SongSpotter {
     private SongSpotter() {}
 
-    static final String SPOTIFY_PACKAGE = "com.spotify.music";
-    static final int AA_VOICE_KEY = AndroidAuto.KEY_VOICE;
     private static final double MIN_CONFIDENCE = 0.70;
     private static final int MIN_HALF_LEN = 2;
     private static final int MAX_HALF_LEN = 60;
     private static final int MAX_UNSEPARATED_LEN = 60;
-
-    /** Result of {@link #play(Context, Song)}. */
-    public enum PlayOutcome {
-        NATIVE_SPOTIFY,
-        AA_VOICE,
-        SAVED_OFFLINE
-    }
 
     /** Immutable parsed song metadata from RDS RadioText. */
     public static final class Song {
@@ -47,21 +31,60 @@ public final class SongSpotter {
         public final String title;
         public final String rawText;
         public final String stationName;
+        public final int stationFreq;
+        public final boolean stationAm;
         public final long detectedAtMs;
+        public final boolean favorite;
 
         public Song(String artist, String title, String rawText, String stationName, long detectedAtMs) {
+            this(artist, title, rawText, stationName, 0, false, detectedAtMs, false);
+        }
+
+        public Song(String artist, String title, String rawText, String stationName,
+                    int stationFreq, boolean stationAm, long detectedAtMs, boolean favorite) {
             this.artist = artist == null ? "" : artist.trim();
             this.title = title == null ? "" : title.trim();
             this.rawText = rawText == null ? "" : rawText;
             this.stationName = stationName == null ? "" : stationName.trim();
+            this.stationFreq = Math.max(0, stationFreq);
+            this.stationAm = stationAm;
             this.detectedAtMs = detectedAtMs;
+            this.favorite = favorite;
         }
 
-        /** Free-text search query suitable for Spotify {@code MEDIA_PLAY_FROM_SEARCH}. */
+        /** Free-text search query used for normalization & deduplication. */
         public String query() {
             if (artist.isEmpty()) return title;
             if (title.isEmpty()) return artist;
             return artist + " " + title;
+        }
+
+        /** Formatted frequency string (e.g. {@code "98.5 MHz"} or {@code "999 kHz"}), or {@code ""}. */
+        public String formattedFreq() {
+            if (stationFreq <= 0) return "";
+            return stationAm
+                    ? (stationFreq + " kHz")
+                    : String.format(Locale.US, "%.1f MHz", stationFreq / 100f);
+        }
+
+        /** Radio channel name and/or frequency label where this song was heard. */
+        public String stationLabel() {
+            String freq = formattedFreq();
+            if (!stationName.isEmpty() && !freq.isEmpty()) return stationName + " \u00b7 " + freq;
+            if (!stationName.isEmpty()) return stationName;
+            return freq;
+        }
+
+        public Song withFavorite(boolean fav) {
+            if (this.favorite == fav) return this;
+            return new Song(artist, title, rawText, stationName, stationFreq, stationAm, detectedAtMs, fav);
+        }
+
+        public Song withStation(String name, int freq, boolean am) {
+            String nextName = name == null ? "" : name.trim();
+            int nextFreq = Math.max(0, freq);
+            if (nextName.equals(stationName) && nextFreq == stationFreq && am == stationAm) return this;
+            return new Song(artist, title, rawText, nextName, nextFreq, am, detectedAtMs, favorite);
         }
 
         @Override public boolean equals(Object o) {
@@ -69,6 +92,9 @@ public final class SongSpotter {
             if (!(o instanceof Song)) return false;
             Song other = (Song) o;
             return detectedAtMs == other.detectedAtMs
+                    && stationFreq == other.stationFreq
+                    && stationAm == other.stationAm
+                    && favorite == other.favorite
                     && artist.equals(other.artist)
                     && title.equals(other.title)
                     && rawText.equals(other.rawText)
@@ -76,7 +102,7 @@ public final class SongSpotter {
         }
 
         @Override public int hashCode() {
-            return Objects.hash(artist, title, rawText, stationName, detectedAtMs);
+            return Objects.hash(artist, title, rawText, stationName, stationFreq, stationAm, detectedAtMs, favorite);
         }
 
         @Override public String toString() {
@@ -191,14 +217,19 @@ public final class SongSpotter {
 
     /** Convenience overload using {@link System#currentTimeMillis()}. */
     public static Song parse(String radioText, String stationName) {
-        return parse(radioText, stationName, System.currentTimeMillis());
+        return parse(radioText, stationName, 0, false, System.currentTimeMillis());
+    }
+
+    /** Convenience overload without station frequency. */
+    public static Song parse(String radioText, String stationName, long nowMs) {
+        return parse(radioText, stationName, 0, false, nowMs);
     }
 
     /**
      * Parses RDS RadioText into a {@link Song}, or returns {@code null} when the text is not
      * confidently a song (URLs, phone numbers, ads, bulletins, station slogans, or ambiguous text).
      */
-    public static Song parse(String radioText, String stationName, long nowMs) {
+    public static Song parse(String radioText, String stationName, int stationFreq, boolean stationAm, long nowMs) {
         if (radioText == null) return null;
 
         String normalized = normalizeRadioText(radioText);
@@ -216,6 +247,8 @@ public final class SongSpotter {
                     pairMatcher.group(2),
                     radioText,
                     stationName,
+                    stationFreq,
+                    stationAm,
                     stationNorm,
                     nowMs,
                     0.95
@@ -254,7 +287,7 @@ public final class SongSpotter {
                 }
             }
             double confidence = hasLabelPrefix ? 0.85 : 0.75;
-            return buildIfValid(left, right, radioText, stationName, stationNorm, nowMs, confidence);
+            return buildIfValid(left, right, radioText, stationName, stationFreq, stationAm, stationNorm, nowMs, confidence);
         }
 
         // 4. Colon separator: "Artist: Title" (only after prefix stripping & bulletin checks)
@@ -264,7 +297,7 @@ public final class SongSpotter {
             String right = stripEdgeDecoration(colonParts[1]);
             if (!TIME_LIKE.matcher(body).matches() && !looksLikeTimePair(left, right)) {
                 double confidence = hasLabelPrefix ? 0.82 : 0.72;
-                return buildIfValid(left, right, radioText, stationName, stationNorm, nowMs, confidence);
+                return buildIfValid(left, right, radioText, stationName, stationFreq, stationAm, stationNorm, nowMs, confidence);
             }
             return null;
         }
@@ -277,7 +310,7 @@ public final class SongSpotter {
             String artistPart = stripEdgeDecoration(byMatcher.group(3));
             if (isValidByOrder(titlePart, prep, artistPart, hasLabelPrefix)) {
                 double confidence = hasLabelPrefix ? 0.78 : 0.70;
-                return buildIfValid(artistPart, titlePart, radioText, stationName, stationNorm, nowMs, confidence);
+                return buildIfValid(artistPart, titlePart, radioText, stationName, stationFreq, stationAm, stationNorm, nowMs, confidence);
             }
         }
 
@@ -290,6 +323,8 @@ public final class SongSpotter {
             String rawTitle,
             String rawText,
             String stationName,
+            int stationFreq,
+            boolean stationAm,
             String stationNorm,
             long nowMs,
             double confidence
@@ -314,7 +349,7 @@ public final class SongSpotter {
             return null;
         }
 
-        return new Song(artist, title, rawText, stationName, nowMs);
+        return new Song(artist, title, rawText, stationName, stationFreq, stationAm, nowMs, false);
     }
 
     private static boolean isHardRejected(String normalized, String stationNorm) {
@@ -507,72 +542,4 @@ public final class SongSpotter {
         return s.substring(0, end);
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Playback / offline-save helper (Android)
-
-    /**
-     * Attempts to play {@code song} on Spotify:
-     * <ol>
-     *   <li>If native Spotify ({@code com.spotify.music}) is installed on the unit, fires
-     *       {@link MediaStore#INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH} with {@link SearchManager#QUERY}.
-     *   <li>Else if Android Auto is connected, triggers the phone voice assistant
-     *       ({@link AndroidAuto#sendMediaKey(Context, int)} with {@code 1500}) and saves the song to
-     *       {@link SavedSongsStore}.
-     *   <li>Else saves the song to {@link SavedSongsStore} and returns {@code false} so the UI
-     *       can show {@code "Saved for Spotify"}.
-     * </ol>
-     */
-    public static boolean playOnSpotify(Context c, Song song) {
-        PlayOutcome outcome = play(c, song);
-        return outcome == PlayOutcome.NATIVE_SPOTIFY || outcome == PlayOutcome.AA_VOICE;
-    }
-
-    /** Detailed variant of {@link #playOnSpotify(Context, Song)} returning which path was taken. */
-    public static PlayOutcome play(Context c, Song song) {
-        if (c == null || song == null || song.query().isEmpty()) {
-            return PlayOutcome.SAVED_OFFLINE;
-        }
-
-        if (isPackageInstalled(c, SPOTIFY_PACKAGE)) {
-            Intent intent = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
-                    .setPackage(SPOTIFY_PACKAGE)
-                    .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-                    .putExtra(SearchManager.QUERY, song.query())
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (!song.artist.isEmpty()) {
-                intent.putExtra(MediaStore.EXTRA_MEDIA_ARTIST, song.artist);
-            }
-            if (!song.title.isEmpty()) {
-                intent.putExtra(MediaStore.EXTRA_MEDIA_TITLE, song.title);
-            }
-            try {
-                c.startActivity(intent);
-                return PlayOutcome.NATIVE_SPOTIFY;
-            } catch (ActivityNotFoundException | SecurityException ignored) {
-                // Fall through to Android Auto or offline save
-            }
-        }
-
-        SavedSongsStore.shared(c).add(song);
-
-        if (isAaConnected()) {
-            AndroidAuto.sendMediaKey(c, AA_VOICE_KEY);
-            return PlayOutcome.AA_VOICE;
-        }
-
-        return PlayOutcome.SAVED_OFFLINE;
-    }
-
-    private static boolean isPackageInstalled(Context c, String pkg) {
-        try {
-            c.getPackageManager().getPackageInfo(pkg, 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
-            return false;
-        }
-    }
-
-    private static boolean isAaConnected() {
-        return AndroidAuto.isConnected();
-    }
 }

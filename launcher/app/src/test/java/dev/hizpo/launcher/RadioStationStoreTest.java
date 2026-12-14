@@ -537,4 +537,63 @@ public class RadioStationStoreTest {
     private static void assertArrayEquals(int[] expected, int[] actual) {
         org.junit.Assert.assertArrayEquals(expected, actual);
     }
+
+    @Test public void cleanRdsNameRejectsPartialScrollingAndMalformedFragments() {
+        assertEquals("", RadioStationStore.cleanRdsName("-NRJ", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("NRJ-", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("..P3", 9930));
+        assertEquals("", RadioStationStore.cleanRdsName("MIX*", 10430));
+        assertEquals("", RadioStationStore.cleanRdsName("AB!@", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("ng", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("ing", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("14:30h", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("22°C", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("www.nrj.se", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("AAAA", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("NOW: HIT", 9850));
+
+        // Valid edge characters such as trailing '+' remain accepted
+        assertEquals("NRK P1+", RadioStationStore.cleanRdsName("NRK P1+", 9150));
+    }
+
+    @Test public void partialOrTruncatedNamesNeverOverwriteCleanStationNames() {
+        RadioStationStore s = new RadioStationStore();
+        assertTrue(s.learn(false, 10170, 0, "P4 ÖSTERGÖTLAND", 1000L));
+        assertFalse(s.learn(false, 10170, 0, "P4", 2000L));
+        assertEquals("P4 ÖSTERGÖTLAND", s.nameFor(false, 10170));
+
+        assertTrue(s.learn(false, 10430, 0, "MIX MEGAPOL", 1000L));
+        assertFalse(s.learn(false, 10430, 0, "MIX", 2000L));
+        assertFalse(s.learn(false, 10430, 0, "MEGAPOL", 3000L));
+        assertFalse(s.learn(false, 10430, 0, "DU LYSSN", 4000L));
+        assertEquals("MIX MEGAPOL", s.nameFor(false, 10430));
+
+        assertTrue(s.learn(false, 9550, 0, "CITY POP", 1000L));
+        assertFalse(s.learn(false, 9550, 0, "POP", 2000L));
+        assertEquals("CITY POP", s.nameFor(false, 9550));
+    }
+
+    @Test public void psLearnerDebouncesChangeAndLocksOutScrollingDynamicPs() {
+        RadioController.PsLearner learner = new RadioController.PsLearner();
+        learner.onFreqAndPs(0, 10430, "", 1000L);
+
+        // First fragment arrives before settle
+        RadioController.PsLearner.Result r1 = learner.onFreqAndPs(0, 10430, "DU LYSSN", 1200L);
+        assertFalse(r1.psChanged);
+        assertEquals("DU LYSSN", learner.pendingPs());
+
+        // Different fragment arrives -> churnCount=1, debounce resets pendingSinceMs to 1400L
+        RadioController.PsLearner.Result r2 = learner.onFreqAndPs(0, 10430, "LYSSNAR", 1400L);
+        assertFalse(r2.psChanged);
+        assertEquals("LYSSNAR", learner.pendingPs());
+        assertFalse(learner.tick(1550L).psChanged); // must not promote prematurely at tuneAtMs + 550
+
+        // Third distinct fragment -> scrolling dynamic PS detected and locked out
+        RadioController.PsLearner.Result r3 = learner.onFreqAndPs(0, 10430, "MIX MEGA", 1600L);
+        assertFalse(r3.psChanged);
+        assertTrue(learner.isDynamicPsLocked());
+        assertEquals("", learner.ps());
+        assertEquals("", r3.learnedName);
+        assertFalse(learner.onFreqAndPs(0, 10430, "MIX MEGA", 1800L).psChanged);
+    }
 }

@@ -88,4 +88,26 @@ public class CarStageViewTest {
         assertTrue(CarStageView.CameraLogic.shouldWakeForContinuousSpeed(false, false, true, true, false, 60f));
         assertTrue(CarStageView.CameraLogic.shouldWakeForContinuousSpeed(false, false, false, true, true, 0f));
     }
+
+    @Test public void driveModeNeverInitiatedWhenDisallowed() {
+        // High speed, reverse exit, or already driving -> all blocked when driveModeAllowed is false
+        assertFalse(CarStageView.CameraLogic.followDriving(false, 60f, false, false, false, false));
+        assertFalse(CarStageView.CameraLogic.followDriving(false, 0f, false, true, false, false));
+        assertFalse(CarStageView.CameraLogic.followDriving(true, 80f, false, false, false, false));
+        // When allowed, speed >= 3 km/h enters driving mode
+        assertTrue(CarStageView.CameraLogic.followDriving(false, 60f, false, false, false, true));
+    }
+
+    @Test public void ghostViewAlphaMatchesFilamentExactlyDayAndNight() {
+        assertEquals("Day 2D ghost alpha must match Filament ALPHA for seamless handover",
+                StageGhostView.ALPHA, StageGhostView.viewAlpha(Theme.DAY), 1e-6f);
+        assertEquals("Night 2D ghost alpha must match Filament ALPHA * 1.35 for seamless handover",
+                StageGhostView.ALPHA * 1.35f, StageGhostView.viewAlpha(Theme.NIGHT), 1e-6f);
+    }
+
+    @Test public void scrollCullMarginsExceedMaxRubberBandOverscroll() {
+        assertTrue(SettingsSheetView.CULL_MARGIN_PX > BounceScrollView.MAX_OVERSCROLL_PX);
+        assertTrue(AppsGridView.CULL_MARGIN_PX > BounceScrollView.MAX_OVERSCROLL_PX);
+        assertTrue(RadioPanelView.ROW_CULL_MARGIN_PX > BounceScrollView.MAX_OVERSCROLL_PX);
+    }
 }

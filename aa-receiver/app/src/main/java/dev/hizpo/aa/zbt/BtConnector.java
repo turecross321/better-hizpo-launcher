@@ -5,13 +5,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Parcel;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * Binds com.bt.bc03/.BTService ("com.bt.BTFeature") to power on Bluetooth and reconnect the last
@@ -34,15 +37,36 @@ public final class BtConnector {
         return fallback != null && !fallback.isEmpty() ? fallback : "BC8-Android";
     }
 
+    public static int getBtState(Context context) {
+        if (context == null) return 0;
+        try {
+            return Settings.System.getInt(context.getContentResolver(), "key_bt_state", 0);
+        } catch (RuntimeException ignored) {
+            return 0;
+        }
+    }
+
+    public static String getConnectedPhoneName(Context context) {
+        if (context == null) return "";
+        try {
+            if (getBtState(context) < 2) return "";
+            String name = Settings.System.getString(context.getContentResolver(), "bt_phone_name");
+            if (name != null && !name.isEmpty() && !name.contains(":")) return name;
+        } catch (RuntimeException ignored) { }
+        return "";
+    }
+
     /**
      * Connects to the last paired phone only if HFP is currently idle (key_bt_state == 0).
      * Never calls connectDevice_BC when key_bt_state >= 1 because HFPManager disconnects first.
      */
-    public static boolean connectLastPhoneIfIdle(Context context) {
-        int btState = 0;
-        try {
-            btState = Settings.System.getInt(context.getContentResolver(), "key_bt_state", 0);
-        } catch (RuntimeException ignored) { }
+    public static boolean connectLastPhoneIfIdle(Context context, BooleanSupplier stillRequested) {
+        if (context == null || !stillRequested.getAsBoolean()) return false;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "Refusing to run connectLastPhoneIfIdle on main thread");
+            return false;
+        }
+        int btState = getBtState(context);
         if (btState >= 1) {
             Log.i(TAG, "BT already active (state=" + btState + "), skipping connectDevice_BC");
             return false;
@@ -62,9 +86,11 @@ public final class BtConnector {
             }
         };
 
+        boolean bound = false;
         try {
             Intent intent = new Intent("com.bt.ACTION_START_SERVICE").setPackage("com.bt.bc03");
-            if (!app.bindService(intent, sc, Context.BIND_AUTO_CREATE)) {
+            bound = app.bindService(intent, sc, Context.BIND_AUTO_CREATE);
+            if (!bound) {
                 Log.w(TAG, "Failed to bind com.bt.bc03");
                 return false;
             }
@@ -74,20 +100,40 @@ public final class BtConnector {
                 Log.w(TAG, "Timed out binding com.bt.bc03");
                 return false;
             }
-            if (transactInt(b, TX_IS_BT_ON) == 0) {
+            if (!stillRequested.getAsBoolean()) return false;
+            if (transactInt(b, TX_IS_BT_ON) == 0 && stillRequested.getAsBoolean()) {
                 Log.i(TAG, "Powering on head unit Bluetooth");
                 transactVoid(b, TX_START_BT);
-                try { Thread.sleep(350L); } catch (InterruptedException ignored) { }
+                long deadline = elapsedMs() + 1500L;
+                while (stillRequested.getAsBoolean() && elapsedMs() < deadline && transactInt(b, TX_IS_BT_ON) == 0) {
+                    Thread.sleep(100L);
+                }
+                Thread.sleep(150L);
+            }
+            if (!stillRequested.getAsBoolean()) return false;
+            if (getBtState(context) >= 1) {
+                Log.i(TAG, "BT became active while binding, skipping connectDevice_BC");
+                return false;
             }
             Log.i(TAG, "Requesting HFP/A2DP reconnect to last paired phone");
             transactConnectNull(b);
             return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         } catch (Exception e) {
             Log.w(TAG, "connectLastPhoneIfIdle failed: " + e.getMessage());
             return false;
         } finally {
-            try { app.unbindService(sc); } catch (IllegalArgumentException ignored) { }
+            if (bound) {
+                try { app.unbindService(sc); } catch (IllegalArgumentException ignored) { }
+            }
         }
+    }
+
+    private static long elapsedMs() {
+        long t = SystemClock.elapsedRealtime();
+        return t > 0L ? t : (System.nanoTime() / 1_000_000L);
     }
 
     private static int transactInt(IBinder b, int code) throws Exception {

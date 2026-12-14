@@ -1,5 +1,6 @@
 package dev.hizpo.launcher;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.database.ContentObserver;
 import android.graphics.Canvas;
@@ -62,11 +63,15 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
     private int dayRaw = HeadUnitSettings.DAY_BRIGHTNESS_MAX;
     private int nightPct = HeadUnitSettings.DEFAULT_NIGHT_PERCENT;
+    private String dayPctText = "100%", nightPctText = HeadUnitSettings.DEFAULT_NIGHT_PERCENT + "%";
     private boolean binding;
     private boolean cycleExpanded;
     private long lastEqInteractionMs;
     private Runnable heightListener;
     private ContentObserver settingsObserver;
+    private final Runnable observerRefresh = () -> {
+        if (isAttachedToWindow() && isShown()) refresh();
+    };
 
     HardwareSettingsCard(Context c) {
         super(c);
@@ -83,14 +88,14 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
             @Override public void onChange(float v) {
                 if (binding) return;
-                dayRaw = HeadUnitSettings.clampDayBrightness(Math.round(v));
+                setDayRaw(HeadUnitSettings.clampDayBrightness(Math.round(v)));
                 invalidate(19, 38, 313, 64);
                 HeadUnitSettings.setDayBrightness(getContext(), dayRaw);
             }
 
             @Override public void onStop(float v) {
                 if (binding) return;
-                dayRaw = HeadUnitSettings.clampDayBrightness(Math.round(v));
+                setDayRaw(HeadUnitSettings.clampDayBrightness(Math.round(v)));
                 invalidate(19, 38, 313, 64);
                 HeadUnitSettings.setDayBrightness(getContext(), dayRaw);
             }
@@ -105,14 +110,14 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
             @Override public void onChange(float v) {
                 if (binding) return;
-                nightPct = HeadUnitSettings.clampNightPercent(Math.round(v));
+                setNightPct(HeadUnitSettings.clampNightPercent(Math.round(v)));
                 invalidate(19, 116, 313, 142);
                 HeadUnitSettings.setNightBrightnessPercent(getContext(), nightPct);
             }
 
             @Override public void onStop(float v) {
                 if (binding) return;
-                nightPct = HeadUnitSettings.clampNightPercent(Math.round(v));
+                setNightPct(HeadUnitSettings.clampNightPercent(Math.round(v)));
                 invalidate(19, 116, 313, 142);
                 HeadUnitSettings.setNightBrightnessPercent(getContext(), nightPct);
             }
@@ -167,7 +172,16 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         screenOffBtn.setOnClickListener(v -> HeadUnitSettings.setScreenOff(getContext()));
 
         applyTheme(Theme.DAY);
-        refresh();
+    }
+
+    private void setDayRaw(int raw) {
+        dayRaw = raw;
+        dayPctText = HeadUnitSettings.brightnessToPercent(raw) + "%";
+    }
+
+    private void setNightPct(int pct) {
+        nightPct = pct;
+        nightPctText = pct + "%";
     }
 
     private void updateEqCurve(int bass, int mid, int treble, boolean animate) {
@@ -186,53 +200,75 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     private void syncCycleExpanded(boolean expanded, boolean animate) {
         if (cycleExpanded == expanded) return;
         cycleExpanded = expanded;
-        cyclePanel.animate().cancel();
+        boolean doAnim = animate && isAttachedToWindow() && isShown();
         if (expanded) {
             cyclePanel.refresh();
-            cyclePanel.setVisibility(VISIBLE);
-            if (animate && isAttachedToWindow() && isShown()) {
-                cyclePanel.setAlpha(0f);
-                cyclePanel.setTranslationY(-8f);
-                cyclePanel.animate().alpha(1f).translationY(0f).setDuration(200)
-                        .setInterpolator(Ui.OUT).start();
+            if (doAnim) {
+                Ui.slideIn(cyclePanel, 0f, -10f, 220L);
             } else {
+                Ui.cancelAnim(cyclePanel);
                 cyclePanel.setAlpha(1f);
                 cyclePanel.setTranslationY(0f);
+                cyclePanel.setVisibility(VISIBLE);
             }
         } else {
-            cyclePanel.setAlpha(1f);
-            cyclePanel.setTranslationY(0f);
-            cyclePanel.setVisibility(GONE);
+            if (doAnim) {
+                Ui.slideOut(cyclePanel, 0f, -8f, Ui.DUR_FAST);
+            } else {
+                Ui.hideNow(cyclePanel);
+            }
         }
-        Ui.move(screenOffBtn, 19, BASE_SCREEN_OFF_Y + (expanded ? CYCLE_EXTRA_H : 0), 294, 44);
+        int nextBtnY = BASE_SCREEN_OFF_Y + (expanded ? CYCLE_EXTRA_H : 0);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) screenOffBtn.getLayoutParams();
+        int oldBtnY = lp != null ? lp.topMargin : nextBtnY;
+        Ui.move(screenOffBtn, 19, nextBtnY, 294, 44);
+        if (doAnim && oldBtnY != nextBtnY) {
+            float startDy = (oldBtnY - nextBtnY) + screenOffBtn.getTranslationY();
+            screenOffBtn.animate().cancel();
+            screenOffBtn.setTranslationY(startDy);
+            screenOffBtn.animate().translationY(0f).setDuration(220L).setInterpolator(Ui.OUT)
+                    .withEndAction(null).start();
+        } else if (!doAnim) {
+            screenOffBtn.animate().cancel();
+            screenOffBtn.setTranslationY(0f);
+        }
         if (heightListener != null) heightListener.run();
     }
 
-    /** Re-reads all hardware settings from {@link HeadUnitSettings} and updates the card controls. */
+    /** Re-reads all hardware settings off the main thread and updates the card controls when ready. */
     void refresh() {
-        Context c = getContext();
+        HeadUnitSettings.readSnapshotAsync(getContext(), this::applySnapshot);
+    }
+
+    private boolean snapshotApplied;
+
+    private void applySnapshot(HeadUnitSettings.Snapshot snap) {
+        if (snap == null) return;
+        boolean animateEq = snapshotApplied && isAttachedToWindow() && isShown();
+        snapshotApplied = true;
         binding = true;
         try {
-            dayRaw = HeadUnitSettings.dayBrightness(c);
-            nightPct = HeadUnitSettings.nightBrightnessPercent(c);
-            if (!daySlider.dragging()) daySlider.setValue(dayRaw);
-            if (!nightSlider.dragging()) nightSlider.setValue(nightPct);
-            keyBeepRow.set(HeadUnitSettings.keyBeep(c));
-            reverseMirrorRow.set(HeadUnitSettings.reverseMirror(c));
-            reverseMuteRow.set(HeadUnitSettings.reverseMute(c));
-            antennaPowerRow.set(HeadUnitSettings.antennaPower(c));
+            if (!daySlider.isSettling()) {
+                setDayRaw(snap.dayRaw);
+                daySlider.setValue(snap.dayRaw);
+            }
+            if (!nightSlider.isSettling()) {
+                setNightPct(snap.nightPct);
+                nightSlider.setValue(snap.nightPct);
+            }
+            keyBeepRow.set(snap.keyBeep);
+            reverseMirrorRow.set(snap.reverseMirror);
+            reverseMuteRow.set(snap.reverseMute);
+            antennaPowerRow.set(snap.antennaPower);
             boolean eqBusy = eqCurve.dragging()
                     || (lastEqInteractionMs != 0 && SystemClock.uptimeMillis() - lastEqInteractionMs < 600L);
             if (!eqBusy) {
-                int preset = HeadUnitSettings.eqPreset(c);
-                eqRow.setPreset(preset);
-                int[] bands = HeadUnitSettings.presetBands(c, preset);
-                eqCurve.setBands(bands[0], bands[1], bands[2], isAttachedToWindow());
+                eqRow.setPreset(snap.eqPreset);
+                eqCurve.setBands(snap.eqBands[0], snap.eqBands[1], snap.eqBands[2], animateEq);
             }
-            int ledColor = HeadUnitSettings.ledColor(c);
-            ledRow.setSelectedColor(ledColor);
-            cyclePanel.refresh();
-            syncCycleExpanded(ledColor == HeadUnitSettings.LED_CYCLE, false);
+            ledRow.setSelectedColor(snap.ledColor);
+            cyclePanel.applySnapshot(snap.ledCycleMs, snap.ledCycleRandom, snap.ledCycleMask);
+            syncCycleExpanded(snap.ledColor == HeadUnitSettings.LED_CYCLE, false);
         } finally {
             binding = false;
         }
@@ -242,15 +278,20 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         if (settingsObserver == null) {
-            settingsObserver = HeadUnitSettings.observe(getContext(), this::refresh);
+            settingsObserver = HeadUnitSettings.observe(getContext(), () -> {
+                removeCallbacks(observerRefresh);
+                postDelayed(observerRefresh, 60L);
+            });
         }
-        refresh();
+        if (isShown()) refresh();
     }
 
     @Override protected void onDetachedFromWindow() {
+        removeCallbacks(observerRefresh);
         HeadUnitSettings.unobserve(getContext(), settingsObserver);
         settingsObserver = null;
-        cyclePanel.animate().cancel();
+        Ui.cancelAnim(cyclePanel);
+        screenOffBtn.animate().cancel();
         eqCurve.cancelAnimation();
         super.onDetachedFromWindow();
     }
@@ -282,9 +323,9 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         card.draw(c);
         c.drawText("HEAD UNIT HARDWARE", 19, 27, eyebrow);
         c.drawText("Day brightness", 19, 58, sliderLabel);
-        c.drawText(String.format(Locale.US, "%d%%", HeadUnitSettings.brightnessToPercent(dayRaw)), 313, 58, sliderValue);
+        c.drawText(dayPctText, 313, 58, sliderValue);
         c.drawText("Night brightness", 19, 136, sliderLabel);
-        c.drawText(String.format(Locale.US, "%d%%", nightPct), 313, 136, sliderValue);
+        c.drawText(nightPctText, 313, 136, sliderValue);
     }
 
     // -------------------------------------------------------------------------
@@ -299,6 +340,8 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         private final TextPaint value = Ui.text(Ui.MEDIUM, 17);
         private final String title;
         private boolean on;
+        private float animT = 1f;
+        private ValueAnimator anim;
         private int hairline, onColor, offColor;
 
         ToggleRow(Context c, String title, Listener listener) {
@@ -309,16 +352,41 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
             setClickable(true);
             setContentDescription(title);
             setOnClickListener(v -> {
-                on = !on;
-                invalidate();
+                set(!on);
                 listener.onToggle(on);
             });
         }
 
-        void set(boolean on) {
-            if (this.on == on) return;
-            this.on = on;
-            invalidate();
+        void set(boolean next) {
+            if (this.on == next) return;
+            this.on = next;
+            if (anim != null) {
+                anim.cancel();
+                anim = null;
+            }
+            if (isAttachedToWindow() && isShown()) {
+                animT = 0f;
+                ValueAnimator a = ValueAnimator.ofFloat(0f, 1f).setDuration(180L);
+                a.setInterpolator(Ui.OUT);
+                a.addUpdateListener(x -> {
+                    animT = (float) x.getAnimatedValue();
+                    invalidate();
+                });
+                anim = a;
+                a.start();
+            } else {
+                animT = 1f;
+                invalidate();
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (anim != null) {
+                anim.cancel();
+                anim = null;
+            }
+            animT = 1f;
+            super.onDetachedFromWindow();
         }
 
         @Override public void applyTheme(Theme t) {
@@ -334,8 +402,22 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
             c.drawRect(19, 0, 313, 1, paint);
             float base = ROW_H / 2f + 6.5f;
             c.drawText(title, 19, base, label);
-            value.setColor(on ? onColor : offColor);
-            c.drawText(on ? "On" : "Off", 313, base, value);
+            if (animT >= 1f) {
+                value.setColor(on ? onColor : offColor);
+                c.drawText(on ? "On" : "Off", 313, base, value);
+            } else {
+                float dir = on ? 1f : -1f;
+                float outA = Ui.clamp(1f - animT * 2.2f, 0f, 1f);
+                float inA = Ui.clamp((animT - 0.15f) / 0.85f, 0f, 1f);
+                if (outA > 0.01f) {
+                    value.setColor(Theme.alpha(on ? offColor : onColor, outA));
+                    c.drawText(on ? "Off" : "On", 313, base - dir * 8f * animT, value);
+                }
+                if (inA > 0.01f) {
+                    value.setColor(Theme.alpha(on ? onColor : offColor, inA));
+                    c.drawText(on ? "On" : "Off", 313, base + dir * 8f * (1f - animT), value);
+                }
+            }
         }
     }
 
@@ -660,8 +742,10 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
             float w = getWidth();
             c.drawRoundRect(cardRect, RADIUS, RADIUS, bgPaint);
 
+            // Plot lies strictly within y=[PLOT_TOP..PLOT_BOTTOM] (inside straight vertical sides),
+            // so clipRect gives identical visual clipping without triggering a GPU stencil buffer.
             c.save();
-            c.clipPath(clipPath);
+            c.clipRect(0f, 0f, w, getHeight());
 
             // +7 / -7 guide lines and 0 dB dashed centerline
             c.drawLine(12f, PLOT_TOP, w - 12f, PLOT_TOP, guidePaint);
@@ -876,6 +960,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         private final LedPaletteChips paletteChips;
 
         private int cycleMs = HeadUnitSettings.LED_CYCLE_DEFAULT_MS;
+        private String cycleSpeedText = HeadUnitSettings.formatLedCycleSpeed(HeadUnitSettings.LED_CYCLE_DEFAULT_MS);
         private boolean randomOrder;
         private boolean binding;
         private int hairline;
@@ -899,6 +984,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
                 @Override public void onChange(float v) {
                     if (binding) return;
                     cycleMs = HeadUnitSettings.clampLedCycleMs(Math.round(v));
+                    cycleSpeedText = HeadUnitSettings.formatLedCycleSpeed(cycleMs);
                     invalidate(19, 4, 313, 32);
                     HeadUnitSettings.setLedCycleMs(getContext(), cycleMs);
                 }
@@ -906,6 +992,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
                 @Override public void onStop(float v) {
                     if (binding) return;
                     cycleMs = HeadUnitSettings.clampLedCycleMs(Math.round(v));
+                    cycleSpeedText = HeadUnitSettings.formatLedCycleSpeed(cycleMs);
                     invalidate(19, 4, 313, 32);
                     HeadUnitSettings.setLedCycleMs(getContext(), cycleMs);
                 }
@@ -928,13 +1015,20 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
         void refresh() {
             Context c = getContext();
+            applySnapshot(HeadUnitSettings.ledCycleMs(c), HeadUnitSettings.ledCycleRandom(c), HeadUnitSettings.ledCycleMask(c));
+        }
+
+        void applySnapshot(int ms, boolean random, int mask) {
             binding = true;
             try {
-                cycleMs = HeadUnitSettings.ledCycleMs(c);
-                if (!speedSlider.dragging()) speedSlider.setValue(cycleMs);
-                randomOrder = HeadUnitSettings.ledCycleRandom(c);
+                if (!speedSlider.isSettling()) {
+                    cycleMs = ms;
+                    cycleSpeedText = HeadUnitSettings.formatLedCycleSpeed(ms);
+                    speedSlider.setValue(ms);
+                }
+                randomOrder = random;
                 orderBtn.label(randomOrder ? "Random" : "Sequential");
-                paletteChips.setMask(HeadUnitSettings.ledCycleMask(c));
+                paletteChips.setMask(mask);
             } finally {
                 binding = false;
             }
@@ -957,7 +1051,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
             c.drawRect(19, 0, 313, 1, paint);
 
             c.drawText("Cycle speed", 19, 25, label);
-            c.drawText(HeadUnitSettings.formatLedCycleSpeed(cycleMs), 313, 25, value);
+            c.drawText(cycleSpeedText, 313, 25, value);
             c.drawText("Cycle colors", 19, 96, label);
         }
     }

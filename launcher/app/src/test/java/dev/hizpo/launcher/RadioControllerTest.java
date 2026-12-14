@@ -195,19 +195,14 @@ public class RadioControllerTest {
         assertEquals(6, RadioController.normalizePresetIndex(9, 0, 0));
     }
 
-    @Test public void autoActivateOnPageOpenStartsRadioWhenIdleOrAfterFailedAa() {
-        // Idle after failed AA (MCU switched away and radioFocusListener marked paused=true) -> must start
-        assertTrue(RadioController.shouldAutoActivateOnPageOpen(false, false, 9850, true));
-        // Cold start / idle, not paused -> must start
-        assertTrue(RadioController.shouldAutoActivateOnPageOpen(false, false, 0, false));
-        // Another Android media app (Spotify / LocalMedia) actively playing -> do not interrupt
+    @Test public void autoActivateOnPageOpenIsDisabledSoRadioRequiresPlayPress() {
+        assertFalse(RadioController.shouldAutoActivateOnPageOpen(false, false, 9850, true));
+        assertFalse(RadioController.shouldAutoActivateOnPageOpen(false, false, 0, false));
         assertFalse(RadioController.shouldAutoActivateOnPageOpen(false, true, 9850, false));
         assertFalse(RadioController.shouldAutoActivateOnPageOpen(false, true, 0, true));
-        // Already playing radio normally -> no re-activate needed
         assertFalse(RadioController.shouldAutoActivateOnPageOpen(true, false, 9850, false));
         assertFalse(RadioController.shouldAutoActivateOnPageOpen(true, true, 9850, false));
-        // MCU stuck on radio source=4 but AWFMFeature has no loaded frequency (e.g. post-ExitFm) -> recover
-        assertTrue(RadioController.shouldAutoActivateOnPageOpen(true, false, 0, false));
+        assertFalse(RadioController.shouldAutoActivateOnPageOpen(true, false, 0, false));
     }
 
     @Test public void focusLossGraceWindowIgnoresStaleCallbacks() {

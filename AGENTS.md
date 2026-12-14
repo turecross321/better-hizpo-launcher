@@ -7,6 +7,7 @@
 - Do not run concurrent agents that build or install to the head unit at the same time.
 
 ## Engineering Requirements
+- **Smooth & Animated UI (mandatory)**: every single part of the UI must be smooth and animated — never use abrupt visibility pops, hard layout snaps, or un-interpolated state jumps. Use `Ui`'s shared motion helpers (`Ui.OUT`, `Ui.IN`, `Ui.POP`, `Ui.EASE`, `Ui.panelIn`/`panelOut`, `Ui.slideIn`/`slideOut`, `Ui.sheetIn`/`sheetOut`, `Ui.popIn`/`popOut`, `Ui.fade`) for all tab switches, panels, overlays, dialogs, sliders, toggles, segmented controls, list/card reflows, and wake/sleep transitions. All animations must run at locked 60 fps using GPU hardware layers (`withLayer()`), frame-aligned enter starts (`onPreDraw` + `postOnAnimation` when transitioning from `GONE`), and zero main-thread I/O, IPC, bitmap decoding, or per-frame allocations.
 - **Locked 60 fps** on the head unit (`192.168.1.143:5555`, Allwinner Android 10): no heavy shaders or ACES tone mapping on map materials, no GL-thread or main-thread parsing/allocations.
 - **Zero misleading navigation arrows**: never draw a guidance wall or guard if uncertain (`0` wrong walls and `0` guard-route overlaps across all 5 benchmark seeds). Fail safe (draw nothing) when ambiguous or stale.
 - **Offline-first in the car**: the head unit has no SIM and wireless Android Auto uses the phone's Wi-Fi hotspot, so map tiles and bundled test routes must work completely offline from disk cache.

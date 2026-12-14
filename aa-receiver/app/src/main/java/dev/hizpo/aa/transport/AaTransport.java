@@ -20,6 +20,7 @@ public final class AaTransport {
     public static final int FLAG_ENCRYPTED = 1 << 3;
 
     private static final int MAX_CHUNK = 16384;
+    private static final int MAX_REASSEMBLY_BYTES = 4 * 1024 * 1024;
 
     public static final class Frame {
         public final int channel;
@@ -46,7 +47,7 @@ public final class AaTransport {
         this.socket = socket;
         this.socket.setTcpNoDelay(true);
         this.socket.setKeepAlive(true);
-        this.socket.setSoTimeout(15_000);
+        this.socket.setSoTimeout(10_000);
         this.in = socket.getInputStream();
         this.out = socket.getOutputStream();
     }
@@ -85,6 +86,10 @@ public final class AaTransport {
             int slot = ch & 0x0f;
             if (first || reassembly[slot] == null) {
                 reassembly[slot] = new ByteArrayOutputStream(frameLen * 2);
+            }
+            if (reassembly[slot].size() + body.length > MAX_REASSEMBLY_BYTES) {
+                reassembly[slot] = null;
+                throw new IOException("AAP reassembly exceeded " + MAX_REASSEMBLY_BYTES + " bytes on ch" + ch);
             }
             reassembly[slot].write(body);
             if (last) {

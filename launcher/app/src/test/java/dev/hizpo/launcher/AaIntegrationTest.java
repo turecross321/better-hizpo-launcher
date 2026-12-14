@@ -9,8 +9,10 @@ import static org.junit.Assert.assertTrue;
 public class AaIntegrationTest {
 
     @Test
-    public void screenEnumIncludesAa() {
-        assertEquals(Screen.AA, Screen.valueOf("AA"));
+    public void screenEnumExcludesAa() {
+        for (Screen s : Screen.values()) {
+            assertFalse("Integrated Screen.AA tab must be removed", "AA".equals(s.name()));
+        }
     }
 
     @Test
@@ -41,31 +43,6 @@ public class AaIntegrationTest {
         // Out-of-range defaults to 720p
         assertEquals(1280, AndroidAuto.videoWidth(0));
         assertEquals(720, AndroidAuto.videoHeight(99));
-    }
-
-    @Test
-    public void fitAaVideoRectPreservesAspectRatioWithoutStretching() {
-        int stageW = 936, stageH = 600;
-        int[] out = new int[4];
-
-        for (int res = 1; res <= 3; res++) {
-            int srcW = AndroidAuto.videoWidth(res);
-            int srcH = AndroidAuto.videoHeight(res);
-            HomeActivity.fitAaVideoRect(stageW, stageH, srcW, srcH, out);
-            int x = out[0], y = out[1], w = out[2], h = out[3];
-
-            float srcAspect = (float) srcW / srcH;
-            float dstAspect = (float) w / h;
-            assertEquals("res=" + res + " aspect ratio must match without stretching", srcAspect, dstAspect, 0.005f);
-
-            // Centered inside stage with symmetric outer card + bezel margin
-            assertTrue("res=" + res + " left margin", x >= 22);
-            assertTrue("res=" + res + " top margin", y >= 20);
-            assertTrue("res=" + res + " right margin", stageW - (x + w) >= 22);
-            assertTrue("res=" + res + " bottom margin", stageH - (y + h) >= 20);
-            assertTrue("res=" + res + " horizontally centered", Math.abs((stageW - (x + w)) - x) <= 1);
-            assertTrue("res=" + res + " vertically centered", Math.abs((stageH - (y + h)) - y) <= 1);
-        }
     }
 
     @Test

@@ -58,6 +58,7 @@ final class AaClient {
 
     private final ServiceConnection conn = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (!bindRequested) return;
             IAaReceiver rx = IAaReceiver.Stub.asInterface(binder);
             service = rx;
             attachedSurface = null;
@@ -207,6 +208,7 @@ final class AaClient {
     }
 
     void connect() {
+        AndroidAuto.suppressZlinkAsync(app);
         IAaReceiver rx = service;
         if (rx == null) {
             AndroidAuto.connect(app, null);

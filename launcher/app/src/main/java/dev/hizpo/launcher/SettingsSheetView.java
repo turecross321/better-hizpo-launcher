@@ -59,6 +59,8 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         void restartUnit();
         default void openOfflineMaps() {}
         default void tabsChanged() {}
+        default void aaNavChanged(boolean on) {}
+        default void toast(String msg) {}
     }
 
     static final String PREFS_HOME = "home",
@@ -74,20 +76,18 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             FUEL_H = 268,
             LINK_H = 38 + 8 * ROW_H + 6 + 48 + 16,
             STALK_H = 38 + 6 * ROW_H + 6 + 44 + 40,
-            DRIVE_H = 38 + DriveOptions.COUNT * ROW_H + 8,
+            DRIVE_H = 38 + ROW_H + 34,
             TABS_H = 38 + 4 * ROW_H + 8,
-            FINES_H = 38 + 2 * ROW_H + 32,
             MAP_BTN_Y = 38 + ROW_H + 12 + 24 + 46, MAP_H = MAP_BTN_Y + 48 + 16,
             ROUTE_H = 226,
             VOLUME_H = 38 + 44 + 40,
-            DEVICE_H = 38 + 2 * ROW_H + 6 + 48 + 10 + 48 + 10 + 48 + 16;
+            DEVICE_H = 38 + 2 * ROW_H + 6 + 48 + 10 + 48 + 10 + 48 + 10 + 48 + 16;
 
     private final Actions actions;
     private final FrameLayout content;
     private final CarCard carCard;
     private final FuelCard fuelCard;
     private final AndroidAutoCard aaCard;
-    private final FinesCard finesCard;
     private final RouteCard routeCard;
     private final MapTilesCard mapTilesCard;
     private volatile double lastLat = Double.NaN, lastLon = Double.NaN;
@@ -100,14 +100,24 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     private List<AppCatalog.App> apps = java.util.Collections.emptyList();
     private DriveCard driveCard;
     private final TabsCard tabsCard;
+    private static final java.util.concurrent.ExecutorService PROBE_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "settings-probe");
+                t.setDaemon(true);
+                return t;
+            });
 
     SettingsSheetView(Context c, Actions actions) {
         super(c);
         this.actions = actions;
         setVerticalScrollBarEnabled(false);
         setOverScrollMode(OVER_SCROLL_NEVER);
-        setClipChildren(false);
-        content = new FrameLayout(c);
+        // Keep BounceScrollView's clipChildren(true) so off-screen cards outside the 360x600 viewport
+        // are never rasterized into hardware animation layers; content keeps clipChildren(false) so
+        // visible cards' drop shadows bleed cleanly into its 12 px margins.
+        content = new FrameLayout(c) {
+            @Override public boolean hasOverlappingRendering() { return false; }
+        };
         content.setClipChildren(false);
         addView(content, new ViewGroup.LayoutParams(360, 0));
 
@@ -124,8 +134,6 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         y += DRIVE_H + CARD_GAP;
         tabsCard = Ui.place(content, new TabsCard(c), 12, y, CARD_W, TABS_H);
         y += TABS_H + CARD_GAP;
-        finesCard = Ui.place(content, new FinesCard(c), 12, y, CARD_W, FINES_H);
-        y += FINES_H + CARD_GAP;
         mapTilesCard = Ui.place(content, new MapTilesCard(c), 12, y, CARD_W, MAP_H);
         y += MAP_H + CARD_GAP;
         routeCard = Ui.place(content, new RouteCard(c), 12, y, CARD_W, ROUTE_H);
@@ -144,6 +152,53 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         content.getLayoutParams().height = contentHeight();
         setFocusable(true);
         setFocusableInTouchMode(true);
+    }
+
+    @Override public boolean hasOverlappingRendering() {
+        return false;
+    }
+
+    static final int CULL_MARGIN_PX = 180;
+
+    /**
+     * Marks off-screen cards {@link View#INVISIBLE} (never {@link View#GONE}) based on scroll position
+     * so entering Settings only records DisplayLists for visible cards while preserving exact scroll
+     * bounds and never breaking scrolling (no {@code drawChild} override).
+     */
+    void updateVisibleCards() {
+        int vh = getHeight();
+        if (vh <= 0) vh = 600;
+        int sy = getScrollY();
+        int ty = Math.round(content.getTranslationY());
+        int top = sy - ty - CULL_MARGIN_PX;
+        int bottom = sy - ty + vh + CULL_MARGIN_PX;
+        for (int i = 0, n = content.getChildCount(); i < n; i++) {
+            View child = content.getChildAt(i);
+            int ct = child.getTop();
+            int cb = child.getBottom();
+            if (cb <= ct) continue;
+            int vis = (cb > top && ct < bottom) ? VISIBLE : INVISIBLE;
+            if (child.getVisibility() != vis) {
+                child.setVisibility(vis);
+            }
+        }
+    }
+
+    @Override protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        super.onScrollChanged(l, t, oldl, oldt);
+        updateVisibleCards();
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        updateVisibleCards();
+    }
+
+    @Override protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (changedView == this && visibility == VISIBLE) {
+            updateVisibleCards();
+        }
     }
 
     void bind(HomeState s) {
@@ -169,13 +224,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         aaCard.refresh();
     }
 
-    /** Reads the live Wi-Fi, hardware, fuel, fines, and map cache status again: called as the sheet opens. */
+    /** Reads the live Wi-Fi, hardware, fuel, and map cache status again: called as the sheet opens. */
     void refreshDevice() {
         deviceCard.refresh();
         mapTilesCard.refresh();
         hardwareCard.refresh();
+        routeCard.ensureLoaded();
         fuelCard.refresh();
-        finesCard.refresh();
         tabsCard.refresh();
         carCard.refreshUnits();
     }
@@ -207,7 +262,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         Ui.move(aboutCard, 12, aboutY(), CARD_W, aboutCard.height());
         content.getLayoutParams().height = contentHeight();
         content.requestLayout();
-        applyThemeDeep();
+        Ui.theme(systemCard, theme);
     }
 
     private int deviceY() {
@@ -239,7 +294,6 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     /** The driving view's switches again, after something else (a stalk button) has changed them. */
     void refreshDrive() {
         if (driveCard != null) driveCard.refresh();
-        if (finesCard != null) finesCard.refresh();
     }
 
     private void applyThemeDeep() {
@@ -252,6 +306,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     }
 
     void blur() {
+        if (!carCard.plate.hasFocus()) return;
         carCard.plate.clearFocus();
         requestFocus();
         InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
@@ -272,6 +327,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         final Btn reset;
         private final PlateField field = new PlateField();
         private int frontMm = HomeState.DEFAULT_RIDE, rearMm = HomeState.DEFAULT_RIDE;
+        private String frontText = mm(HomeState.DEFAULT_RIDE), rearText = mm(HomeState.DEFAULT_RIDE);
         private boolean binding;
 
         CarCard(Context c) {
@@ -334,7 +390,10 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             unitsBar.select(Units.isImperial(c) ? 1 : 0);
             reset = Ui.place(this, new Btn(c).label("Reset", Ui.text(Ui.BOLD, 16)), 185, 8, 128, 44);
             reset.setContentDescription("Reset defaults");
-            reset.setOnClickListener(v -> actions.reset());
+            reset.setOnClickListener(v -> {
+                blur();
+                actions.reset();
+            });
             applyTheme(Theme.DAY);
         }
 
@@ -349,8 +408,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
             @Override public void onChange(float v) {
                 int mm = Math.round(v);
-                if (isFront) frontMm = mm;
-                else rearMm = mm;
+                if (isFront) {
+                    frontMm = mm;
+                    frontText = mm(mm);
+                } else {
+                    rearMm = mm;
+                    rearText = mm(mm);
+                }
                 invalidate(19, isFront ? 116 : 200, 313, isFront ? 144 : 228);
                 actions.ride(isFront, mm);
             }
@@ -362,10 +426,16 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             binding = true;
             if (!plate.hasFocus() && !plate.getText().toString().equals(s.plate)) plate.setText(s.plate);
             binding = false;
-            frontMm = s.rideFront;
-            rearMm = s.rideRear;
-            if (!front.dragging()) front.setValue(s.rideFront);
-            if (!rear.dragging()) rear.setValue(s.rideRear);
+            if (!front.isSettling()) {
+                frontMm = s.rideFront;
+                frontText = mm(s.rideFront);
+                front.setValue(s.rideFront);
+            }
+            if (!rear.isSettling()) {
+                rearMm = s.rideRear;
+                rearText = mm(s.rideRear);
+                rear.setValue(s.rideRear);
+            }
             hazards.set(s.stuntHazards);
             refreshUnits();
             invalidate();
@@ -400,9 +470,9 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             c.drawText("206 CC", 19, 36, eyebrow);
             c.drawText("Plate", 19, 88, label);
             c.drawText("Front Ride", 19, 136, slider);
-            c.drawText(mm(frontMm), 313, 136, out);
+            c.drawText(frontText, 313, 136, out);
             c.drawText("Rear Ride", 19, 220, slider);
-            c.drawText(mm(rearMm), 313, 220, out);
+            c.drawText(rearText, 313, 220, out);
             c.drawRect(19, 348, 313, 349, divider);
             c.drawText("Units", 19, 348 + ROW_H / 2f + 6.5f, label);
         }
@@ -420,9 +490,11 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     private static final class PlateField extends Drawable {
         static final int BAND = 22;
         private static final float RADIUS = 14f;
+        private static final float[] BAND_RADII = {RADIUS, RADIUS, 0f, 0f, 0f, 0f, RADIUS, RADIUS};
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
-        private final Path clip = new Path();
+        private final RectF bandRect = new RectF();
+        private final Path bandPath = new Path();
         private int fill, hairline, accent, band, star;
         private boolean focused;
 
@@ -443,8 +515,9 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
         @Override protected void onBoundsChange(android.graphics.Rect b) {
             r.set(b);
-            clip.reset();
-            clip.addRoundRect(r, RADIUS, RADIUS, Path.Direction.CW);
+            bandRect.set(b.left, b.top, Math.min(b.right, b.left + BAND), b.bottom);
+            bandPath.reset();
+            bandPath.addRoundRect(bandRect, BAND_RADII, Path.Direction.CW);
         }
 
         @Override public void draw(Canvas c) {
@@ -452,11 +525,9 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(fill);
             c.drawRoundRect(r, RADIUS, RADIUS, paint);
-            // the EU band, clipped to the rounded corners
-            int save = c.save();
-            c.clipPath(clip);
+            // the EU band, drawn directly with left rounded corners (avoids clipPath stencil buffer on GPU)
             paint.setColor(band);
-            c.drawRect(b.left, b.top, b.left + BAND, b.bottom, paint);
+            c.drawPath(bandPath, paint);
             // a ring of twelve stars, as dots
             paint.setColor(star);
             float cx = b.left + BAND / 2f, cy = b.exactCenterY();
@@ -464,7 +535,6 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 double a = i * Math.PI / 6;
                 c.drawCircle(cx + (float) Math.cos(a) * 6f, cy + (float) Math.sin(a) * 6f, 1.1f, paint);
             }
-            c.restoreToCount(save);
             float w = focused ? 2f : 1f;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(w);
@@ -484,6 +554,8 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         private final TextPaint label = Ui.text(Ui.MEDIUM, 18), value = Ui.text(Ui.MEDIUM, 17);
         private final String title;
         private boolean on = true;
+        private float animT = 1f;
+        private android.animation.ValueAnimator anim;
         private int hairline, onColor, offColor;
 
         ToggleRow(Context c, String title, Listener listener) {
@@ -494,16 +566,41 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             setClickable(true);
             setContentDescription(title);
             setOnClickListener(v -> {
-                on = !on;
-                invalidate();
+                set(!on);
                 listener.onToggle(on);
             });
         }
 
-        void set(boolean on) {
-            if (this.on == on) return;
-            this.on = on;
-            invalidate();
+        void set(boolean next) {
+            if (this.on == next) return;
+            this.on = next;
+            if (anim != null) {
+                anim.cancel();
+                anim = null;
+            }
+            if (isAttachedToWindow() && isShown()) {
+                animT = 0f;
+                android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(0f, 1f).setDuration(180L);
+                a.setInterpolator(Ui.OUT);
+                a.addUpdateListener(x -> {
+                    animT = (float) x.getAnimatedValue();
+                    invalidate();
+                });
+                anim = a;
+                a.start();
+            } else {
+                animT = 1f;
+                invalidate();
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (anim != null) {
+                anim.cancel();
+                anim = null;
+            }
+            animT = 1f;
+            super.onDetachedFromWindow();
         }
 
         @Override public void applyTheme(Theme t) {
@@ -519,8 +616,22 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             c.drawRect(19, 0, 313, 1, paint);
             float base = ROW_H / 2f + 6.5f;
             c.drawText(title, 19, base, label);
-            value.setColor(on ? onColor : offColor);
-            c.drawText(on ? "On" : "Off", 313, base, value);
+            if (animT >= 1f) {
+                value.setColor(on ? onColor : offColor);
+                c.drawText(on ? "On" : "Off", 313, base, value);
+            } else {
+                float dir = on ? 1f : -1f;
+                float outA = Ui.clamp(1f - animT * 2.2f, 0f, 1f);
+                float inA = Ui.clamp((animT - 0.15f) / 0.85f, 0f, 1f);
+                if (outA > 0.01f) {
+                    value.setColor(Theme.alpha(on ? offColor : onColor, outA));
+                    c.drawText(on ? "Off" : "On", 313, base - dir * 8f * animT, value);
+                }
+                if (inA > 0.01f) {
+                    value.setColor(Theme.alpha(on ? onColor : offColor, inA));
+                    c.drawText(on ? "On" : "Off", 313, base + dir * 8f * (1f - animT), value);
+                }
+            }
         }
     }
 
@@ -540,17 +651,18 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         private int res = 2;
         private int fps = 1;
         private Theme t = Theme.DAY;
-        private String link = "", status = "", pair = "";
+        private String link = "", status = "", pair = "\u2013";
         private int statusColor;
-        private boolean disconnecting, connectionLost;
+        private boolean disconnecting, connectionLost, aaInstalled = true, zlinkEnabled;
+        private int metaProbeGen;
         private final Runnable clearLost = () -> {
             connectionLost = false;
-            refresh();
+            applyStateUi();
         };
         private final Runnable clearDisconnecting = () -> {
             if (!disconnecting) return;
             disconnecting = false;
-            refresh();
+            applyStateUi();
         };
 
         AndroidAutoCard(Context c) {
@@ -593,12 +705,8 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             disconnect.setContentDescription("Disconnect Android Auto");
             disconnect.setOnClickListener(v -> actions.disconnectAndroidAuto());
             disconnect.setVisibility(GONE);
-            if (!AndroidAuto.installed(c)) {
-                open.setEnabled(false);
-                disconnect.setEnabled(false);
-            }
             applyTheme(Theme.DAY);
-            refresh();
+            applyStateUi();
         }
 
         void setAutoConnect(boolean on) {
@@ -639,7 +747,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 connectionLost = false;
                 removeCallbacks(clearLost);
             }
-            refresh();
+            applyStateUi();
         }
 
         void setDisconnecting(boolean disconnecting) {
@@ -651,33 +759,70 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 removeCallbacks(clearLost);
                 postDelayed(clearDisconnecting, 5000L);
             }
-            refresh();
+            applyStateUi();
         }
 
         @Override protected void onDetachedFromWindow() {
             removeCallbacks(clearLost);
             removeCallbacks(clearDisconnecting);
+            Ui.cancelAnim(disconnect);
             super.onDetachedFromWindow();
         }
 
+        /** Probes PackageManager / Settings.System off the main thread and updates UI on completion. */
         void refresh() {
-            Context c = getContext();
+            applyStateUi();
+            final Context app = getContext().getApplicationContext();
+            final int gen = ++metaProbeGen;
+            PROBE_EXEC.execute(() -> {
+                boolean installed = AndroidAuto.installed(app);
+                boolean zlink = isPackageEnabled(app, "com.zjinnova.zlink");
+                String bt = AndroidAuto.localBtName;
+                if (bt == null || bt.isEmpty()) bt = AndroidAuto.property("persist.sys.bt_name");
+                if (bt == null || bt.isEmpty()) {
+                    try {
+                        bt = android.provider.Settings.System.getString(app.getContentResolver(), "bt_local_name");
+                    } catch (RuntimeException ignored) {}
+                }
+                final String resolvedPair = bt == null || bt.isEmpty() ? "\u2013" : bt;
+                post(() -> {
+                    if (gen != metaProbeGen) return;
+                    if (aaInstalled == installed && zlinkEnabled == zlink && resolvedPair.equals(pair)) return;
+                    aaInstalled = installed;
+                    zlinkEnabled = zlink;
+                    pair = resolvedPair;
+                    applyStateUi();
+                });
+            });
+        }
+
+        private void applyStateUi() {
             String bt = AndroidAuto.localBtName;
-            if (bt == null || bt.isEmpty()) bt = AndroidAuto.property("persist.sys.bt_name");
-            if (bt == null || bt.isEmpty()) {
-                bt = android.provider.Settings.System.getString(c.getContentResolver(), "bt_local_name");
-            }
-            pair = bt == null || bt.isEmpty() ? "\u2013" : bt;
-            if (!AndroidAuto.installed(c)) status = "Not installed";
+            if (bt != null && !bt.isEmpty()) pair = bt;
+            if (!aaInstalled) status = "Not installed";
             else if (disconnecting) status = "Disconnecting\u2026";
             else if (link.equals(AndroidAuto.CONNECTING)) status = "Connecting\u2026";
             else if (!link.isEmpty()) status = AndroidAuto.describe(link);
             else if (connectionLost) status = "Connection lost";
-            else if (isPackageEnabled(c, "com.zjinnova.zlink")) status = "Z-Link still enabled";
+            else if (zlinkEnabled) status = "Z-Link still enabled";
             else status = "Not connected";
-            boolean canDisconnect = AndroidAuto.installed(c) && !disconnecting && !link.isEmpty();
-            open.setEnabled(AndroidAuto.installed(c) && !disconnecting);
-            disconnect.setVisibility(canDisconnect ? VISIBLE : GONE);
+            boolean canDisconnect = aaInstalled && !disconnecting && !link.isEmpty();
+            open.setEnabled(aaInstalled && !disconnecting);
+            disconnect.setEnabled(aaInstalled);
+            boolean wasVisible = disconnect.getVisibility() == VISIBLE;
+            if (canDisconnect != wasVisible) {
+                if (isAttachedToWindow() && isShown()) {
+                    if (canDisconnect) Ui.popIn(disconnect, 200L);
+                    else Ui.popOut(disconnect, Ui.DUR_FAST);
+                } else {
+                    Ui.cancelAnim(disconnect);
+                    disconnect.setAlpha(1f);
+                    disconnect.setScaleX(1f);
+                    disconnect.setScaleY(1f);
+                    disconnect.setTranslationY(0f);
+                    disconnect.setVisibility(canDisconnect ? VISIBLE : GONE);
+                }
+            }
             Ui.move(open, 19, 38 + 8 * ROW_H + 6, canDisconnect ? 141 : 294, 48);
             statusColor = color();
             invalidate();
@@ -692,7 +837,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         }
 
         private int color() {
-            if (!AndroidAuto.installed(getContext())) return t.ink2;
+            if (!aaInstalled) return t.ink2;
             if (disconnecting) return t.amber;
             if (connectionLost) return t.red;
             return link.isEmpty() ? t.ink2 : link.equals(AndroidAuto.CONNECTING) ? t.accent : t.green;
@@ -908,19 +1053,30 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         }
     }
 
-    /** Wi-Fi recovery, ADB debugging enable, and head unit restart. */
+    /** Wi-Fi recovery, ADB debugging toggle, and head unit restart. */
     private final class DeviceCard extends FrameLayout implements Theme.Themed {
+        private static final long WIFI_DROP_DEBOUNCE_MS = 1800L;
         private final CardDrawable card = new CardDrawable(22);
         private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), label = Ui.text(Ui.MEDIUM, 18),
                 value = Ui.text(Ui.MEDIUM, 17);
         private final Paint divider = new Paint();
-        private final Btn bestWifi, reset, list, enableAdb, restart;
+        private final Btn bestWifi, reset, list, enableAdb, restart, saveLog;
         private Theme t = Theme.DAY;
-        private String status = "", adbStatus = "";
+        private String status = "", adbStatus = "Off", fittedStatus = "", fittedAdbStatus = "Off";
         private int statusColor, adbColor;
-        private boolean resetting, enablingAdb, connectingBest;
+        private boolean resetting, togglingAdb, adbTargetOn, adbEnabled, connectingBest, wifiDropPending, savingLog;
         private android.content.BroadcastReceiver wifiRx;
-        private final Runnable refreshLater = this::refresh;
+        private android.database.ContentObserver adbObs;
+        private final Runnable refreshTask = this::refresh;
+        private final Runnable postConnectRecheck = this::refresh;
+        private final Runnable commitWifiDrop = () -> {
+            wifiDropPending = false;
+            if (resetting) return;
+            DeviceControl.readSnapshotAsync(getContext(), snap -> {
+                if (!isAttachedToWindow() || resetting || snap == null) return;
+                applySnapshot(snap, true);
+            });
+        };
 
         DeviceCard(Context c) {
             super(c);
@@ -935,7 +1091,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 else b.colors(th.fill, th.fill, th.ink3);
             });
             bestWifi.setOnClickListener(v -> {
-                if (connectingBest || resetting) return;
+                if (connectingBest || resetting || DeviceControl.isResetting() || DeviceControl.isReconnecting()) return;
                 connectingBest = true;
                 bestWifi.setEnabled(false);
                 bestWifi.label("Scanning Wi-Fi\u2026");
@@ -946,9 +1102,11 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                     bestWifi.setEnabled(true);
                     bestWifi.label("Connect best Wi-Fi");
                     bestWifi.applyTheme(t);
+                    if (!isAttachedToWindow()) return;
                     refresh();
-                    postDelayed(refreshLater, 2500);
-                    postDelayed(this::refresh, 6000);
+                    removeCallbacks(postConnectRecheck);
+                    postDelayed(postConnectRecheck, 2500);
+                    postDelayed(postConnectRecheck, 6000);
                 });
             });
             int by = by0 + 48 + 10;
@@ -959,7 +1117,9 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 else b.colors(th.fill, th.fill, th.ink3);
             });
             reset.setOnClickListener(v -> {
-                if (!resetting) actions.resetWifi();
+                if (!resetting && !connectingBest && !DeviceControl.isReconnecting() && !DeviceControl.isResetting()) {
+                    actions.resetWifi();
+                }
             });
             list = Ui.place(this, new Btn(c).label("Wi-Fi list", Ui.text(Ui.BOLD, 16)).radius(14), 172, by, 141, 48);
             list.setContentDescription("Open Wi-Fi list");
@@ -967,42 +1127,120 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             list.setOnClickListener(v -> actions.openWifiSettings());
             enableAdb = Ui.place(this, new Btn(c).label("Enable ADB", Ui.text(Ui.BOLD, 16)).radius(14), 19, by + 48 + 10, 141, 48);
             enableAdb.setContentDescription("Enable ADB debugging");
+            enableAdb.setEnabled(false); // wait for the first live snapshot
             enableAdb.skin((b, th) -> {
                 if (b.isEnabled()) b.colors(th.fill, th.fillActive, th.ink);
                 else b.colors(th.fill, th.fill, th.ink3);
             });
             enableAdb.setOnClickListener(v -> {
-                if (enablingAdb) return;
-                enablingAdb = true;
+                if (togglingAdb) return;
+                boolean targetOn = !adbEnabled;
+                togglingAdb = true;
+                adbTargetOn = targetOn;
                 enableAdb.setEnabled(false);
-                enableAdb.label("Enabling…");
+                enableAdb.label(targetOn ? "Enabling\u2026" : "Disabling\u2026");
                 enableAdb.applyTheme(t);
-                refresh();
-                DeviceControl.enableAdb(getContext(), ok -> {
-                    enablingAdb = false;
-                    enableAdb.setEnabled(true);
-                    enableAdb.label("Enable ADB");
-                    enableAdb.applyTheme(t);
+                adbStatus = targetOn ? "Enabling\u2026" : "Disabling\u2026";
+                fittedAdbStatus = Ui.fit(adbStatus, value, 220);
+                adbColor = adbColor();
+                invalidate();
+                DeviceControl.setAdbEnabled(getContext(), targetOn, ok -> {
+                    togglingAdb = false;
+                    if (!isAttachedToWindow()) return;
+                    // Re-enable only after the new state and action label agree.
                     refresh();
-                    if (!ok) DeviceControl.openDeveloperOptions(getContext());
+                    if (!ok && isShown() && hasWindowFocus()) DeviceControl.openDeveloperOptions(getContext());
                 });
             });
             restart = Ui.place(this, new Btn(c).label("Restart unit", Ui.text(Ui.BOLD, 16)).radius(14), 172, by + 48 + 10, 141, 48);
             restart.setContentDescription("Restart head unit");
             restart.skin((b, th) -> b.colors(tint(th.red, th.night ? 0x2E : 0x1F), tint(th.red, 0x4D), th.red));
             restart.setOnClickListener(v -> confirmRestart());
+            saveLog = Ui.place(this, new Btn(c).label("Save log", Ui.text(Ui.BOLD, 16)).radius(14),
+                    19, by + 48 + 10 + 48 + 10, 294, 48);
+            saveLog.setContentDescription("Save log file for past minutes");
+            saveLog.skin((b, th) -> {
+                if (b.isEnabled()) b.colors(th.fill, th.fillActive, th.ink);
+                else b.colors(th.fill, th.fill, th.ink3);
+            });
+            saveLog.setOnClickListener(v -> {
+                if (!savingLog) showSaveLogDialog(this::startSaveLog);
+            });
             applyTheme(Theme.DAY);
-            refresh();
         }
 
         private int tint(int color, int alpha) {
             return (alpha << 24) | (color & 0xFFFFFF);
         }
 
+        private boolean isWifiTransitionState(String s) {
+            return s.startsWith("Connecting") || s.startsWith("Getting") || s.startsWith("Turning");
+        }
+
         void refresh() {
-            removeCallbacks(refreshLater);
-            status = resetting ? "Resetting Wi-Fi…" : DeviceControl.wifiStatus(getContext());
-            adbStatus = enablingAdb ? "Enabling…" : DeviceControl.adbStatus(getContext());
+            if (resetting) {
+                cancelWifiDrop();
+                setStatusText("Resetting Wi-Fi\u2026");
+                statusColor = color();
+                invalidate();
+            }
+            if (togglingAdb) {
+                setAdbText(adbTargetOn ? "Enabling\u2026" : "Disabling\u2026");
+                adbColor = adbColor();
+                invalidate();
+            }
+            DeviceControl.readSnapshotAsync(getContext(), snap -> {
+                if (isAttachedToWindow() && snap != null) applySnapshot(snap, false);
+            });
+        }
+
+        private void cancelWifiDrop() {
+            wifiDropPending = false;
+            removeCallbacks(commitWifiDrop);
+        }
+
+        private void setStatusText(String next) {
+            if (next.equals(status)) return;
+            status = next;
+            fittedStatus = Ui.fit(next, value, 220);
+        }
+
+        private void setAdbText(String next) {
+            if (next.equals(adbStatus)) return;
+            adbStatus = next;
+            fittedAdbStatus = Ui.fit(next, value, 220);
+        }
+
+        private void applySnapshot(DeviceControl.Snapshot snap, boolean allowDropNow) {
+            if (resetting) {
+                cancelWifiDrop();
+                setStatusText("Resetting Wi-Fi\u2026");
+            } else {
+                String live = snap.wifiStatus;
+                if (!allowDropNow && "Not connected".equals(live) && isWifiTransitionState(status)) {
+                    // Brief supplicant gaps between scan/associate/DHCP shouldn't flicker "Not connected".
+                    if (!wifiDropPending) {
+                        wifiDropPending = true;
+                        postDelayed(commitWifiDrop, WIFI_DROP_DEBOUNCE_MS);
+                    }
+                } else {
+                    cancelWifiDrop();
+                    setStatusText(live);
+                }
+            }
+            adbEnabled = snap.adbEnabled;
+            setAdbText(togglingAdb
+                    ? (adbTargetOn ? "Enabling\u2026" : "Disabling\u2026")
+                    : snap.adbStatus);
+            if (!togglingAdb) {
+                String nextLabel = adbEnabled ? "Disable ADB" : "Enable ADB";
+                enableAdb.label(nextLabel);
+                enableAdb.setContentDescription(adbEnabled ? "Disable ADB debugging" : "Enable ADB debugging");
+                if (!enableAdb.isEnabled()) {
+                    enableAdb.setEnabled(true);
+                    enableAdb.applyTheme(t);
+                }
+            }
             statusColor = color();
             adbColor = adbColor();
             invalidate();
@@ -1012,37 +1250,58 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             if (resetting == on) return;
             resetting = on;
             reset.setEnabled(!on);
-            reset.label(on ? "Resetting…" : "Reset Wi-Fi");
+            reset.label(on ? "Resetting\u2026" : "Reset Wi-Fi");
             reset.applyTheme(t);
             refresh();
             if (!on) {
                 // The connection takes a few seconds to come back after the toggle
-                postDelayed(refreshLater, 3000);
-                postDelayed(this::refresh, 8000);
+                removeCallbacks(postConnectRecheck);
+                postDelayed(postConnectRecheck, 3000);
+                postDelayed(postConnectRecheck, 8000);
             }
         }
 
         private int color() {
-            if (resetting || status.startsWith("Connecting")) return t.accent;
+            if (resetting || isWifiTransitionState(status)) return t.accent;
             return status.startsWith("Connected") ? t.green : t.ink2;
         }
 
         private int adbColor() {
-            if (enablingAdb) return t.accent;
-            return adbStatus.startsWith("On") || adbStatus.startsWith("TCP") ? t.green : t.ink2;
+            if (togglingAdb) return t.accent;
+            return adbEnabled ? t.green : t.ink2;
         }
 
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            if (wifiRx == null) wifiRx = DeviceControl.registerWifiListener(getContext(), this::refresh);
-            refresh();
+            if (wifiRx == null) wifiRx = DeviceControl.registerWifiListener(getContext(), refreshTask);
+            if (adbObs == null) {
+                try {
+                    adbObs = new android.database.ContentObserver(new android.os.Handler(android.os.Looper.getMainLooper())) {
+                        @Override public void onChange(boolean selfChange) {
+                            refresh();
+                        }
+                    };
+                    getContext().getApplicationContext().getContentResolver().registerContentObserver(
+                            android.provider.Settings.Global.getUriFor(android.provider.Settings.Global.ADB_ENABLED),
+                            false, adbObs);
+                } catch (RuntimeException ignored) {
+                    adbObs = null;
+                }
+            }
+            if (isShown()) refresh();
         }
 
         @Override protected void onDetachedFromWindow() {
-            removeCallbacks(refreshLater);
+            DeviceControl.cancelWifiRefresh(refreshTask);
+            removeCallbacks(postConnectRecheck);
+            cancelWifiDrop();
             if (wifiRx != null) {
                 try { getContext().getApplicationContext().unregisterReceiver(wifiRx); } catch (RuntimeException ignored) {}
                 wifiRx = null;
+            }
+            if (adbObs != null) {
+                try { getContext().getApplicationContext().getContentResolver().unregisterContentObserver(adbObs); } catch (RuntimeException ignored) {}
+                adbObs = null;
             }
             super.onDetachedFromWindow();
         }
@@ -1060,7 +1319,30 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             list.applyTheme(t);
             enableAdb.applyTheme(t);
             restart.applyTheme(t);
+            saveLog.applyTheme(t);
             invalidate();
+        }
+
+        private void startSaveLog(int minutes) {
+            if (savingLog) return;
+            savingLog = true;
+            saveLog.setEnabled(false);
+            saveLog.label("Saving log\u2026");
+            saveLog.applyTheme(t);
+            DeviceControl.saveLogForMinutes(getContext(), minutes, res -> {
+                savingLog = false;
+                if (isAttachedToWindow()) {
+                    saveLog.setEnabled(true);
+                    saveLog.label("Save log");
+                    saveLog.applyTheme(t);
+                }
+                if (res.ok) {
+                    String name = new java.io.File(res.path).getName();
+                    actions.toast("Saved " + res.lines + " lines (" + minutes + "m) \u2192 " + name);
+                } else {
+                    actions.toast("Could not save log: " + res.error);
+                }
+            });
         }
 
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -1073,13 +1355,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             float base0 = 38 + ROW_H / 2f + 6.5f;
             c.drawText("Wi-Fi", 19, base0, label);
             value.setColor(statusColor);
-            c.drawText(Ui.fit(status, value, 220), 313, base0, value);
+            c.drawText(fittedStatus, 313, base0, value);
             float y1 = 38 + ROW_H;
             c.drawRect(19, y1, 313, y1 + 1, divider);
             float base1 = y1 + ROW_H / 2f + 6.5f;
             c.drawText("ADB", 19, base1, label);
             value.setColor(adbColor);
-            c.drawText(Ui.fit(adbStatus, value, 220), 313, base1, value);
+            c.drawText(fittedAdbStatus, 313, base1, value);
         }
     }
 
@@ -1124,14 +1406,11 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         int gap = 10, w = (innerW - gap) / 2;
         Btn cancel = new Btn(c).label("Cancel", Ui.text(Ui.BOLD, 15.5f)).radius(14);
         cancel.colors(t.fill, t.fillActive, t.ink);
-        cancel.setOnClickListener(v -> dialog.dismiss());
+        cancel.setOnClickListener(v -> Ui.dismissDialog(dialog, outer, null));
         Ui.place(box, cancel, margin, btnY, w, 48);
         Btn go = new Btn(c).label("Restart", Ui.text(Ui.BOLD, 15.5f)).radius(14);
         go.colors(t.red, Theme.over(0x33000000, t.red), 0xFFFFFFFF);
-        go.setOnClickListener(v -> {
-            dialog.dismiss();
-            actions.restartUnit();
-        });
+        go.setOnClickListener(v -> Ui.dismissDialog(dialog, outer, actions::restartUnit));
         Ui.place(box, go, margin + w + gap, btnY, innerW - w - gap, 48);
 
         dialog.setContentView(outer);
@@ -1141,7 +1420,113 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             win.setDimAmount(0.55f);
             win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-        dialog.show();
+        Ui.showDialog(dialog, outer);
+    }
+
+    /** Lets the user choose how many past minutes of logcat to save to disk. */
+    private void showSaveLogDialog(java.util.function.IntConsumer onConfirm) {
+        Context c = getContext();
+        Theme t = theme;
+        final Dialog dialog = new Dialog(c);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final int cardW = 420, pad = 12, margin = 24, innerW = cardW - margin * 2;
+        final int segY = 96, stepY = 152, btnY = 216, cardH = btnY + 48 + 24;
+
+        FrameLayout outer = new FrameLayout(c);
+        outer.setPadding(pad, pad, pad, pad);
+        outer.setClipChildren(false);
+        outer.setClipToPadding(false);
+
+        final CardDrawable cardBg = new CardDrawable(24).theme(t);
+        FrameLayout box = new FrameLayout(c) {
+            @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                cardBg.setBounds(0, 0, w, h);
+            }
+            @Override protected void onDraw(Canvas canvas) {
+                cardBg.draw(canvas);
+            }
+        };
+        box.setWillNotDraw(false);
+        box.setClipChildren(false);
+        outer.addView(box, new FrameLayout.LayoutParams(cardW, cardH));
+
+        final int[] presets = {1, 5, 15, 30, 60};
+        final int[] chosen = {5};
+
+        final TextPaint title = Ui.text(Ui.BOLD, 21), body = Ui.text(Ui.MEDIUM, 15.5f),
+                durPaint = Ui.text(Ui.BOLD, 18);
+        durPaint.setTextAlign(Paint.Align.CENTER);
+        title.setColor(t.ink);
+        body.setColor(t.ink2);
+        durPaint.setColor(t.ink);
+
+        View header = new View(c) {
+            @Override protected void onDraw(Canvas canvas) {
+                canvas.drawText("Save log file", 0, 26, title);
+                canvas.drawText("Choose how many past minutes to save to Download.", 0, 56, body);
+            }
+        };
+        Ui.place(box, header, margin, 24, innerW, 70);
+
+        View durView = new View(c) {
+            @Override protected void onDraw(Canvas canvas) {
+                canvas.drawText("Past " + chosen[0] + (chosen[0] == 1 ? " minute" : " minutes"),
+                        getWidth() / 2f, getHeight() / 2f + 6.5f, durPaint);
+            }
+        };
+
+        SegmentBar seg = new SegmentBar(c, new String[]{"1m", "5m", "15m", "30m", "60m"}, idx -> {
+            chosen[0] = presets[idx];
+            durView.invalidate();
+        });
+        seg.select(1);
+        seg.applyTheme(t);
+        Ui.place(box, seg, margin, segY, innerW, 44);
+
+        Btn minus = new Btn(c).label("\u2212", Ui.text(Ui.BOLD, 20)).radius(12);
+        minus.colors(t.fill, t.fillActive, t.ink);
+        minus.setOnClickListener(v -> {
+            int step = chosen[0] <= 10 ? 1 : 5;
+            chosen[0] = Math.max(1, chosen[0] - step);
+            for (int i = 0; i < presets.length; i++) {
+                if (presets[i] == chosen[0]) { seg.select(i); break; }
+            }
+            durView.invalidate();
+        });
+        Ui.place(box, minus, margin, stepY, 56, 44);
+        Ui.place(box, durView, margin + 62, stepY, innerW - 124, 44);
+
+        Btn plus = new Btn(c).label("+", Ui.text(Ui.BOLD, 20)).radius(12);
+        plus.colors(t.fill, t.fillActive, t.ink);
+        plus.setOnClickListener(v -> {
+            int step = chosen[0] < 10 ? 1 : 5;
+            chosen[0] = Math.min(240, chosen[0] + step);
+            for (int i = 0; i < presets.length; i++) {
+                if (presets[i] == chosen[0]) { seg.select(i); break; }
+            }
+            durView.invalidate();
+        });
+        Ui.place(box, plus, margin + innerW - 56, stepY, 56, 44);
+
+        int gap = 10, w = (innerW - gap) / 2;
+        Btn cancel = new Btn(c).label("Cancel", Ui.text(Ui.BOLD, 15.5f)).radius(14);
+        cancel.colors(t.fill, t.fillActive, t.ink);
+        cancel.setOnClickListener(v -> Ui.dismissDialog(dialog, outer, null));
+        Ui.place(box, cancel, margin, btnY, w, 48);
+
+        Btn save = new Btn(c).label("Save log", Ui.text(Ui.BOLD, 15.5f)).radius(14);
+        save.colors(t.accent, Theme.over(0x33000000, t.accent), 0xFFFFFFFF);
+        save.setOnClickListener(v -> Ui.dismissDialog(dialog, outer, () -> onConfirm.accept(chosen[0])));
+        Ui.place(box, save, margin + w + gap, btnY, innerW - w - gap, 48);
+
+        dialog.setContentView(outer);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawableResource(android.R.color.transparent);
+            win.setDimAmount(0.55f);
+            win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        Ui.showDialog(dialog, outer);
     }
 
     private final class SystemCard extends FrameLayout implements Theme.Themed {
@@ -1225,7 +1610,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 label = Ui.text(Ui.MEDIUM, 18), value = Ui.text(Ui.MEDIUM, 17);
         private final Paint divider = new Paint();
         private final StaticLayout text;
-        private final String version;
+        private String version = "\u2013";
         private final int rowY, height;
 
         AboutCard(Context c) {
@@ -1233,7 +1618,16 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             setWillNotDraw(false);
             setClipChildren(false);
             value.setTextAlign(Paint.Align.RIGHT);
-            version = versionName(c);
+            final Context app = c.getApplicationContext();
+            PROBE_EXEC.execute(() -> {
+                String v = versionName(app);
+                post(() -> {
+                    if (!v.equals(version)) {
+                        version = v;
+                        invalidate();
+                    }
+                });
+            });
             String s = "A custom 60 fps 3D launcher built for the Peugeot 206. The live car stage, an offline "
                     + "driving map with turn guidance, FM/AM radio with RDS, local media, steering stalk "
                     + "controls, phone link and head unit recovery tools, together in one dashboard.";
@@ -1296,7 +1690,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         private final StaticLayout noteText;
         private final Btn manage;
         private Theme t = Theme.DAY;
-        private String cached = "\u2013";
+        private String cached = "\u2013", fittedCached = "\u2013", cachedPctText = "0.0%";
         private long cachedBytes;
         private MapTileStore.RegionDownload active;
         private final MapTileStore.TileProgressListener dlListener = (done, total, downloaded, failed, tx, ty, bytes, ok, fin) -> {
@@ -1324,7 +1718,6 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             manage.skin((b, th) -> b.colors(th.accentSoft, tint(th.accent, 0x40), th.accent));
             manage.setOnClickListener(v -> actions.openOfflineMaps());
             applyTheme(Theme.DAY);
-            refresh();
         }
 
         private int tint(int color, int alpha) {
@@ -1335,9 +1728,14 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         void refresh() {
             syncActiveDownload();
             MapTileStore.cacheInfoAsync(getContext(), info -> {
-                cachedBytes = info.totalBytes;
-                cached = info.tileCount == 0 ? "Empty"
+                String nextCached = info.tileCount == 0 ? "Empty"
                         : String.format(Locale.US, "%,d tiles \u00b7 %s", info.tileCount, size(info.totalBytes));
+                if (cachedBytes == info.totalBytes && nextCached.equals(cached)) return;
+                cachedBytes = info.totalBytes;
+                cached = nextCached;
+                fittedCached = Ui.fit(cached, value, 200);
+                float ratio = Math.min(1f, cachedBytes / (float) MapTileStore.CACHE_LIMIT_BYTES);
+                cachedPctText = String.format(Locale.US, "%.1f%%", ratio * 100f);
                 invalidate();
             });
         }
@@ -1390,7 +1788,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             c.drawText("OFFLINE MAP TILES", 19, 27, eyebrow);
             float base = 38 + ROW_H / 2f + 6.5f;
             c.drawText("Cached", 19, base, label);
-            c.drawText(Ui.fit(cached, value, 200), 313, base, value);
+            c.drawText(fittedCached, 313, base, value);
             float y1 = 38 + ROW_H;
             c.drawRect(19, y1, 313, y1 + 1, divider);
 
@@ -1407,7 +1805,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 pct.setColor(t.accent);
             } else {
                 ratio = Math.min(1f, cachedBytes / (float) MapTileStore.CACHE_LIMIT_BYTES);
-                rightLabel = String.format(Locale.US, "%.1f%%", ratio * 100f);
+                rightLabel = cachedPctText;
                 fillColor = ratio > 0.9f ? t.amber : t.green;
                 pct.setColor(t.ink2);
             }
@@ -1482,8 +1880,14 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                     actions.routeTest(routes.get(selectedIndex).asset, speedBar.speed());
                 }
             });
+        }
 
-            RouteTestUi.loadRoutesAsync(c, list -> {
+        private boolean loadStarted;
+
+        void ensureLoaded() {
+            if (loaded || loadStarted) return;
+            loadStarted = true;
+            RouteTestUi.loadRoutesAsync(getContext(), list -> {
                 routes = list;
                 loaded = true;
                 if (pendingAsset != null) {
@@ -1641,31 +2045,35 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         }
     }
 
+    /** Single toggle for Android Auto navigation integration in the home launcher (default OFF). */
     private final class DriveCard extends FrameLayout implements Theme.Themed {
         private final CardDrawable card = new CardDrawable(22);
-        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f);
-
-        private final ToggleRow[] rows = new ToggleRow[DriveOptions.COUNT];
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), note = Ui.text(Ui.REGULAR, 13.5f);
+        private final ToggleRow aaNavRow;
+        private String fittedNote = "";
 
         DriveCard(Context c) {
             super(c);
             setWillNotDraw(false);
             setClipChildren(false);
-            for (int i = 0; i < DriveOptions.COUNT; i++) {
-                final int which = i;
-                ToggleRow row = Ui.place(this, new ToggleRow(c, DriveOptions.LABELS[i], on -> DriveOptions.set(which, on)), 0, 38 + i * ROW_H, 332, ROW_H);
-                row.set(DriveOptions.get(i));
-                rows[i] = row;
-            }
+            aaNavRow = Ui.place(this, new ToggleRow(c, "AA navigation", on -> {
+                DriveOptions.setAaNavEnabled(on);
+                actions.aaNavChanged(on);
+            }), 0, 38, CARD_W, ROW_H);
+            aaNavRow.set(DriveOptions.isAaNavEnabled());
+            fittedNote = Ui.fit("Drive mode & map start only during active AA nav.", note, 294);
+            applyTheme(Theme.DAY);
         }
 
         void refresh() {
-            for (int i = 0; i < rows.length; i++) rows[i].set(DriveOptions.get(i));
+            aaNavRow.set(DriveOptions.isAaNavEnabled());
         }
 
         @Override public void applyTheme(Theme t) {
             card.theme(t);
             eyebrow.setColor(t.ink3);
+            note.setColor(t.ink3);
+            aaNavRow.applyTheme(t);
             invalidate();
         }
 
@@ -1676,6 +2084,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         @Override protected void onDraw(Canvas c) {
             card.draw(c);
             c.drawText("DRIVING VIEW", 19, 27, eyebrow);
+            c.drawText(fittedNote, 19, DRIVE_H - 16, note);
         }
     }
 
@@ -1817,18 +2226,27 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             refresh();
         }
 
+        private boolean boundOnce;
+
         void refresh() {
             Context c = getContext();
-            fuelType = FuelPrefs.fuelType(c);
+            String nextType = FuelPrefs.fuelType(c);
+            String nextCur = FuelPrefs.currency(c);
+            float nextPrice = FuelPrefs.pricePerLiter(c);
+            if (boundOnce && nextType.equals(fuelType) && nextCur.equals(currency) && Float.compare(nextPrice, price) == 0) {
+                return;
+            }
+            boundOnce = true;
+            fuelType = nextType;
             for (int i = 0; i < FuelPrefs.FUEL_TYPES.length; i++) {
                 if (FuelPrefs.FUEL_TYPES[i].equals(fuelType)) {
                     fuelBar.select(i);
                     break;
                 }
             }
-            currency = FuelPrefs.currency(c);
+            currency = nextCur;
             currencyBar.select(FuelPrefs.CURRENCY_KR.equals(currency) ? 0 : 1);
-            price = FuelPrefs.pricePerLiter(c);
+            price = nextPrice;
             String priceText = price > 0f
                     ? String.format(Locale.US, "%.2f %s/L", price, currency)
                     : "Off";
@@ -1933,7 +2351,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 else parsed = Math.min(999f, Math.round(parsed * 100f) / 100f);
                 FuelPrefs.setPricePerLiter(c, parsed);
                 refresh();
-                dialog.dismiss();
+                Ui.dismissDialog(dialog, outer, null);
             };
 
             edit.setOnEditorActionListener((v, id, ev) -> {
@@ -1957,7 +2375,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 preset.setOnClickListener(v -> {
                     FuelPrefs.setPricePerLiter(c, pVal);
                     refresh();
-                    dialog.dismiss();
+                    Ui.dismissDialog(dialog, outer, null);
                 });
                 Ui.place(box, preset, margin + i * (presetW + presetGap), 148, presetW, 42);
             }
@@ -1967,13 +2385,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             off.setOnClickListener(v -> {
                 FuelPrefs.setPricePerLiter(c, 0f);
                 refresh();
-                dialog.dismiss();
+                Ui.dismissDialog(dialog, outer, null);
             });
             Ui.place(box, off, margin, 204, 88, 48);
 
             Btn cancel = new Btn(c).label("Cancel", Ui.text(Ui.BOLD, 15.5f)).radius(14);
             cancel.colors(th.fill, th.fillActive, th.ink);
-            cancel.setOnClickListener(v -> dialog.dismiss());
+            cancel.setOnClickListener(v -> Ui.dismissDialog(dialog, outer, null));
             Ui.place(box, cancel, margin + 98, 204, 124, 48);
 
             Btn save = new Btn(c).label("Save", Ui.text(Ui.BOLD, 15.5f)).radius(14);
@@ -1994,7 +2412,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 win.setDimAmount(0.55f);
                 win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             }
-            dialog.show();
+            Ui.showDialog(dialog, outer);
         }
 
         @Override protected void onDetachedFromWindow() {
@@ -2036,345 +2454,6 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             c.drawText("Pump price", 19, 172, subLabel);
             c.drawText(fittedSummary, 313, 172, out);
             c.drawText(fittedNote, 19, FUEL_H - 16, note);
-        }
-    }
-
-    /** Offline speeding fine overlay toggle, GPS/manual country override, and dataset verification date. */
-    private final class FinesCard extends FrameLayout implements Theme.Themed {
-        private final CardDrawable card = new CardDrawable(22);
-        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), note = Ui.text(Ui.REGULAR, 13.5f);
-        private final ToggleRow enabledRow;
-        private final CountryRow countryRow;
-        private Theme t = Theme.DAY;
-        private String fittedNote = "";
-        private Dialog pickerDialog;
-
-        FinesCard(Context c) {
-            super(c);
-            setWillNotDraw(false);
-            setClipChildren(false);
-            enabledRow = Ui.place(this, new ToggleRow(c, "Speeding fine overlay",
-                    on -> SpeedingFines.setEnabled(getContext(), on)), 0, 38, CARD_W, ROW_H);
-            countryRow = Ui.place(this, new CountryRow(c, this::openCountryPicker), 0, 38 + ROW_H, CARD_W, ROW_H);
-            applyTheme(Theme.DAY);
-            refresh();
-            if (SpeedingFines.shared() == null) {
-                SpeedingFines.loadAsync(c, this::refresh);
-            }
-        }
-
-        void refresh() {
-            Context c = getContext();
-            enabledRow.set(SpeedingFines.isEnabled(c));
-            String override = SpeedingFines.countryOverride(c);
-            SpeedingFines fines = SpeedingFines.shared();
-            String label;
-            boolean custom;
-            if (SpeedingFines.COUNTRY_AUTO.equals(override)) {
-                label = "Auto (GPS)";
-                custom = false;
-            } else {
-                SpeedingFines.Country match = fines != null ? fines.findCountry(override) : null;
-                label = match != null ? match.name + " (" + match.code + ")" : override;
-                custom = true;
-            }
-            countryRow.setValue(label, custom);
-            String date = fines != null ? fines.datasetUpdatedDate() : "";
-            String rawNote = date.isEmpty() ? "Loading speeding fine schedules\u2026" : "Dataset verified " + date;
-            fittedNote = Ui.fit(rawNote, note, 294);
-            invalidate();
-        }
-
-        private void openCountryPicker() {
-            SpeedingFines fines = SpeedingFines.shared();
-            if (fines == null) {
-                SpeedingFines.loadAsync(getContext(), () -> {
-                    refresh();
-                    SpeedingFines loaded = SpeedingFines.shared();
-                    if (isAttachedToWindow() && loaded != null) showCountryDialog(loaded);
-                });
-                return;
-            }
-            showCountryDialog(fines);
-        }
-
-        private void showCountryDialog(SpeedingFines fines) {
-            if (pickerDialog != null) pickerDialog.dismiss();
-            Context c = getContext();
-            Theme th = t;
-            final Dialog dialog = new Dialog(c);
-            pickerDialog = dialog;
-            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-
-            final int dlgW = 480, dlgH = 500, pad = 12, headerH = 76, bottomPad = 14, rowH = 54;
-            FrameLayout outer = new FrameLayout(c);
-            outer.setPadding(pad, pad, pad, pad);
-            outer.setClipChildren(false);
-            outer.setClipToPadding(false);
-
-            final CardDrawable cardBg = new CardDrawable(24).theme(th);
-            FrameLayout cardBox = new FrameLayout(c) {
-                @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-                    cardBg.setBounds(0, 0, w, h);
-                }
-                @Override protected void onDraw(Canvas canvas) {
-                    cardBg.draw(canvas);
-                }
-            };
-            cardBox.setWillNotDraw(false);
-            cardBox.setClipChildren(true);
-            cardBox.setClipToPadding(true);
-            outer.addView(cardBox, new FrameLayout.LayoutParams(dlgW, dlgH));
-
-            String date = fines.datasetUpdatedDate();
-            String subText = date.isEmpty() ? "Now: " + countryRow.valueText
-                    : "Now: " + countryRow.valueText + " \u00b7 Verified " + date;
-            final TextPaint titlePaint = Ui.text(Ui.BOLD, 20), subPaint = Ui.text(Ui.REGULAR, 14);
-            titlePaint.setColor(th.ink);
-            subPaint.setColor(th.ink2);
-            View header = new View(c) {
-                @Override protected void onDraw(Canvas canvas) {
-                    float w = getWidth() - 22 - 8;
-                    canvas.drawText(Ui.fit("Fine country", titlePaint, w), 22, 33, titlePaint);
-                    canvas.drawText(Ui.fit(subText, subPaint, w), 22, 56, subPaint);
-                }
-            };
-            Ui.place(cardBox, header, 0, 0, dlgW - 22 - 40 - 12, headerH);
-
-            View closeBtn = new PickerCloseBtn(c, th);
-            closeBtn.setContentDescription("Close");
-            closeBtn.setOnClickListener(v -> dialog.dismiss());
-            Ui.place(cardBox, closeBtn, dlgW - 22 - 40, (headerH - 40) / 2, 40, 40);
-
-            View topDiv = new View(c);
-            topDiv.setBackgroundColor(th.hairline);
-            Ui.place(cardBox, topDiv, 0, headerH, dlgW, 1);
-
-            int listH = dlgH - headerH - 1 - bottomPad;
-            BounceScrollView scroll = new BounceScrollView(c);
-            scroll.setClipChildren(true);
-            scroll.setClipToPadding(true);
-            scroll.setVerticalScrollBarEnabled(false);
-            scroll.setOverScrollMode(OVER_SCROLL_NEVER);
-
-            LinearLayout column = new LinearLayout(c);
-            column.setOrientation(LinearLayout.VERTICAL);
-            column.setPadding(0, 4, 0, 8);
-            scroll.addView(column, new FrameLayout.LayoutParams(dlgW, ViewGroup.LayoutParams.WRAP_CONTENT));
-            Ui.place(cardBox, scroll, 0, headerH + 1, dlgW, listH);
-
-            String currentOverride = SpeedingFines.countryOverride(c);
-            int yPos = 0, activeY = -1;
-
-            boolean autoActive = SpeedingFines.COUNTRY_AUTO.equals(currentOverride);
-            CountryPickRow autoRow = new CountryPickRow(c, th, "Auto (GPS)", "GPS", autoActive);
-            autoRow.setContentDescription("Auto (GPS)");
-            autoRow.setOnClickListener(v -> {
-                SpeedingFines.setCountryOverride(c, SpeedingFines.COUNTRY_AUTO);
-                refresh();
-                dialog.dismiss();
-            });
-            column.addView(autoRow, new LinearLayout.LayoutParams(dlgW, rowH));
-            if (autoActive) activeY = yPos;
-            yPos += rowH;
-
-            for (SpeedingFines.Country country : fines.countries()) {
-                if (country == null || country.code == null || country.name == null) continue;
-                boolean active = country.code.equalsIgnoreCase(currentOverride);
-                String rowTitle = country.name + " (" + country.code + ")";
-                String rowDetail = country.generic ? "Generic" : (country.currency != null ? country.currency : "");
-                CountryPickRow row = new CountryPickRow(c, th, rowTitle, rowDetail, active);
-                row.setContentDescription(rowTitle);
-                row.setOnClickListener(v -> {
-                    SpeedingFines.setCountryOverride(c, country.code);
-                    refresh();
-                    dialog.dismiss();
-                });
-                column.addView(row, new LinearLayout.LayoutParams(dlgW, rowH));
-                if (active) activeY = yPos;
-                yPos += rowH;
-            }
-
-            if (activeY >= 0) {
-                int target = Math.max(0, activeY + 4 - listH / 3);
-                if (target > 0) scroll.post(() -> scroll.scrollTo(0, target));
-            }
-
-            dialog.setOnDismissListener(d -> {
-                if (pickerDialog == dialog) pickerDialog = null;
-            });
-            dialog.setContentView(outer);
-            Window win = dialog.getWindow();
-            if (win != null) {
-                win.setBackgroundDrawableResource(android.R.color.transparent);
-                win.setDimAmount(0.55f);
-                win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            }
-            dialog.show();
-        }
-
-        @Override protected void onDetachedFromWindow() {
-            if (pickerDialog != null) {
-                pickerDialog.dismiss();
-                pickerDialog = null;
-            }
-            super.onDetachedFromWindow();
-        }
-
-        @Override public void applyTheme(Theme theme) {
-            t = theme;
-            card.theme(t);
-            eyebrow.setColor(t.ink3);
-            note.setColor(t.ink3);
-            enabledRow.applyTheme(t);
-            countryRow.applyTheme(t);
-            invalidate();
-        }
-
-        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            card.setBounds(0, 0, w, h);
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            card.draw(c);
-            c.drawText("SPEEDING FINES", 19, 27, eyebrow);
-            c.drawText(fittedNote, 19, FINES_H - 17, note);
-        }
-    }
-
-    /** "Fine country" row: label, active value (accent when manually overridden), and chevron. */
-    private static final class CountryRow extends View implements Theme.Themed {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint label = Ui.text(Ui.MEDIUM, 18), value = Ui.text(Ui.MEDIUM, 15.5f);
-        private final Drawable chevron;
-        private String valueText = "Auto (GPS)", fittedValue = "Auto (GPS)";
-        private boolean custom;
-        private int hairline, accent, quiet;
-
-        CountryRow(Context c, Runnable open) {
-            super(c);
-            value.setTextAlign(Paint.Align.RIGHT);
-            chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
-            Ui.press(this);
-            setClickable(true);
-            setContentDescription("Fine country");
-            setOnClickListener(v -> open.run());
-        }
-
-        void setValue(String text, boolean custom) {
-            this.valueText = text != null ? text : "Auto (GPS)";
-            this.custom = custom;
-            float room = 291f - 19f - label.measureText("Fine country") - 10f;
-            this.fittedValue = Ui.fit(this.valueText, value, room);
-            invalidate();
-        }
-
-        @Override public void applyTheme(Theme t) {
-            label.setColor(t.ink);
-            accent = t.accent;
-            quiet = t.ink2;
-            hairline = t.hairline;
-            chevron.setTint(t.ink3);
-            invalidate();
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            paint.setColor(hairline);
-            c.drawRect(19, 0, 313, 1, paint);
-            float base = ROW_H / 2f + 6.5f;
-            c.drawText("Fine country", 19, base, label);
-            chevron.setBounds(297, (ROW_H - 16) / 2, 313, (ROW_H + 16) / 2);
-            chevron.draw(c);
-            value.setColor(custom ? accent : quiet);
-            c.drawText(fittedValue, 291, base, value);
-        }
-    }
-
-    private static final class PickerCloseBtn extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int fill, fillPressed, fg;
-
-        PickerCloseBtn(Context c, Theme t) {
-            super(c);
-            fill = t.fill;
-            fillPressed = t.fillActive;
-            fg = t.ink2;
-            Ui.press(this);
-            setClickable(true);
-        }
-
-        @Override public void setPressed(boolean pressed) {
-            boolean was = isPressed();
-            super.setPressed(pressed);
-            if (was != pressed) invalidate();
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            float cx = getWidth() / 2f, cy = getHeight() / 2f, rad = Math.min(cx, cy);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(isPressed() ? fillPressed : fill);
-            c.drawCircle(cx, cy, rad, paint);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2.2f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(fg);
-            float d = 5.5f;
-            c.drawLine(cx - d, cy - d, cx + d, cy + d, paint);
-            c.drawLine(cx - d, cy + d, cx + d, cy - d, paint);
-        }
-    }
-
-    private static final class CountryPickRow extends View {
-        private static final int ROW_W = 480;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF r = new RectF();
-        private final TextPaint title = Ui.text(Ui.MEDIUM, 17), detail = Ui.text(Ui.MEDIUM, 14.5f);
-        private final Theme t;
-        private final boolean active;
-        private final String fittedName, fittedExtra;
-
-        CountryPickRow(Context c, Theme t, String name, String extra, boolean active) {
-            super(c);
-            this.t = t;
-            this.active = active;
-            title.setColor(active ? t.accent : t.ink);
-            detail.setColor(t.ink3);
-            detail.setTextAlign(Paint.Align.RIGHT);
-            String rawExtra = extra != null ? extra : "";
-            float right = ROW_W - 24f;
-            float detailRoom = rawExtra.isEmpty() ? 0f : 72f;
-            this.fittedExtra = rawExtra.isEmpty() ? "" : Ui.fit(rawExtra, detail, detailRoom);
-            float titleMax = right - 52f - (rawExtra.isEmpty() ? 0f : detailRoom + 10f);
-            this.fittedName = Ui.fit(name, title, titleMax);
-            setClickable(true);
-            setSoundEffectsEnabled(false);
-            setHapticFeedbackEnabled(false);
-        }
-
-        @Override public void setPressed(boolean pressed) {
-            boolean was = isPressed();
-            super.setPressed(pressed);
-            if (was != pressed) invalidate();
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            if (active || isPressed()) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(isPressed() ? t.fillActive : t.accentSoft);
-                r.set(10, 3, getWidth() - 10, getHeight() - 3);
-                c.drawRoundRect(r, 14, 14, paint);
-            }
-            if (active) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(t.accent);
-                c.drawCircle(32, getHeight() / 2f, 5f, paint);
-            }
-            float base = getHeight() / 2f + 6f;
-            float right = getWidth() - 24;
-            if (!fittedExtra.isEmpty()) {
-                c.drawText(fittedExtra, right, base - 0.5f, detail);
-            }
-            c.drawText(fittedName, 52, base, title);
         }
     }
 
@@ -2438,7 +2517,8 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         private final Drawable chevron;
         private final int slot;
         private final boolean divider;
-        private String action, was; // the labels
+        private String action, was, fittedAction, fittedWas; // cached labels (zero onDraw allocation)
+        private final float valueRoom;
         private boolean custom;
         private float t = 1f; // the new choice slides up as the old one goes
         private int hairline, accent, quiet;
@@ -2449,7 +2529,9 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             this.divider = divider;
             value.setTextAlign(Paint.Align.RIGHT);
             chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
+            valueRoom = 291f - 19f - label.measureText(StalkKeys.LABELS[slot]) - 10f;
             action = was = StalkKeys.displayLabel(c, slot);
+            fittedAction = fittedWas = Ui.fit(action, value, valueRoom);
             custom = !"default".equals(StalkKeys.actionId(c, slot));
             change.setDuration(300);
             change.setInterpolator(Ui.OUT);
@@ -2469,11 +2551,19 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             custom = !"default".equals(StalkKeys.actionId(getContext(), slot));
             if (!next.equals(action)) {
                 was = action;
+                fittedWas = fittedAction;
                 action = next;
+                fittedAction = Ui.fit(action, value, valueRoom);
                 change.cancel();
                 change.start();
             }
             invalidate();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            change.cancel();
+            t = 1f;
+            super.onDetachedFromWindow();
         }
 
         @Override public void applyTheme(Theme th) {
@@ -2494,22 +2584,23 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             c.drawText(StalkKeys.LABELS[slot], 19, base, label);
             chevron.setBounds(297, (ROW_H - 16) / 2, 313, (ROW_H + 16) / 2);
             chevron.draw(c);
-            // The value ends clear of the chevron and leaves room for the button's name
-            float right = 291, room = right - 19 - label.measureText(StalkKeys.LABELS[slot]) - 10;
+            float right = 291;
             value.setColor(custom ? accent : quiet);
             int a = value.getAlpha();
             if (t < 1f) {
                 value.setAlpha(Math.round(a * (1f - Math.min(1f, t * 2.5f))));
-                c.drawText(Ui.fit(was, value, room), right, base - 14 * t, value);
+                c.drawText(fittedWas, right, base - 14 * t, value);
             }
             value.setAlpha(Math.round(a * (t >= 1f ? 1f : Math.max(0f, (t - .1f) / .9f))));
-            c.drawText(Ui.fit(action, value, room), right, base + 14 * (1f - t), value);
+            c.drawText(fittedAction, right, base + 14 * (1f - t), value);
             value.setAlpha(a);
         }
     }
 
     private static final class SysRow extends View implements Theme.Themed {
+        private static final float ICON_TOP = (ROW_H - 38) / 2f;
         private final Bitmap icon;
+        private final RectF iconRect = new RectF(19f, ICON_TOP, 19f + 38f, ICON_TOP + 38f);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         // The icon has a paint of its own: the divider's colour is 7% opaque, and drew the icon at 7%
         private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -2517,14 +2608,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         private final Drawable chevron;
         private final String text;
         private final boolean divider;
-        private int hairline, pressedFill;
+        private int hairline;
 
         SysRow(Context c, AppCatalog.App app, boolean divider) {
             super(c);
             this.divider = divider;
-            Bitmap half = Bitmap.createScaledBitmap(app.icon, 52, 52, true);
-            icon = Bitmap.createScaledBitmap(half, 38, 38, true);
-            if (half != icon) half.recycle();
+            // Draw the pre-rounded 76x76 catalog bitmap directly via GPU-filtered RectF (zero main-thread scaling)
+            icon = app.icon;
             text = Ui.fit(app.label, label, 332 - 73 - 19 - 20 - 12);
             chevron = c.getDrawable(R.drawable.ic_chevron).mutate();
             Ui.press(this);
@@ -2535,7 +2625,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             label.setColor(t.ink);
             hairline = t.hairline;
             chevron.setTint(t.ink3);
-            pressedFill = t.fill;
+            invalidate();
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -2543,7 +2633,9 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 paint.setColor(hairline);
                 c.drawRect(19, 0, 313, 1, paint);
             }
-            c.drawBitmap(icon, 19, (ROW_H - 38) / 2f, iconPaint);
+            if (icon != null && !icon.isRecycled()) {
+                c.drawBitmap(icon, null, iconRect, iconPaint);
+            }
             c.drawText(text, 73, ROW_H / 2f + 6.5f, label);
             chevron.setBounds(293, (ROW_H - 20) / 2, 313, (ROW_H + 20) / 2);
             chevron.draw(c);

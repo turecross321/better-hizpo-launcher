@@ -1,5 +1,6 @@
 package dev.hizpo.launcher;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
@@ -23,6 +24,8 @@ final class StageView extends View implements Theme.Themed {
     private int pointerId = -1;
     private int bg = Theme.DAY.bg;
     private boolean fade = true;
+    private float fadeAlpha = 1f;
+    private ValueAnimator fadeAnim;
 
     StageView(Context c, int offsetX, Pointer pointer) {
         super(c);
@@ -32,6 +35,7 @@ final class StageView extends View implements Theme.Themed {
     }
 
     @Override public void applyTheme(Theme t) {
+        if (bg == t.bg && paint.getShader() != null) return;
         bg = t.bg;
         buildShader();
         invalidate();
@@ -41,7 +45,26 @@ final class StageView extends View implements Theme.Themed {
     void setFade(boolean on) {
         if (fade == on) return;
         fade = on;
-        invalidate();
+        float target = on ? 1f : 0f;
+        if (fadeAnim != null) fadeAnim.cancel();
+        if (!isShown()) {
+            fadeAlpha = target;
+            invalidate();
+            return;
+        }
+        fadeAnim = ValueAnimator.ofFloat(fadeAlpha, target);
+        fadeAnim.setDuration(Ui.DUR_MEDIUM);
+        fadeAnim.setInterpolator(on ? Ui.OUT : Ui.IN);
+        fadeAnim.addUpdateListener(a -> {
+            fadeAlpha = (float) a.getAnimatedValue();
+            invalidate();
+        });
+        fadeAnim.start();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (fadeAnim != null) fadeAnim.cancel();
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -61,7 +84,10 @@ final class StageView extends View implements Theme.Themed {
     }
 
     @Override protected void onDraw(Canvas c) {
-        if (!fade) return;
+        if (fadeAlpha <= 0.005f) return;
+        int a = Math.round(255f * fadeAlpha);
+        leftPaint.setAlpha(a);
+        paint.setAlpha(a);
         int h = getHeight();
         c.drawRect(0, 0, EDGE_W, h, leftPaint);
         c.drawRect(getWidth() - EDGE_W, 0, getWidth(), h, paint);

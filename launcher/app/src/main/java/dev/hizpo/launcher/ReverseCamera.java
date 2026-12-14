@@ -3,7 +3,6 @@ package dev.hizpo.launcher;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.os.Handler;
@@ -26,8 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The rear-view camera (Camera 0), beside the car or full screen after a tap, at the place the
- * camera card is laid out.
+ * Full-screen rear-view camera (Camera 0).
  *
  * The picture has a SurfaceView of its own so camera frames never invalidate the main window or
  * stall the 3D car. Frames flow zero-copy from the camera HAL into a hardware-backed SurfaceTexture
@@ -49,7 +47,6 @@ class ReverseCamera implements SurfaceHolder.Callback {
     private static final int ROWS = CameraPicture.PROBE_H;
     private static final int COLUMNS = CameraPicture.PROBE_W;
 
-    private static final int CARD_BG = 0xFF0D0F12;
     private static final int FULL_BG = 0xFF000000;
 
     private static final int STATE_STARTING = 0;
@@ -57,12 +54,11 @@ class ReverseCamera implements SurfaceHolder.Callback {
     private static final int STATE_NO_SIGNAL = 2;
     private static final int STATE_SIGNAL_LOST = 3;
     private static final int STATE_HELD = 4;
-    private static final int CARD_INSET = 1; // SurfaceView can overshoot its hole by one pixel
 
     private final FrameLayout panel; // what slides in and out
     private final SurfaceView video;
     private final StatusOverlay cover; // covers the video while starting or when camera has no feed
-    private final CameraChromeView chrome; // rounded card mask, hairlines, and framing chrome
+    private final CameraChromeView chrome; // full-screen status pill HUD
     private final float slidePx;
     private final HandlerThread thread = new HandlerThread("ReverseCamera", Process.THREAD_PRIORITY_DISPLAY);
     private final Handler bg;
@@ -70,6 +66,9 @@ class ReverseCamera implements SurfaceHolder.Callback {
     // Main thread
     private SurfaceHolder surface;
     private volatile boolean active;
+    private volatile boolean paused = true;
+    private volatile int session;
+    private int cameraSession;
     private boolean revealed;
     private int uiState = STATE_STARTING;
 
@@ -85,24 +84,20 @@ class ReverseCamera implements SurfaceHolder.Callback {
     private long lostAtMs;
     private boolean offscreenIdle;
     private int bgReportedState = STATE_STARTING;
-    private volatile int framesReceived;
+    private volatile long lastFrameMs;
 
     private int openAttempts;
     private final Runnable closeTask = this::closeCamera;
     private final Runnable retryOpenTask = this::openCamera;
     private final Runnable idleTask = () -> offscreenIdle = true;
     private final Runnable signalTimeoutTask = this::onSignalTimeout;
-    private final Runnable showLiveTask = () -> setUiState(STATE_LIVE);
-    private final Runnable showHeldTask = () -> setUiState(STATE_HELD);
-    private final Runnable showSignalLostTask = () -> setUiState(STATE_SIGNAL_LOST);
-    private final Runnable showNoSignalTask = () -> setUiState(STATE_NO_SIGNAL);
     private final Runnable hideTask;
 
-    ReverseCamera(Context context, Runnable onTap) {
+    ReverseCamera(Context context) {
         thread.start();
         bg = new Handler(thread.getLooper());
-        float density = context.getResources().getDisplayMetrics().density;
-        slidePx = 740f * density;
+        android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        slidePx = Math.max(1024f * dm.density, dm.widthPixels);
 
         panel = new FrameLayout(context);
         video = new SurfaceView(context);
@@ -114,8 +109,19 @@ class ReverseCamera implements SurfaceHolder.Callback {
         panel.addView(cover);
         panel.addView(chrome);
         panel.setVisibility(View.GONE);
-        panel.setOnClickListener(v -> onTap.run());
-        hideTask = () -> panel.setVisibility(View.GONE);
+        // Absorb touches while full-screen reversing so views underneath are not clicked.
+        panel.setClickable(true);
+        panel.setSoundEffectsEnabled(false);
+        panel.setContentDescription("Rear camera");
+        bg.post(() -> picture.setBackground(FULL_BG));
+        hideTask = () -> {
+            if (!active) panel.setVisibility(View.GONE);
+        };
+    }
+
+    private float slideOffset() {
+        int w = panel.getWidth();
+        return (w > 0 ? w : slidePx) + 4f;
     }
 
     View view() {
@@ -130,39 +136,31 @@ class ReverseCamera implements SurfaceHolder.Callback {
     void setActive(boolean reversing) {
         if (active == reversing) return;
         active = reversing;
+        session++;
         bg.removeCallbacks(closeTask);
         bg.removeCallbacks(idleTask);
         panel.removeCallbacks(hideTask);
         panel.removeCallbacks(signalTimeoutTask);
         panel.animate().cancel();
         cover.animate().cancel();
-        // The car makes way for this slide, see CarStageView
         if (reversing) {
-            revealed = false;
-            uiState = STATE_STARTING;
-            cover.setState(STATE_STARTING);
-            cover.setAlpha(1f);
-            cover.setVisibility(View.VISIBLE);
-            chrome.setState(STATE_STARTING);
-            panel.setTranslationX(slidePx);
-            panel.setVisibility(View.VISIBLE);
-            panel.animate().translationX(0f).setDuration(450)
-                    .setInterpolator(Ui.POP).start();
-            framesReceived = 0;
-            bg.post(() -> { // the camera may still be open from just now
-                openAttempts = 0;
-                bg.removeCallbacks(retryOpenTask);
-                hasGoodRows = false;
-                lostAtMs = 0;
-                offscreenIdle = false;
-                bgReportedState = STATE_STARTING;
-                picture.resetFrameState();
-            });
+            resetCover();
+            if (panel.getVisibility() != View.VISIBLE) {
+                panel.setTranslationX(slideOffset());
+                panel.setVisibility(View.VISIBLE);
+            }
+            panel.animate().translationX(0f).setDuration(420)
+                    .setInterpolator(Ui.POP).withEndAction(null).start();
             open();
         } else {
             bg.removeCallbacks(retryOpenTask);
-            panel.animate().translationX(slidePx).setDuration(300)
-                    .setInterpolator(Ui.IN).start();
+            panel.animate().translationX(slideOffset()).setDuration(300)
+                    .setInterpolator(Ui.IN).withEndAction(() -> {
+                        if (!active) {
+                            panel.setVisibility(View.GONE);
+                            panel.setTranslationX(0f);
+                        }
+                    }).start();
             // Stop GPU work once slid off-screen, and defer camera release until all animations settle
             bg.postDelayed(idleTask, 350);
             bg.postDelayed(closeTask, 2000);
@@ -171,47 +169,57 @@ class ReverseCamera implements SurfaceHolder.Callback {
     }
 
     void pause() {
+        paused = true;
+        session++;
+        panel.removeCallbacks(signalTimeoutTask);
+        bg.removeCallbacks(retryOpenTask);
         bg.post(closeTask);
     }
 
     void resume() {
-        if (active) open();
+        paused = false;
+        if (active) {
+            resetCover();
+            open();
+        }
     }
 
     void destroy() {
         active = false;
+        video.getHolder().removeCallback(this);
+        panel.removeCallbacks(hideTask);
+        panel.removeCallbacks(signalTimeoutTask);
+        panel.animate().cancel();
+        cover.animate().cancel();
         bg.removeCallbacksAndMessages(null);
         bg.post(closeTask);
         bg.post(picture::release);
         thread.quitSafely();
     }
 
-    private int lastL = -1, lastT = -1, lastW = -1, lastH = -1;
-    private boolean lastFull;
+    private boolean fullSized;
 
-    void setRect(int left, int top, int width, int height, boolean full) {
-        if (left == lastL && top == lastT && width == lastW && height == lastH && full == lastFull) return;
-        lastL = left;
-        lastT = top;
-        lastW = width;
-        lastH = height;
-        lastFull = full;
+    /** Ensures the reverse camera panel and SurfaceView always fill the entire screen. */
+    void ensureFullScreen() {
+        if (fullSized) return;
+        fullSized = true;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panel.getLayoutParams();
-        lp.width = Math.max(1, width);
-        lp.height = Math.max(1, height);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.setMargins(left, top, 0, 0);
-        panel.setLayoutParams(lp);
-        // Full screen has no hole to overshoot, and the gap would show the page behind as white lines
+        if (lp != null) {
+            lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
+            lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.setMargins(0, 0, 0, 0);
+            panel.setLayoutParams(lp);
+        }
         FrameLayout.LayoutParams inner = (FrameLayout.LayoutParams) video.getLayoutParams();
-        int inset = full ? 0 : CARD_INSET;
-        inner.setMargins(inset, 0, inset, 0);
-        video.setLayoutParams(inner);
-        panel.setContentDescription(full ? "Rear camera, exit full screen" : "Rear camera, expand to full screen");
-        cover.setFull(full);
-        chrome.setFull(full);
-        int bgColor = full ? FULL_BG : CARD_BG;
-        bg.post(() -> picture.setBackground(bgColor));
+        if (inner != null) {
+            inner.width = FrameLayout.LayoutParams.MATCH_PARENT;
+            inner.height = FrameLayout.LayoutParams.MATCH_PARENT;
+            inner.setMargins(0, 0, 0, 0);
+            video.setLayoutParams(inner);
+        }
+        panel.setContentDescription("Rear camera");
+        bg.post(() -> picture.setBackground(FULL_BG));
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
@@ -231,32 +239,71 @@ class ReverseCamera implements SurfaceHolder.Callback {
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         surface = null;
+        session++;
+        panel.removeCallbacks(signalTimeoutTask);
+        if (active) resetCover();
         CountDownLatch done = new CountDownLatch(1);
-        bg.post(() -> {
-            closeCamera();
-            picture.detach();
-            done.countDown();
-        });
+        if (!bg.post(() -> {
+            try {
+                closeCamera();
+                picture.detach();
+            } finally {
+                done.countDown();
+            }
+        })) return;
         try {
             done.await(1, TimeUnit.SECONDS); // the surface must not be drawn to once we return
         } catch (InterruptedException ignored) {}
     }
 
+    private void resetCover() {
+        revealed = false;
+        uiState = STATE_STARTING;
+        cover.animate().cancel();
+        cover.setState(STATE_STARTING);
+        cover.setAlpha(1f);
+        cover.setVisibility(View.VISIBLE);
+        chrome.setState(STATE_STARTING);
+    }
+
     private void open() {
-        if (surface == null) return;
+        if (surface == null || paused) return;
+        int next = ++session;
+        lastFrameMs = 0;
         panel.removeCallbacks(signalTimeoutTask);
         panel.postDelayed(signalTimeoutTask, HOLD_MS);
-        bg.post(this::openCamera);
+        bg.post(() -> {
+            if (next != session) return;
+            cameraSession = next;
+            openAttempts = 0;
+            bg.removeCallbacks(retryOpenTask);
+            hasGoodRows = false;
+            lostAtMs = 0;
+            offscreenIdle = false;
+            bgReportedState = STATE_STARTING;
+            picture.resetFrameState();
+            openCamera();
+        });
     }
 
     private void onSignalTimeout() {
-        if (!active || revealed) return;
-        if (framesReceived == 0) {
+        if (!active || paused || surface == null) return;
+        long frame = lastFrameMs;
+        long age = SystemClock.uptimeMillis() - frame;
+        if (frame == 0 || age >= HOLD_MS) {
             setUiState(STATE_NO_SIGNAL);
-        } else {
-            // Frames are arriving but all black: reveal live feed (in case it is simply dark) with a visibility warning
-            setUiState(STATE_SIGNAL_LOST);
         }
+        // A HAL that stops delivering frames must never leave a frozen picture labelled live.
+        panel.postDelayed(signalTimeoutTask, frame == 0 || age >= HOLD_MS ? HOLD_MS : HOLD_MS - age);
+    }
+
+    private void reportState(int state) {
+        if (bgReportedState == state) return;
+        bgReportedState = state;
+        int source = cameraSession;
+        panel.post(() -> {
+            if (source == session && !paused) setUiState(state);
+        });
     }
 
     private void setUiState(int next) {
@@ -265,11 +312,10 @@ class ReverseCamera implements SurfaceHolder.Callback {
         uiState = next;
         chrome.setState(next);
         if (next == STATE_LIVE || next == STATE_SIGNAL_LOST || next == STATE_HELD) {
-            panel.removeCallbacks(signalTimeoutTask);
             if (!revealed) {
                 revealed = true;
                 cover.animate().cancel();
-                cover.animate().alpha(0f).setDuration(220).setInterpolator(Ui.OUT)
+                cover.animate().alpha(0f).setDuration(220).setInterpolator(Ui.OUT).withLayer()
                         .withEndAction(() -> {
                             if (revealed) cover.setVisibility(View.GONE);
                         }).start();
@@ -287,16 +333,18 @@ class ReverseCamera implements SurfaceHolder.Callback {
     private void onFrameAvailable(SurfaceTexture st) {
         if (st != cameraTexture || !picture.attached()) return;
         if (!picture.latchFrame(st)) return;
-        if (!active && offscreenIdle) return;
-
-        framesReceived++;
+        if (paused || (active ? cameraSession != session : offscreenIdle)) return;
+        long now = SystemClock.uptimeMillis();
+        if (lastFrameMs != 0 && now - lastFrameMs >= HOLD_MS) {
+            bgReportedState = STATE_STARTING;
+            hasGoodRows = false;
+            lostAtMs = 0;
+        }
+        lastFrameMs = now;
         boolean probed = picture.probe(probePixels);
         if (!probed) {
-            if (bgReportedState != STATE_LIVE) {
-                bgReportedState = STATE_LIVE;
-                panel.post(showLiveTask);
-            }
             picture.drawCurrentFrame(true);
+            reportState(STATE_LIVE);
             return;
         }
 
@@ -323,42 +371,30 @@ class ReverseCamera implements SurfaceHolder.Callback {
         }
 
         boolean lost = sum < ROWS * BLACK || gone >= 2;
-        long now = SystemClock.uptimeMillis();
         if (!lost) {
-            if (!hasGoodRows || bgReportedState != STATE_LIVE) {
-                bgReportedState = STATE_LIVE;
-                panel.post(showLiveTask);
-            }
             System.arraycopy(probeRows, 0, goodRows, 0, ROWS);
             hasGoodRows = true;
             lostAtMs = 0;
             picture.drawCurrentFrame(true);
+            reportState(STATE_LIVE);
         } else {
             if (lostAtMs == 0) lostAtMs = now;
             boolean expired = active && (now - lostAtMs > HOLD_MS);
             if (expired) {
                 // Never hold a frozen frame indefinitely while reversing: show incoming frames with a warning
-                if (bgReportedState != STATE_SIGNAL_LOST) {
-                    bgReportedState = STATE_SIGNAL_LOST;
-                    panel.post(showSignalLostTask);
-                }
                 picture.drawCurrentFrame(false);
+                reportState(STATE_SIGNAL_LOST);
             } else {
                 // Keep the startup cover until a good frame. Never label a held picture as live.
-                if (active && hasGoodRows && bgReportedState != STATE_HELD) {
-                    bgReportedState = STATE_HELD;
-                    panel.post(showHeldTask);
-                }
+                if (active && hasGoodRows) reportState(STATE_HELD);
                 picture.markLastFrameInvalid();
             }
         }
     }
 
     private void openCamera() {
-        if (!active || !picture.attached()) return;
+        if (!active || paused || cameraSession != session || !picture.attached()) return;
         if (camera != null) {
-            int w = previewW, h = previewH;
-            if (w > 0 && h > 0) panel.post(() -> chrome.setVideoSize(w, h));
             return;
         }
         try {
@@ -375,8 +411,6 @@ class ReverseCamera implements SurfaceHolder.Callback {
             previewW = size.width;
             previewH = size.height;
             picture.setSourceSize(previewW, previewH);
-            int w = previewW, h = previewH;
-            panel.post(() -> chrome.setVideoSize(w, h));
 
             cameraTexture = new SurfaceTexture(picture.oesTexture());
             cameraTexture.setDefaultBufferSize(previewW, previewH);
@@ -387,13 +421,12 @@ class ReverseCamera implements SurfaceHolder.Callback {
         } catch (RuntimeException | IOException e) {
             Log.w(TAG, "Failed to open reverse camera (attempt " + openAttempts + ")", e);
             closeCamera();
-            if (active && picture.attached() && openAttempts < 8) {
+            if (active && !paused && cameraSession == session && picture.attached() && openAttempts < 8) {
                 openAttempts++;
                 bg.removeCallbacks(retryOpenTask);
                 bg.postDelayed(retryOpenTask, 250L);
             } else {
-                bgReportedState = STATE_NO_SIGNAL;
-                panel.post(showNoSignalTask);
+                reportState(STATE_NO_SIGNAL);
             }
         }
     }
@@ -466,7 +499,7 @@ class ReverseCamera implements SurfaceHolder.Callback {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint title = Ui.text(Ui.BOLD, 21);
         private final TextPaint detail = Ui.text(Ui.REGULAR, 15);
-        private boolean unavailable, full;
+        private boolean unavailable;
 
         StatusOverlay(Context context) {
             super(context);
@@ -483,13 +516,8 @@ class ReverseCamera implements SurfaceHolder.Callback {
             invalidate();
         }
 
-        void setFull(boolean full) {
-            this.full = full;
-            invalidate();
-        }
-
         @Override protected void onDraw(Canvas c) {
-            c.drawColor(full ? FULL_BG : CARD_BG);
+            c.drawColor(FULL_BG);
             float x = getWidth() * .5f, y = getHeight() * .5f - 32;
             int color = unavailable ? Theme.NIGHT.amber : Theme.NIGHT.ghost;
 
@@ -523,27 +551,12 @@ class ReverseCamera implements SurfaceHolder.Callback {
         }
     }
 
-    /** Static HUD. Its measurements use the renderer's exact viewport, including the surface inset. */
+    /** Static full-screen HUD status pill. */
     private static final class CameraChromeView extends View {
-        private static final int RADIUS = 22;
-        private static final String EXPAND = "Tap to expand";
-        private static final String EXIT = "Exit full screen";
-        private static final String REMINDER = "Check your surroundings";
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path mask = new Path();
-        private final TextPaint heading = Ui.text(Ui.BOLD, 19, -.01f);
         private final TextPaint compact = Ui.text(Ui.MEDIUM, 14);
-        private final TextPaint action = Ui.text(Ui.MEDIUM, 14);
-        private final TextPaint footer = Ui.text(Ui.MEDIUM, 14);
-        private final int[] fit = new int[4];
-        private final float expandW = action.measureText(EXPAND);
-        private final float exitW = action.measureText(EXIT);
-        private final float reminderW = footer.measureText(REMINDER);
         private Theme theme = Theme.DAY;
-        private boolean full;
         private int state = STATE_STARTING;
-        private int videoW, videoH;
-        private int radius;
 
         CameraChromeView(Context context) {
             super(context);
@@ -556,80 +569,23 @@ class ReverseCamera implements SurfaceHolder.Callback {
             invalidate();
         }
 
-        void setFull(boolean f) {
-            if (full == f) return;
-            full = f;
-            updateFrame();
-        }
-
         void setState(int next) {
             if (state == next) return;
             state = next;
             invalidate();
         }
 
-        void setVideoSize(int w, int h) {
-            if (videoW == w && videoH == h) return;
-            videoW = w;
-            videoH = h;
-            updateFrame();
-        }
-
-        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
-            updateFrame();
-        }
-
-        private void updateFrame() {
-            int w = getWidth(), h = getHeight();
-            if (w == 0 || h == 0) return;
-            int inset = full ? 0 : CARD_INSET;
-            // Keep the placeholder stable for the preferred 720p source until the HAL reports its size.
-            CameraPicture.computeFitRect(videoW > 0 ? videoW : 1280, videoH > 0 ? videoH : 720,
-                    w - inset * 2, h, fit);
-            fit[0] += inset;
-            // Only mask spare matte. A frame matching the surface exactly keeps square corners.
-            radius = full ? 0 : Math.min(RADIUS, Math.max(fit[0], fit[1]));
-            mask.rewind();
-            if (radius > 1) {
-                mask.addRect(0, 0, w, h, Path.Direction.CW);
-                mask.addRoundRect(0, 0, w, h, radius, radius, Path.Direction.CCW);
-            }
-            invalidate();
-        }
-
         @Override protected void onDraw(Canvas c) {
-            int w = getWidth(), h = getHeight();
-            int top = fit[1], bottom = top + fit[3];
-            boolean bands = !full && top >= 20;
-            boolean roomy = bands && top >= 50;
             boolean warning = state == STATE_HELD || state == STATE_SIGNAL_LOST;
-            // On a 4:3 full-screen feed, put both controls entirely in the side mattes.
-            boolean sides = full && fit[0] >= 100;
-            if (bands) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.surface);
-                c.drawRect(0, 0, w, top, paint);
-                c.drawRect(0, bottom, w, h, paint);
-                drawFooter(c, w * .5f, bottom, h, roomy);
-            }
-
-            float cy = bands ? top * .5f : 32;
-            float edge = bands ? 24 : 16;
-            drawStatus(c, edge, cy, bands, roomy, warning);
-            drawAction(c, w - edge, cy, bands, roomy, sides);
-
-            if (!full) drawFrame(c, w, h);
+            drawStatus(c, 16, 32, warning);
         }
 
-        private void drawStatus(Canvas c, float left, float cy, boolean bands, boolean roomy, boolean warning) {
+        private void drawStatus(Canvas c, float left, float cy, boolean warning) {
             String text = state == STATE_HELD ? "Image paused"
-                    : state == STATE_SIGNAL_LOST ? "Low visibility" : bands ? "Rear camera" : "Rear";
-            TextPaint label = roomy ? heading : compact;
-            Theme palette = bands ? theme : Theme.NIGHT;
-            if (!bands) {
-                drawCapsule(c, left, cy, label.measureText(text) + 49, 0xD4111317);
-                left += 12;
-            }
+                    : state == STATE_SIGNAL_LOST ? "Low visibility" : "Rear";
+            Theme palette = Theme.NIGHT;
+            drawCapsule(c, left, cy, compact.measureText(text) + 49, 0xD4111317);
+            left += 12;
             int color = state == STATE_LIVE ? palette.green : state == STATE_STARTING
                     ? palette.ink2 : palette.amber;
             float x = left + 7;
@@ -638,62 +594,14 @@ class ReverseCamera implements SurfaceHolder.Callback {
             c.drawCircle(x, cy, 7, paint);
             paint.setColor(color);
             c.drawCircle(x, cy, 4, paint);
-            label.setColor(warning && palette.night ? color : palette.ink);
-            c.drawText(text, left + 24, cy + (roomy ? 7 : 5), label);
-        }
-
-        private void drawAction(Canvas c, float right, float cy, boolean bands, boolean roomy, boolean sides) {
-            String text = sides ? "Exit" : full ? EXIT : EXPAND;
-            float width = sides ? action.measureText(text) : full ? exitW : expandW;
-            if (roomy || !bands) {
-                drawCapsule(c, right - width - 49, cy, width + 49,
-                        bands ? theme.fill : 0xD4111317);
-                right -= 14;
-            }
-            int color = bands ? theme.ink : Theme.NIGHT.ink;
-            action.setColor(color);
-            c.drawText(text, right - width - 22, cy + 5, action);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(color);
-            paint.setStrokeWidth(1.75f);
-            drawCorners(c, paint, right - 6, cy, full ? 2 : 6, full ? -4 : 4);
+            compact.setColor(warning ? color : palette.ink);
+            c.drawText(text, left + 24, cy + 5, compact);
         }
 
         private void drawCapsule(Canvas c, float x, float cy, float width, int color) {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(color);
             c.drawRoundRect(x, cy - 17, x + width, cy + 17, 17, 17, paint);
-        }
-
-        private void drawFooter(Canvas c, float cx, float bottom, int height, boolean roomy) {
-            float cy = (bottom + height) * .5f;
-            footer.setColor(theme.ink2);
-            c.drawText(REMINDER, cx - reminderW * .5f, cy + 5, footer);
-            if (!roomy || state != STATE_LIVE) return;
-            // A centre reference on the matte only. No assumed trajectory, distances or vehicle width.
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(theme.ink3);
-            for (int i = -2; i <= 2; i++) {
-                float x = cx + i * 10;
-                c.drawRect(x - 1, bottom + 3, x + 1, bottom + (i == 0 ? 11 : 7), paint);
-            }
-        }
-
-        private void drawFrame(Canvas c, int w, int h) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(theme.bg);
-            c.drawPath(mask, paint);
-            // Do not lay a hairline across the first or last image row on a full-height feed.
-            if (fit[1] == 0) return;
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1);
-            paint.setColor(theme.hairline);
-            c.drawRoundRect(.5f, .5f, w - .5f, h - .5f, radius - .5f, radius - .5f, paint);
-            if (theme.night && fit[1] > 1) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.specular);
-                c.drawRect(radius, 1, w - radius, 2, paint);
-            }
         }
     }
 }

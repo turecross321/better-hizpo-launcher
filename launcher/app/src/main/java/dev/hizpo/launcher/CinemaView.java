@@ -47,13 +47,25 @@ final class CinemaView extends FrameLayout {
     }
 
     void open() {
-        setVisibility(VISIBLE);
+        animate().cancel();
+        if (getVisibility() != VISIBLE) {
+            setAlpha(0f);
+            setVisibility(VISIBLE);
+        }
+        animate().alpha(1f).setDuration(240L).setInterpolator(Ui.OUT).withEndAction(null).start();
         setHud(true);
     }
 
     void close() {
         removeCallbacks(hide);
-        setVisibility(GONE);
+        top.animate().cancel();
+        bottom.animate().cancel();
+        animate().cancel();
+        if (getVisibility() != VISIBLE) return;
+        animate().alpha(0f).setDuration(180L).setInterpolator(Ui.IN).withEndAction(() -> {
+            setVisibility(GONE);
+            setAlpha(1f);
+        }).start();
     }
 
     void update(LocalMedia.State s) {
@@ -94,6 +106,8 @@ final class CinemaView extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(hide);
+        top.animate().cancel();
+        bottom.animate().cancel();
         super.onDetachedFromWindow();
     }
 
@@ -182,12 +196,7 @@ final class CinemaView extends FrameLayout {
                 toggle.iconDrawable(p ? R.drawable.ic_pause : R.drawable.ic_play);
             }
             long d = Math.max(0, s.durationMs), pos = Math.max(0, Math.min(s.positionMs, d > 0 ? d : s.positionMs));
-            if (!seek.dragging()) {
-                seek.setLive(d > 0);
-                seek.setMax(d);
-                seek.setValue(pos);
-                cur = Ui.duration(pos);
-            }
+            if (seek.syncPlayback(s.path, d, pos)) cur = Ui.duration(pos);
             dur = Ui.duration(d);
             invalidate(0, 56, 680, 82);
         }

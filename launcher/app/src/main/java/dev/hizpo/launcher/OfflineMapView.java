@@ -381,7 +381,11 @@ final class OfflineMapView extends FrameLayout implements Theme.Themed {
     }
 
     private void refreshWifiStatus() {
-        String st = DeviceControl.wifiStatus(getContext());
+        DeviceControl.readWifiStatusAsync(getContext(), this::applyWifiStatus);
+    }
+
+    private void applyWifiStatus(String st) {
+        if (!open || !isAttachedToWindow()) return;
         boolean on = st.startsWith("Connected");
         if (on && !wifiOnline) baseTiles.resetBackoff();
         wifiOnline = on;
@@ -389,8 +393,8 @@ final class OfflineMapView extends FrameLayout implements Theme.Themed {
             int dot = st.indexOf('·');
             String ssid = dot >= 0 ? st.substring(dot + 1).trim() : "";
             wifiLabel = ssid.isEmpty() ? "Wi-Fi connected" : ssid;
-        } else if (st.startsWith("Connecting")) {
-            wifiLabel = "Connecting…";
+        } else if (st.startsWith("Connecting") || st.startsWith("Getting") || st.startsWith("Turning")) {
+            wifiLabel = st;
         } else {
             wifiLabel = "Offline · Wi-Fi";
         }

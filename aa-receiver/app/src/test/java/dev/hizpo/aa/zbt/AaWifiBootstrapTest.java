@@ -11,6 +11,7 @@ import java.util.List;
 import dev.hizpo.aa.ProtoWire;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class AaWifiBootstrapTest {
@@ -103,5 +104,89 @@ public class AaWifiBootstrapTest {
         }
         assertEquals(1, secMode); // OPEN
         assertEquals(1, apType);  // DYNAMIC
+    }
+
+    @Test
+    public void prepareSendsEarlyVersionRequestAndAvoidsDuplicateOnStart() {
+        List<byte[]> sent = new ArrayList<>();
+        AaWifiBootstrap bs = new AaWifiBootstrap(sent::add, 5277);
+
+        bs.prepareForSession();
+        assertEquals(1, sent.size());
+        assertEquals(4, readMsgId(sent.get(0))); // RFCOMM_WIFI_VER_REQ
+        assertFalse(bs.hasAnyRfcommResponse());
+
+        // Phone replies while SoftAP is still starting
+        bs.onRfcommData(rfcommFrame(5, new ProtoWire.Writer(8).varintField(1, 1).toByteArray()));
+        assertTrue(bs.hasAnyRfcommResponse());
+        assertTrue(bs.hasPendingHandshake());
+
+        SoftApController.ApInfo ap = new SoftApController.ApInfo(
+                "206_AA_1234", "secretpass12", "192.168.43.42", "AA:BB:CC:DD:EE:FF", false);
+        bs.start(ap);
+
+        // Should NOT re-send WifiVersionRequest; immediately fulfills WifiStartRequest
+        assertEquals(2, sent.size());
+        assertEquals(1, readMsgId(sent.get(1))); // RFCOMM_WIFI_START_REQ
+    }
+
+    @Test
+    public void probeDetectsUnlockAndTracksWifiConnectFailure() {
+        List<byte[]> sent = new ArrayList<>();
+        int[] readyCalls = {0};
+        int[] lastStatus = {AaWifiBootstrap.STATUS_UNSET};
+        AaWifiBootstrap bs = new AaWifiBootstrap(sent::add, 5277, new AaWifiBootstrap.Listener() {
+            @Override public void onPhoneRfcommReady() { readyCalls[0]++; }
+            @Override public void onWifiConnectStatus(int status) { lastStatus[0] = status; }
+        });
+
+        assertTrue(bs.sendProbeIfIdle());
+        assertEquals(1, sent.size());
+        assertEquals(4, readMsgId(sent.get(0)));
+        assertFalse(bs.hasAnyRfcommResponse());
+
+        // Once phone unlocks and answers WifiVersionResponse, listener wakes session
+        bs.onRfcommData(rfcommFrame(5, new ProtoWire.Writer(8).varintField(1, 1).toByteArray()));
+        assertEquals(1, readyCalls[0]);
+        // Probe does not re-send when handshake response is already queued
+        assertFalse(bs.sendProbeIfIdle());
+        assertEquals(1, sent.size());
+        // Additional response while still idle re-notifies listener instead of getting stuck
+        bs.onRfcommData(rfcommFrame(2, new byte[0]));
+        assertEquals(2, readyCalls[0]);
+
+        SoftApController.ApInfo ap = new SoftApController.ApInfo(
+                "206_AA_1234", "secretpass12", "192.168.43.42", "AA:BB:CC:DD:EE:FF", false);
+        bs.start(ap);
+        assertEquals(3, sent.size());
+        assertEquals(1, readMsgId(sent.get(1))); // RFCOMM_WIFI_START_REQ
+        assertEquals(3, readMsgId(sent.get(2))); // RFCOMM_WIFI_INFO_RESP
+
+        // Non-zero WifiConnectStatus marks join failure
+        bs.onRfcommData(rfcommFrame(6, new ProtoWire.Writer(8).varintField(1, 2).toByteArray()));
+        assertTrue(bs.hasWifiJoinFailed());
+        assertEquals(2, lastStatus[0]);
+
+        bs.reset();
+        assertFalse(bs.hasAnyRfcommResponse());
+        assertFalse(bs.hasWifiJoinFailed());
+    }
+
+    @Test
+    public void resendVersionRequestStopsOncePhoneReplies() {
+        List<byte[]> sent = new ArrayList<>();
+        AaWifiBootstrap bs = new AaWifiBootstrap(sent::add, 5277);
+        SoftApController.ApInfo ap = new SoftApController.ApInfo(
+                "206_AA_1234", "secretpass12", "192.168.43.42", "AA:BB:CC:DD:EE:FF", false);
+
+        bs.start(ap);
+        assertEquals(1, sent.size());
+        assertTrue(bs.resendVersionRequestIfNoResponse());
+        assertTrue(bs.resendVersionRequestIfNoResponse());
+        assertEquals(3, sent.size());
+
+        bs.onRfcommData(rfcommFrame(5, new ProtoWire.Writer(8).varintField(1, 1).toByteArray()));
+        assertFalse(bs.resendVersionRequestIfNoResponse());
+        assertEquals(4, sent.size()); // +1 for WifiStartRequest
     }
 }

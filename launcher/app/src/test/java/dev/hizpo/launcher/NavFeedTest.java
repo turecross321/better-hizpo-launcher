@@ -9,6 +9,24 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 public class NavFeedTest {
+    @Test public void onlyRepeatedActiveNavigationPacketsRefreshLiveness() {
+        int[] counts = new int[2];
+        NavFeed feed = new NavFeed(new NavFeed.Listener() {
+            @Override public void onNavChanged(NavFeed.NavInfo info) { counts[0]++; }
+            @Override public void onNavHeartbeat(long packetMs) { counts[1]++; }
+        });
+        feed.handlePacket(32, varint(1, 1));
+        feed.handlePacket(32, varint(1, 1));
+        feed.handlePacket(4, varint(1, 1)); // media
+        assertArrayEquals(new int[]{1, 1}, counts);
+        feed.clear();
+        feed.handlePacket(32, varint(1, 2));
+        feed.handlePacket(3, varint(1, 80)); // late distance after disconnect
+        assertArrayEquals(new int[]{2, 1}, counts);
+        assertFalse(feed.isNavigationActive());
+        assertEquals(0L, feed.lastNavPacketMs());
+    }
+
     @Test public void decodesAapV2NotificationAndCurrentPosition() {
         AtomicReference<NavFeed.NavInfo> latest = new AtomicReference<>();
         NavFeed feed = new NavFeed(new NavFeed.Listener() {
@@ -46,6 +64,14 @@ public class NavFeedTest {
         assertEquals(240, info.tripProgress.etaSeconds);
         assertEquals("Blåsut, Vänersborg", info.tripProgress.destination);
         assertEquals("Vasagatan", info.tripProgress.thenText);
+        assertTrue(feed.isNavigationActive());
+        assertTrue(NavFeed.hasActiveNavigationSession(info, true));
+        assertFalse(NavFeed.hasActiveNavigationSession(info, false));
+
+        // Ending navigation (status = 2 INACTIVE) clears active session immediately
+        feed.handlePacket(32, varint(1, 2));
+        assertFalse(feed.isNavigationActive());
+        assertFalse(NavFeed.hasActiveNavigationSession(latest.get(), true));
     }
 
     private static byte[] varint(int field, int val) {

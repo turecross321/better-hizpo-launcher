@@ -39,6 +39,10 @@ class Btn extends View implements Theme.Themed {
         setClickable(true);
     }
 
+    @Override public boolean hasOverlappingRendering() {
+        return false;
+    }
+
     Btn skin(Skin s) {
         skin = s;
         return this;
@@ -116,6 +120,7 @@ class Btn extends View implements Theme.Themed {
     }
 
     Btn colors(int fill, int pressed, int fg) {
+        if (this.fill == fill && this.fillPressed == pressed && this.fg == fg) return this;
         this.fill = fill;
         this.fillPressed = pressed;
         this.fg = fg;

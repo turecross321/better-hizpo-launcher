@@ -171,6 +171,7 @@ final class StalkKeys {
     }
 
     private static boolean started, tailing;
+    private static volatile int cachedTakenOver = -1; // -1 unknown, 0 off, 1 on
     private static Process logcat;
     /** A held volume button steps once at the press, waits this long, then repeats at this pace. */
     private static final long HOLD_DELAY = 400, REPEAT_EVERY = 130;
@@ -221,9 +222,17 @@ final class StalkKeys {
         return c.getApplicationContext().getSharedPreferences("home", Context.MODE_PRIVATE);
     }
 
-    /** True once tools/stalk.sh has told the CAN app to leave the buttons alone. */
+    /** True once tools/stalk.sh has told the CAN app to leave the buttons alone (cached; zero IPC in onDraw). */
     static boolean takenOver(Context c) {
-        return Settings.System.getInt(c.getContentResolver(), TAKEOVER, 0) == 1;
+        int cached = cachedTakenOver;
+        if (cached >= 0) return cached == 1;
+        return refreshTakenOver(c);
+    }
+
+    private static boolean refreshTakenOver(Context c) {
+        boolean on = Settings.System.getInt(c.getContentResolver(), TAKEOVER, 0) == 1;
+        cachedTakenOver = on ? 1 : 0;
+        return on;
     }
 
     /** Once per process; safe to call again. Main thread only. */
@@ -231,11 +240,21 @@ final class StalkKeys {
         if (started) return;
         started = true;
         Context app = context.getApplicationContext();
-        follow(app);
+        Thread init = new Thread(() -> {
+            refreshTakenOver(app);
+            follow(app);
+        }, "stalk-init");
+        init.setDaemon(true);
+        init.start();
         app.getContentResolver().registerContentObserver(Settings.System.getUriFor(TAKEOVER), false,
                 new ContentObserver(main) {
                     @Override public void onChange(boolean selfChange) {
-                        follow(app);
+                        Thread t = new Thread(() -> {
+                            refreshTakenOver(app);
+                            follow(app);
+                        }, "stalk-sync");
+                        t.setDaemon(true);
+                        t.start();
                     }
                 });
         app.registerReceiver(new BroadcastReceiver() {

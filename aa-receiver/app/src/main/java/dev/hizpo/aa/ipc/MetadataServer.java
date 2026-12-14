@@ -54,10 +54,11 @@ public final class MetadataServer {
     public void publish(int type, byte[] payload) {
         if (payload == null) payload = new byte[0];
         byte[] packet = frame(type, payload);
+        Iterator<Socket> it;
         synchronized (latestByType) {
             latestByType.put(type, packet);
+            it = clients.iterator();
         }
-        Iterator<Socket> it = clients.iterator();
         while (it.hasNext()) {
             Socket s = it.next();
             if (!writePacket(s, packet)) {
@@ -67,28 +68,61 @@ public final class MetadataServer {
         }
     }
 
-    public synchronized void clearSessionState() {
+    public void clearSessionState() {
         synchronized (latestByType) {
             latestByType.clear();
         }
     }
 
     private void acceptLoop() {
-        try {
-            server = new ServerSocket(PORT, 4, InetAddress.getByName("127.0.0.1"));
+        Thread owner = Thread.currentThread();
+        try (ServerSocket listener = new ServerSocket()) {
+            synchronized (this) {
+                if (stopped || acceptThread != owner) return;
+                listener.setReuseAddress(true);
+                listener.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), 4);
+                server = listener;
+            }
             Log.i(TAG, "Listening on 127.0.0.1:" + PORT);
             while (!stopped) {
-                Socket client = server.accept();
-                client.setTcpNoDelay(true);
-                clients.add(client);
-                synchronized (latestByType) {
-                    for (byte[] pkt : latestByType.values()) {
-                        if (!writePacket(client, pkt)) break;
+                Socket client = listener.accept();
+                boolean ready = false;
+                try {
+                    client.setTcpNoDelay(true);
+                    // Subscribe and snapshot atomically. Live writes wait behind the
+                    // replay on this socket, without blocking stop or cache updates.
+                    synchronized (client) {
+                        byte[][] replay;
+                        synchronized (this) {
+                            if (stopped || acceptThread != owner) return;
+                            synchronized (latestByType) {
+                                clients.add(client);
+                                replay = latestByType.values().toArray(new byte[0][]);
+                            }
+                        }
+                        for (byte[] pkt : replay) {
+                            if (!writePacket(client, pkt)) throw new IOException("client closed during replay");
+                        }
+                    }
+                    ready = true;
+                } catch (IOException e) {
+                    if (!stopped) Log.d(TAG, "Client disconnected: " + e.getMessage());
+                } finally {
+                    if (!ready) {
+                        clients.remove(client);
+                        try { client.close(); } catch (IOException ignored) { }
                     }
                 }
             }
         } catch (IOException e) {
             if (!stopped) Log.w(TAG, "MetadataServer error: " + e.getMessage());
+        } finally {
+            synchronized (this) {
+                if (acceptThread == owner) {
+                    acceptThread = null;
+                    server = null;
+                }
+            }
         }
     }
 

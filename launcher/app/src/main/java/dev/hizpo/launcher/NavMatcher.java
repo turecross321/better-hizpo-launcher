@@ -1414,7 +1414,7 @@ final class NavMatcher {
     // ---------------------------------------------------------------------------------------------------------------
     // Blockers (kept intact for NavMatcherTest compatibility!)
 
-    static boolean BLOCKERS = true;
+    static volatile boolean BLOCKERS = true;
     static final int MAX_BLOCKERS = 16;
     private static final int MAX_GUARDS = 18;
     static final float BLOCK_MIN_AHEAD_M = 15.0f;

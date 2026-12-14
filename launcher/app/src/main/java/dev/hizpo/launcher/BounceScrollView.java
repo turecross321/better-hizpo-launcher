@@ -74,6 +74,10 @@ class BounceScrollView extends ScrollView {
         maxFlingVelocity = vc.getScaledMaximumFlingVelocity();
     }
 
+    @Override public boolean hasOverlappingRendering() {
+        return false;
+    }
+
     /** Asymptotic rubber-band curve: odd, monotonic, sub-linear, and strictly bounded by maxDim. */
     static float rubberBand(float delta, float maxDim) {
         if (delta == 0f || maxDim <= 0f || Float.isNaN(delta) || Float.isNaN(maxDim)) return 0f;

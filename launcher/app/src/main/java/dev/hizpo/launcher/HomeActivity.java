@@ -19,9 +19,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Outline;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
@@ -29,14 +27,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.TextPaint;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver;
 import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
@@ -59,7 +54,6 @@ import java.util.Map;
 public class HomeActivity extends Activity {
     private static final int W = 1024, H = 600, RAIL = 88;
     private static final String REVERSE_LAUNCH = "reverse_launch";
-    private static final int CAM_L = 300, CAM_T = 14, CAM_W = 708, CAM_H = 572;
 
     private static boolean visible;
     private static HomeActivity current;
@@ -69,8 +63,10 @@ public class HomeActivity extends Activity {
     private HomeState state;
     private Theme theme = Theme.DAY;
     private Screen screen = Screen.HOME;
-    private boolean cinemaOn, cameraFull;
-    private boolean resumed, shown, wasShown, destroyed, restStarted, carReady, busy;
+    private boolean cinemaOn;
+    private boolean resumed, shown, wasShown, destroyed, restStarted, carReady, arrivalFinished, busy, carInteracting;
+    private Runnable[] pendingWarmSteps;
+    private int pendingWarmIndex;
     private final SharedPreferences.OnSharedPreferenceChangeListener tabPrefsListener = (sp, key) -> {
         if (key == null || SettingsSheetView.TAB_RADIO.equals(key)
                 || SettingsSheetView.TAB_MUSIC.equals(key)
@@ -84,7 +80,7 @@ public class HomeActivity extends Activity {
     private boolean reverseActive, reverseReturn, reverseFinishedBeforeResume;
     private int pendingChanges;
 
-    private FrameLayout root, hud;
+    private FrameLayout root, hud, panelHost;
     private View cover;
     private SurfaceView videoSurface;
     private CarStageView carStage;
@@ -95,6 +91,7 @@ public class HomeActivity extends Activity {
     private AppCatalog catalog;
     private NavFeed navFeed;
     private NavFeed.NavInfo navInfo = NavFeed.NavInfo.INACTIVE, debugNav;
+    private long navPacketMs;
     private boolean debugGps;
 
     private StageView stageView;
@@ -105,6 +102,7 @@ public class HomeActivity extends Activity {
     private BentoView bento;
     private SettingsSheetView settings;
     private RailView rail;
+    private float railTargetX;
     private Btn auxRailBtn;
     private StageQuickBar quickBar;
     private Btn resetCamBtn;
@@ -115,10 +113,8 @@ public class HomeActivity extends Activity {
     private CinemaView cinema;
     private AaPreviewOverlayView aaPreviewOverlay;
     private AaClient aaClient;
-    private AaFrameView aaContainer;
-    private SurfaceView aaSurface;
-    private boolean aaProjectionOn, aaSurfaceReady;
     private TextView toast;
+    private GradientDrawable toastBg;
     private enum AutoFailAction { NONE, RETRY, OPEN_AA }
     static final long AUTO_WAIT_MS = 20_000L, AUTO_STAGE_EXTEND_MS = 30_000L,
             AUTO_CONNECT_POLL_MS = 10_000L, AUTO_MAX_CONNECT_MS = 70_000L,
@@ -133,13 +129,61 @@ public class HomeActivity extends Activity {
     }
     private final List<RecentApp> recentApps = new ArrayList<>(MAX_QUICK_APPS);
     private boolean auxCdOpen, quickBarShown, cameraOverridden, resetCamShown;
-    private boolean waitingForAuto, pendingWakeArrival, aaUiOn, drivingMode, userLeftSinceWake;
+    private boolean carActive, bentoTransitioning, homeOccluded;
+    private Runnable deferredLoadList;
+    private final Runnable deferredCarResume = () -> {
+        if (destroyed || !resumed || !carWanted() || carStage == null) return;
+        carActive = true;
+        carStage.resume();
+        scheduleWakeArrivalIfPending();
+    };
+    private final Runnable finishBentoTransition = () -> {
+        bentoTransitioning = false;
+        if (!destroyed) updateEq();
+    };
+    private final Runnable deferredStartupAa = this::runDeferredStartupAa;
+
+    private void runDeferredStartupAa() {
+        if (destroyed) return;
+        final boolean auto = state.autoConnect;
+        final int density = state.aaDensity, res = state.aaRes, fps = state.aaFps;
+        final boolean dockRight = state.aaDockRight;
+        ioExec.execute(() -> {
+            if (destroyed) return;
+            if (auto) AndroidAuto.wake(HomeActivity.this, state);
+            else {
+                AndroidAuto.setAutoConnect(HomeActivity.this, false);
+                AndroidAuto.sendConfig(HomeActivity.this, density, dockRight, res, fps);
+                if (!AndroidAuto.isConnected()) AndroidAuto.disconnect(HomeActivity.this, false);
+            }
+        });
+        if (aaClient != null) aaClient.bind();
+    }
+    private boolean waitingForAuto, pendingWakeArrival, aaUiOn, drivingMode, userLeftSinceWake, gpsMoving;
+    private volatile boolean aaServiceLinked;
     private long preserveAudioUntilMs, autoConnectStartedMs;
     private boolean preserveRadioOnLink;
     private String lastAutoLink = "", lastAutoStage = "idle";
     private String autoCardError = "";
     private AutoFailAction autoFailAction = AutoFailAction.NONE;
     private long lastWake = -10_000;
+    private long lastHwReapplyMs = -10_000;
+    private static final long MEDIA_LIST_FRESH_MS = 15_000L;
+    private volatile int cachedMcuSource = -1;
+    private volatile List<LocalMedia.Item> cachedAudioItems, cachedVideoItems;
+    private volatile long lastAudioListMs, lastVideoListMs;
+    private volatile CarArrivals.Move prebuiltWakeMove;
+    private volatile boolean prebuildingWakeMove;
+    private boolean catalogRequested;
+    private final java.util.concurrent.ExecutorService ioExec =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(() -> {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                    r.run();
+                }, "206HomeIO");
+                t.setDaemon(true);
+                return t;
+            });
     private OfflineSpeedLimitLookup offlineSpeedLookup;
     private SpeedLimitLookup.Debug speedLimitLookup = new SpeedLimitLookup.Debug(SpeedLimitLookup.NONE);
     private final java.util.concurrent.ExecutorService speedLimitExec =
@@ -151,7 +195,7 @@ public class HomeActivity extends Activity {
     /** Whether the car and its cards are what is on screen (not an app list, not another app). */
     static boolean dockShowing() {
         return visible && current != null && current.screen == Screen.HOME
-                && !current.aaProjectionOn && !current.auxCdOpen && !current.cinemaOn
+                && !current.auxCdOpen && !current.cinemaOn
                 && !current.state.reverse && !current.offlineMapOpen()
                 && !current.searchOpen() && !current.aaPreviewOpen();
     }
@@ -202,7 +246,7 @@ public class HomeActivity extends Activity {
         try {
             build();
             ui.postDelayed(() -> {
-                if (!destroyed) SafeFallback.markHealthy(this);
+                if (!destroyed) ioExec.execute(() -> SafeFallback.markHealthy(HomeActivity.this));
             }, 8_000L);
         } catch (Throwable t) {
             SafeFallback.recordCrash(this, t);
@@ -215,12 +259,12 @@ public class HomeActivity extends Activity {
     private void build() {
         DriveOptions.load(this);
         Units.load(this);
-        SpeedingFines.loadAsync(this, null);
         mark("onCreate");
         current = this;
         // First of all: the 3D engine starts up and the car's file is read on threads of their own while
         // the rest of the screen is built. Nothing here waits for them.
-        carStage = new CarStageView(this);
+        ghost = new StageGhostView(this);
+        carStage = new CarStageView(this, ghost::setMask);
         homePrefs = getSharedPreferences(SettingsSheetView.PREFS_HOME, MODE_PRIVATE);
         state = new HomeState(homePrefs);
         catalog = new AppCatalog(this);
@@ -241,7 +285,7 @@ public class HomeActivity extends Activity {
         hud = new FrameLayout(this);
         hud.setWillNotDraw(false); // or the window's see-through part is worked out from layout alone
         hud.setClipChildren(false);
-        reverseCamera = new ReverseCamera(this, this::toggleCameraFull);
+        reverseCamera = new ReverseCamera(this);
 
         buildHud();
         homePrefs.registerOnSharedPreferenceChangeListener(tabPrefsListener);
@@ -252,8 +296,8 @@ public class HomeActivity extends Activity {
         root.addView(hud, match());
         root.addView(reverseCamera.view(), match());
         setContentView(root);
-        // Where the camera's card is, for it to be there already when starting in reverse (after addView, which sets a size)
-        reverseCamera.setRect(CAM_L, CAM_T, CAM_W, CAM_H, false);
+        // Reverse camera is always full-screen
+        reverseCamera.ensureFullScreen();
 
         source = new CarSource(this, (type, value) -> ui.post(() -> onCarEvent(type, value)));
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
@@ -305,9 +349,13 @@ public class HomeActivity extends Activity {
             if (destroyed || debugGps) return;
             if (speedHud != null) {
                 speedHud.setSpeed(valid ? displayKmh : -1);
-                updateSpeedFine(valid ? displayKmh : -1);
             }
             if (carStage != null) carStage.setContinuousSpeedMps(valid ? speedMps : -1f);
+            boolean movingNow = valid && speedMps * 3.6f >= 3f;
+            if (movingNow != gpsMoving) {
+                gpsMoving = movingNow;
+                syncSpeedStaleTimer();
+            }
             if (!valid && speedLimitLookup.getOverrideLimitKph() <= 0) {
                 updateSpeedLimit(null, android.os.SystemClock.elapsedRealtime());
             }
@@ -320,55 +368,31 @@ public class HomeActivity extends Activity {
         VolumeOverlay.start(this); // bind volume & stalk keys immediately so volume works during the start animation
         offlineSpeedLookup = new OfflineSpeedLimitLookup(new java.io.File(getFilesDir(), "speedpacks"));
         speedLimitLookup = new SpeedLimitLookup.Debug(offlineSpeedLookup);
-        HeadUnitSettings.reapplyLedColor(this);
-        HeadUnitSettings.reapplyAntennaPower(this);
-        if (state.autoConnect) AndroidAuto.wake(this, state);
-        else {
-            AndroidAuto.setAutoConnect(this, false);
-            AndroidAuto.sendConfig(this, state.aaDensity, state.aaDockRight, state.aaRes, state.aaFps);
-            if (!AndroidAuto.isConnected()) AndroidAuto.disconnect(this, false);
-        }
+        refreshMcuSourceAsync();
+        reapplyHardwareSettings(true);
         aaClient = new AaClient(this, new AaClient.Listener() {
             @Override public void onBound(boolean bound) {
                 ui.post(() -> {
                     if (destroyed) return;
-                    if (!bound) {
-                        if (aaProjectionOn) {
-                            if (screen == Screen.AA) go(Screen.HOME, false);
-                            else setAaProjection(false);
-                        }
-                        source.refreshLink();
-                        return;
-                    }
-                    if (screen == Screen.AA && state.linked() && !aaProjectionOn && !state.reverse) {
-                        setAaProjection(true);
-                        return;
-                    }
-                    if (aaProjectionOn && aaSurfaceReady && aaSurface != null && !state.reverse) {
-                        aaClient.attachSurface(aaSurface.getHolder().getSurface(),
-                                aaSurface.getWidth(), aaSurface.getHeight());
-                        aaClient.setVideoFocus(true);
-                    }
+                    if (!bound) source.refreshLink();
                 });
             }
 
             @Override public void onStateChanged(String st, String stage, String error,
                                                  String localBt, String phone, boolean uiVis) {
+                boolean linked = st != null && !st.isEmpty() && !AndroidAuto.CONNECTING.equals(st);
+                aaServiceLinked = linked;
                 ui.post(() -> {
                     if (destroyed) return;
-                    if ((st == null || st.isEmpty()) && aaProjectionOn) {
-                        if (screen == Screen.AA) go(Screen.HOME, false);
-                        else setAaProjection(false);
+                    String s = st != null ? st : "";
+                    String sg = stage != null ? stage : "idle";
+                    if (state != null && (!s.equals(state.link) || !sg.equals(state.aaStage))) {
+                        source.refreshLink();
                     }
                 });
             }
 
             @Override public void onExitToHome() {
-                ui.post(() -> {
-                    if (!destroyed && (screen == Screen.AA || aaProjectionOn)) {
-                        go(Screen.HOME, false);
-                    }
-                });
             }
 
             @Override public void onMicStateChanged(boolean active, float level) {
@@ -381,13 +405,24 @@ public class HomeActivity extends Activity {
                 if (!destroyed && carStage != null) carStage.setAaSpectrum(bands);
             }
         });
-        aaClient.bind();
         navFeed = new NavFeed(new NavFeed.Listener() {
             @Override public void onNavChanged(NavFeed.NavInfo info) {
+                long packetMs = navFeed.lastNavPacketMs();
                 ui.post(() -> {
                     if (destroyed) return;
                     navInfo = info;
+                    navPacketMs = packetMs;
                     if (debugNav == null) updateNav();
+                });
+            }
+
+            @Override public void onNavHeartbeat(long packetMs) {
+                ui.post(() -> {
+                    if (destroyed) return;
+                    navPacketMs = packetMs;
+                    if (debugNav == null && carStage != null && DriveOptions.shouldEnterDriveMode(navInfo, state.linked())) {
+                        carStage.setNav(navInfo, packetMs);
+                    }
                 });
             }
 
@@ -414,7 +449,6 @@ public class HomeActivity extends Activity {
 
         bento.setTrip(state.trip);
         rail.setTemp(state.temp);
-        settings.bind(state);
 
         attachCar();
         // The ghost of the car fades in with the first frame, to stand in until the car has drawn
@@ -422,7 +456,9 @@ public class HomeActivity extends Activity {
             @Override public boolean onPreDraw() {
                 root.getViewTreeObserver().removeOnPreDrawListener(this);
                 mark("first HUD frame");
-                ghost.animate().alpha(StageGhostView.viewAlpha(theme)).setDuration(250).withEndAction(null).start();
+                ghost.showWhenReady();
+                // Defer AA service IPC & binding until right after the first HUD frame so onCreate stays fast.
+                ui.postDelayed(deferredStartupAa, 160L);
                 return true;
             }
         });
@@ -437,11 +473,11 @@ public class HomeActivity extends Activity {
     }
 
     private void buildHud() {
+        Ui.place(hud, ghost, RAIL, 138, 570, 360);
+        ghost.setClickable(false);
         stageView = Ui.place(hud, new StageView(this, RAIL - 2, (action, x, y) -> {
             if (carStage != null) carStage.onPointer(action, x, y);
         }), RAIL - 2, 0, 592, H);
-        ghost = Ui.place(hud, new StageGhostView(this), RAIL, 138, 570, 360);
-        ghost.setClickable(false);
         compass = Ui.place(hud, new CompassView(this), RAIL, 0, 576, 40);
         reversePill = new ReversePill(this);
         Ui.place(hud, reversePill, 142 - reversePill.width() / 2, 540, reversePill.width(), ReversePill.HEIGHT);
@@ -456,97 +492,6 @@ public class HomeActivity extends Activity {
             @Override public void endCall() { CallOverlay.press("hangup"); }
         }), 664, 0, 360, H);
         bento.setSpeed(() -> carStage != null ? carStage.speedMps() : 0f);
-        settings = Ui.place(hud, new SettingsSheetView(this, new SettingsSheetView.Actions() {
-            @Override public void routeTest(String asset, float speed) { startCorpusTest(asset, speed); }
-
-            @Override public void resetWifi() {
-                DeviceControl.resetWifi(HomeActivity.this,
-                        () -> { if (settings != null) settings.setWifiResetting(true); },
-                        () -> { if (settings != null) settings.setWifiResetting(false); });
-                toast("Resetting Wi-Fi\u2026");
-            }
-
-            @Override public void openWifiSettings() { DeviceControl.openWifiSettings(HomeActivity.this); }
-
-            @Override public void restartUnit() {
-                toast("Restarting head unit\u2026");
-                DeviceControl.rebootHeadUnit(HomeActivity.this, () -> toast("Couldn\u2019t restart: no root access"));
-            }
-
-            @Override public void openOfflineMaps() {
-                HomeActivity.this.openOfflineMaps();
-            }
-
-            @Override public void tabsChanged() {
-                applyTabVisibility();
-            }
-
-            @Override public void plate(String text) {
-                if (state.setPlate(text) != 0 && carStage != null) carStage.setPlate(state.plate);
-            }
-
-            @Override public void ride(boolean front, int mm) {
-                state.setRide(front, mm);
-                if (carStage != null) carStage.setRideHeight(state.rideFront, state.rideRear);
-            }
-
-            @Override public void stuntHazards(boolean on) {
-                state.setStuntHazards(on);
-                if (carStage != null) carStage.setStuntHazards(state.stuntHazards);
-            }
-
-            @Override public void reset() {
-                state.resetPrefs();
-                settings.bind(state);
-                if (carStage != null) {
-                    carStage.setPlate(state.plate);
-                    carStage.setRideHeight(state.rideFront, state.rideRear);
-                    carStage.setStuntHazards(state.stuntHazards);
-                }
-            }
-
-            @Override public void launch(AppCatalog.App app) { HomeActivity.this.launch(app.pkg, app.activity); }
-
-            @Override public void openAndroidAuto() {
-                HomeActivity.this.openAndroidAuto();
-            }
-            @Override public void disconnectAndroidAuto() {
-                HomeActivity.this.disconnectAndroidAuto();
-            }
-            @Override public void autoOpen(boolean on) {
-                state.setAutoOpen(on);
-            }
-            @Override public void aaDensity(int density) {
-                if (state.setAaDensity(density) == 0) return;
-                pushAaConfig("AA scale set to " + density + " dpi");
-            }
-            @Override public void aaDockRight(boolean right) {
-                if (state.setAaDockRight(right) == 0) return;
-                pushAaConfig("App dock set to " + (right ? "Right" : "Left"));
-            }
-            @Override public void aaRes(int res) {
-                if (state.setAaRes(res) == 0) return;
-                if (aaContainer != null) aaContainer.setVideoResolution(state.aaRes);
-                pushAaConfig("AA resolution updated");
-            }
-            @Override public void aaFps(int fps) {
-                if (state.setAaFps(fps) == 0) return;
-                pushAaConfig("AA frame rate set to " + (fps == 2 ? "30" : "60") + " fps");
-            }
-            @Override public void openAaPreview() {
-                HomeActivity.this.openAaPreview();
-            }
-            @Override public void autoConnect(boolean on) {
-                if (state.setAutoConnect(on) == 0) return;
-                AndroidAuto.setAutoConnect(HomeActivity.this, on);
-                if (on) AndroidAuto.wake(HomeActivity.this, state);
-                else if (state.link.isEmpty() || state.link.equals(AndroidAuto.CONNECTING)) {
-                    AndroidAuto.disconnect(HomeActivity.this);
-                }
-            }
-        }), 664, 0, 360, H);
-        bento.setSpeed(() -> carStage != null ? carStage.speedMps() : 0f);
-        settings.setVisibility(View.GONE);
         routeHud = new RouteTestUi.HudBar(this, new RouteTestUi.HudBar.Actions() {
             @Override public void onTogglePause() { toggleCorpusPause(); }
             @Override public void onCycleSpeed() { cycleCorpusSpeed(); }
@@ -562,57 +507,26 @@ public class HomeActivity extends Activity {
         routeHudShowBtn.skin((b, t) -> b.colors(t.surface, t.fillActive, t.ink2));
         routeHudShowBtn.setOnClickListener(v -> setRouteHudHidden(false));
         routeHudShowBtn.setVisibility(View.GONE);
-        aaContainer = Ui.place(hud, new AaFrameView(this, this::onAaFrameAction), RAIL, 0, W - RAIL, H);
-        aaContainer.setVideoResolution(state.aaRes);
-        aaContainer.setVisibility(View.GONE);
-        aaSurface = aaContainer.surface();
-        aaSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) {
-                aaSurfaceReady = true;
-                if (aaProjectionOn && !state.reverse && aaClient != null) {
-                    aaClient.attachSurface(holder.getSurface(), aaSurface.getWidth(), aaSurface.getHeight());
-                    aaClient.setVideoFocus(true);
-                }
-                if (aaContainer != null) aaContainer.onSurfaceReady();
-            }
 
-            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                aaSurfaceReady = true;
-                if (aaProjectionOn && !state.reverse && aaClient != null) {
-                    aaClient.attachSurface(holder.getSurface(), width, height);
-                    aaClient.setVideoFocus(true);
-                }
-            }
-
-            @Override public void surfaceDestroyed(SurfaceHolder holder) {
-                aaSurfaceReady = false;
-                if (aaClient != null) {
-                    aaClient.setVideoFocus(false);
-                    aaClient.attachSurface(null, 0, 0);
-                }
-            }
-        });
-        aaSurface.setOnTouchListener((v, ev) -> {
-            if (aaProjectionOn && aaClient != null) {
-                aaClient.dispatchTouch(ev, v.getWidth(), v.getHeight());
-                return true;
-            }
-            return false;
-        });
-
-        quickBar = Ui.place(hud, new StageQuickBar(this, new StageQuickBar.Listener() {
+        quickBar = Ui.place(hud, new StageQuickBar(this, ioExec, new StageQuickBar.Listener() {
             @Override public void onVoiceTap() {
-                if (state.linked()) {
+                boolean linked = (state != null && state.linked()) || AndroidAuto.isConnected() || aaServiceLinked;
+                if (linked) {
                     if (quickBar != null) quickBar.triggerListening();
-                    AndroidAuto.sendMediaKey(HomeActivity.this, AndroidAuto.KEY_VOICE);
+                    if (aaClient != null) aaClient.sendKey(AndroidAuto.KEY_VOICE);
+                    else AndroidAuto.sendMediaKey(HomeActivity.this, AndroidAuto.KEY_VOICE);
+                    if (state != null && !state.linked() && source != null) source.refreshLink();
                 } else {
+                    if (aaClient != null && aaClient.isBound()) aaClient.sendKey(AndroidAuto.KEY_VOICE);
+                    if (source != null) source.refreshLink();
                     toast("Connect Android Auto for voice");
                 }
             }
 
             @Override public void onShortcutTap(StageQuickBar.Shortcut shortcut) {
                 if (shortcut.aaKeyCode != 0) {
-                    AndroidAuto.sendMediaKey(HomeActivity.this, shortcut.aaKeyCode);
+                    if (aaClient != null) aaClient.sendKey(shortcut.aaKeyCode);
+                    else AndroidAuto.sendMediaKey(HomeActivity.this, shortcut.aaKeyCode);
                     openAndroidAuto();
                 } else if (shortcut.mediaSource) {
                     if (!NowPlaying.openSource(HomeActivity.this, shortcut.pkg) && !shortcut.pkg.isEmpty()) {
@@ -646,6 +560,9 @@ public class HomeActivity extends Activity {
         resetCamBtn.setOnClickListener(v -> {
             if (carStage != null) carStage.resetCamera();
         });
+        panelHost = Ui.place(hud, new FrameLayout(this), RAIL, 0, W - RAIL, H);
+        panelHost.setClipChildren(false);
+        panelHost.forceHasOverlappingRendering(false);
         rail = Ui.place(hud, new RailView(this, this::go), 0, 0, RAIL, H);
         auxRailBtn = new Btn(this)
                 .label("AUX", Ui.text(Ui.BOLD, 13f, 0.04f))
@@ -656,11 +573,14 @@ public class HomeActivity extends Activity {
                         auxCdOpen ? t.accent : t.ink2));
         auxRailBtn.setContentDescription("AUX and CD");
         auxRailBtn.setOnClickListener(v -> openAuxCd(null));
-        Ui.place(hud, auxRailBtn, 8, 387, 72, RailView.AUX_HEIGHT);
+        Ui.place(rail, auxRailBtn, 8, rail.nextAuxY(), 72, RailView.AUX_HEIGHT);
         toast = new TextView(this);
         toast.setTextSize(14);
         toast.setTypeface(Ui.MEDIUM);
         toast.setPadding(18, 10, 18, 10);
+        toastBg = new GradientDrawable();
+        toastBg.setCornerRadius(40);
+        toast.setBackground(toastBg);
         toast.setVisibility(View.GONE);
         FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         tp.bottomMargin = 24;
@@ -671,10 +591,10 @@ public class HomeActivity extends Activity {
 
     private void addPanel(View v, int x, int y, int w, int h) {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-        lp.leftMargin = x;
+        lp.leftMargin = x - RAIL;
         lp.topMargin = y;
         v.setVisibility(View.GONE);
-        hud.addView(v, hud.indexOfChild(rail), lp);
+        panelHost.addView(v, lp);
         Ui.theme(v, theme);
     }
 
@@ -689,6 +609,13 @@ public class HomeActivity extends Activity {
             if (destroyed) return;
             busy = b;
             updateEq();
+            if (!b) onCarSettled();
+        }));
+        carStage.setOnInteracting(i -> ui.post(() -> {
+            if (destroyed) return;
+            carInteracting = i;
+            updateEq();
+            if (!i) onCarSettled();
         }));
         carStage.setOnDrivingChanged(d -> {
             if (destroyed) return;
@@ -703,18 +630,22 @@ public class HomeActivity extends Activity {
         });
         carStage.setOnCarReady(ghostCarried -> {
             mark("car first frame");
-            // Once the frame is on screen. The car's own ghost is drawn exactly where ours is, in the same
-            // colour, so ours goes at once; but if the car came up driving, it has none to take over
+            // Once the frame is on screen. When Filament has drawn its own ghost silhouette in the
+            // exact same place, colour, and alpha (and ours has finished fading in), both cover and
+            // 2D ghost step aside on the exact same UI frame with zero brightness/colour shift.
             ui.postDelayed(() -> {
+                if (destroyed) return;
                 carReady = true;
-                updateCover();
-                ghost.release(ghostCarried);
+                boolean seamless = ghostCarried && ghost.isHandoverReady();
+                updateCover(seamless);
+                ghost.release(seamless);
                 mark("ghost released");
             }, 100);
-            ui.postDelayed(() -> {
-                ui.removeCallbacks(restFallback);
-                startRest();
-            }, 3200); // after the entrance, which it would make stutter
+        });
+        carStage.setOnArrivalFinished(() -> {
+            if (destroyed) return;
+            arrivalFinished = true;
+            scheduleRestAfterSettle(450L);
         });
         carStage.hudShown();
         carStage.setPhoneLinked(state.linked());
@@ -727,21 +658,84 @@ public class HomeActivity extends Activity {
     }
 
     private final Runnable restFallback = this::startRest;
+    private final Runnable deferredStartRest = this::maybeStartRest;
+    private final Runnable resumeWarmTask = this::resumePendingWarmSteps;
+
+    private boolean carAnimatingNow() {
+        return busy || carInteracting || pendingWakeArrival;
+    }
+
+    private void scheduleRestAfterSettle(long delayMs) {
+        if (destroyed || restStarted) return;
+        ui.removeCallbacks(deferredStartRest);
+        ui.postDelayed(deferredStartRest, delayMs);
+    }
+
+    private void maybeStartRest() {
+        if (destroyed || restStarted) return;
+        if (carAnimatingNow()) return; // onCarSettled() will resume once the 3D stage goes idle
+        ui.removeCallbacks(restFallback);
+        startRest();
+    }
+
+    private void onCarSettled() {
+        if (destroyed || carAnimatingNow()) return;
+        if (arrivalFinished && !restStarted) {
+            scheduleRestAfterSettle(400L);
+        }
+        if (pendingWarmSteps != null) {
+            ui.removeCallbacks(resumeWarmTask);
+            ui.postDelayed(resumeWarmTask, 250L);
+        }
+    }
+
+    private void resumePendingWarmSteps() {
+        if (destroyed || carAnimatingNow() || pendingWarmSteps == null) return;
+        Runnable[] steps = pendingWarmSteps;
+        int idx = pendingWarmIndex;
+        pendingWarmSteps = null;
+        scheduleWarmStep(steps, idx);
+    }
 
     private void updateCover() {
+        updateCover(false);
+    }
+
+    private void updateCover(boolean snapHide) {
         boolean black = cinemaOn && !state.reverse;
-        // Keep carStage's SurfaceView visible during Screen.AA (paused via carWanted()) so leaving AA
-        // reveals the 3D car smoothly with no EGL teardown or hard cut.
-        boolean hideStage = cinemaOn && !state.reverse;
-        if (carStage != null) carStage.view().setVisibility(hideStage ? View.INVISIBLE : View.VISIBLE);
+        if (carStage != null) {
+            if (!black) carStage.view().setVisibility(View.VISIBLE);
+        }
         if (black) {
+            cover.animate().cancel();
             cover.setBackgroundColor(Color.BLACK);
-            cover.setVisibility(View.VISIBLE);
+            if (cover.getVisibility() != View.VISIBLE) {
+                cover.setAlpha(0f);
+                cover.setVisibility(View.VISIBLE);
+            }
+            if (shown) {
+                cover.animate().alpha(1f).setDuration(220L).setInterpolator(Ui.OUT).withEndAction(null).start();
+            } else {
+                cover.setAlpha(1f);
+            }
         } else if (!carReady) {
+            cover.animate().cancel();
+            cover.setAlpha(1f);
             cover.setBackgroundColor(theme.bg);
             cover.setVisibility(View.VISIBLE);
-        } else {
-            cover.setVisibility(View.GONE);
+        } else if (cover.getVisibility() == View.VISIBLE) {
+            cover.animate().cancel();
+            if (shown && !snapHide) {
+                cover.animate().alpha(0f).setDuration(200L).setInterpolator(Ui.IN).withEndAction(() -> {
+                    if (carReady && !(cinemaOn && !state.reverse)) {
+                        cover.setVisibility(View.GONE);
+                        cover.setAlpha(1f);
+                    }
+                }).start();
+            } else {
+                cover.setVisibility(View.GONE);
+                cover.setAlpha(1f);
+            }
         }
     }
 
@@ -802,41 +796,142 @@ public class HomeActivity extends Activity {
     }
 
     private boolean carWanted() {
-        return (state.reverse && !cameraFull) || (!state.reverse
+        return !state.reverse
                 && (screen == Screen.HOME || screen == Screen.SETTINGS)
-                && !cinemaOn && !auxCdOpen && !aaProjectionOn
-                && !offlineMapOpen() && !searchOpen() && !aaPreviewOpen());
+                && !cinemaOn && !auxCdOpen
+                && !offlineMapOpen() && !searchOpen() && !aaPreviewOpen();
     }
 
-    /** What nobody is waiting for: overlays, the app list, then the panels, one each time the thread is idle. */
+    /** What nobody is waiting for: overlays, the app list, then the panels, staggered one per idle slot. */
     private void startRest() {
         if (destroyed || restStarted) return;
         restStarted = true;
         VolumeOverlay.start(this);
-        CallOverlay.start(this);
-        RadioLogoStore.shared(this);
-        catalog.load(this::appsReady);
-        final Runnable[] steps = {this::ensureRadio, this::ensureMedia, this::ensureApps, this::ensureCinema};
-        Looper.myQueue().addIdleHandler(new android.os.MessageQueue.IdleHandler() {
-            private int next;
-
-            @Override public boolean queueIdle() {
-                if (destroyed) return false;
-                if (next < steps.length) steps[next++].run();
-                return next < steps.length;
-            }
+        ensureCatalogLoading();
+        // Stores, logos, and media lists are read off the main thread so tab switches stay instant.
+        ioExec.execute(() -> {
+            RadioStationStore.shared(this);
+            RadioLogoStore.shared(this);
+            List<LocalMedia.Item> audio = localMedia.list("audio");
+            List<LocalMedia.Item> video = localMedia.list("video");
+            cachedAudioItems = audio;
+            cachedVideoItems = video;
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            lastAudioListMs = nowMs;
+            lastVideoListMs = nowMs;
+            ui.post(() -> {
+                if (destroyed || mediaPanel == null) return;
+                if (screen == Screen.MUSIC) {
+                    mediaPanel.setItems(false, audio);
+                } else if (screen == Screen.VIDEO) {
+                    mediaPanel.setItems(true, video);
+                } else if (mediaPanel.getVisibility() == View.GONE) {
+                    mediaPanel.open(false, audio, localMedia.state(), false);
+                    Ui.prewarmLayout(mediaPanel, 0, 0, W - RAIL, H);
+                }
+                mediaPanel.prewarmVideoThumbs(video, ui, () -> !destroyed, this::carAnimatingNow);
+            });
         });
-        // Lists of music and video are read in the background, ready for the first time a panel opens
-        new Thread(() -> {
-            localMedia.list("audio");
-            localMedia.list("video");
-        }, "MediaScan").start();
+        final Runnable[] steps = {
+                () -> CallOverlay.start(this),
+                this::ensureRadio,
+                () -> {
+                    if (radioPanel != null && radioPanel.getVisibility() == View.GONE) {
+                        Ui.prewarmLayout(radioPanel, 0, 0, W - RAIL, H);
+                        radioPanel.prewarmTextures(ui, () -> !destroyed, this::carAnimatingNow);
+                    }
+                },
+                this::ensureMedia,
+                () -> {
+                    if (mediaPanel != null && mediaPanel.getVisibility() == View.GONE) {
+                        List<LocalMedia.Item> audio = cachedAudioItems;
+                        if (audio != null) mediaPanel.open(false, audio, localMedia.state(), false);
+                        Ui.prewarmLayout(mediaPanel, 0, 0, W - RAIL, H);
+                        List<LocalMedia.Item> video = cachedVideoItems;
+                        if (video != null) mediaPanel.prewarmVideoThumbs(video, ui, () -> !destroyed, this::carAnimatingNow);
+                    }
+                },
+                this::ensureApps,
+                () -> {
+                    if (appsPanel != null && appsPanel.getVisibility() == View.GONE) {
+                        Ui.prewarmLayout(appsPanel, 0, 0, W - RAIL, H);
+                        appsPanel.prewarmTextures(ui, () -> !destroyed, this::carAnimatingNow);
+                    }
+                },
+                this::ensureSettings,
+                () -> {
+                    if (settings != null && settings.getVisibility() == View.GONE) {
+                        Ui.prewarmLayout(settings, 664, 0, 360, H);
+                    }
+                },
+                () -> {
+                    if (settings != null && settings.getVisibility() == View.GONE) {
+                        settings.refreshDevice();
+                    }
+                },
+                this::ensureAuxCd,
+                () -> {
+                    if (auxCdPanel != null && auxCdPanel.getVisibility() == View.GONE) {
+                        Ui.prewarmLayout(auxCdPanel, 0, 0, W - RAIL, H);
+                    }
+                },
+                this::ensureCinema
+        };
+        scheduleWarmStep(steps, 0);
+    }
+
+    /** Runs one panel pre-warm step per spaced idle slot, pausing automatically while the 3D car stage is animating. */
+    private void scheduleWarmStep(Runnable[] steps, int index) {
+        if (destroyed || index >= steps.length) return;
+        Looper.myQueue().addIdleHandler(() -> {
+            if (destroyed) return false;
+            if (carAnimatingNow()) {
+                pendingWarmSteps = steps;
+                pendingWarmIndex = index;
+                return false;
+            }
+            steps[index].run();
+            if (index + 1 < steps.length) {
+                ui.postDelayed(() -> scheduleWarmStep(steps, index + 1), 160L);
+            }
+            return false;
+        });
+    }
+
+    private void ensureCatalogLoading() {
+        ensureCatalogLoading(false);
+    }
+
+    private void ensureCatalogLoading(boolean urgent) {
+        if (catalogRequested && !urgent) return;
+        catalogRequested = true;
+        catalog.load(this::appsReady, urgent);
     }
 
     private void appsReady() {
         if (destroyed) return;
-        settings.setApps(catalog.apps());
-        if (appsPanel != null) appsPanel.setApps(catalog.apps());
+        if (settings != null) settings.setApps(catalog.apps());
+        if (appsPanel != null) {
+            appsPanel.setApps(catalog.apps());
+            if (appsPanel.getVisibility() == View.GONE) {
+                Looper.myQueue().addIdleHandler(() -> {
+                    if (!destroyed && appsPanel != null && appsPanel.getVisibility() == View.GONE) {
+                        if (carAnimatingNow()) {
+                            ui.postDelayed(() -> {
+                                if (!destroyed && appsPanel != null && appsPanel.getVisibility() == View.GONE) {
+                                    Ui.prewarmLayout(appsPanel, 0, 0, W - RAIL, H);
+                                    appsPanel.prewarmTextures(ui, () -> !destroyed, this::carAnimatingNow);
+                                }
+                            }, 350L);
+                            return false;
+                        }
+                        Ui.prewarmLayout(appsPanel, 0, 0, W - RAIL, H);
+                        appsPanel.prewarmTextures(ui, () -> !destroyed, this::carAnimatingNow);
+                    }
+                    return false;
+                });
+            }
+        }
         refreshQuickBar();
     }
 
@@ -858,11 +953,27 @@ public class HomeActivity extends Activity {
             }
         });
         addPanel(radioPanel, RAIL, 0, W - RAIL, H);
+        if (radio != null) {
+            radioPanel.update(radio.state());
+            radioPanel.setPlaying(isRadioPlaying());
+        }
+    }
+
+    private void refreshMcuSourceAsync() {
+        if (destroyed) return;
+        ioExec.execute(() -> {
+            try {
+                cachedMcuSource = android.provider.Settings.System.getInt(getContentResolver(), "mcu_current_source", 0);
+            } catch (RuntimeException ignored) { }
+        });
     }
 
     private boolean isRadioPlaying() {
-        return android.provider.Settings.System.getInt(getContentResolver(), "mcu_current_source", 0) == 4
-                && !radio.isPaused();
+        if (radio == null || radio.isPaused()) return false;
+        if (state != null && state.media != null && "com.nwd.radio".equals(state.media.source) && state.media.playing) {
+            return true;
+        }
+        return cachedMcuSource == 4;
     }
 
     private void ensureMedia() {
@@ -905,6 +1016,12 @@ public class HomeActivity extends Activity {
             if (!destroyed && localMedia != null) localMedia.pause();
         }));
         addPanel(auxCdPanel, RAIL, 0, W - RAIL, H);
+        if (!auxCdOpen) {
+            // AuxCdPanelView.onAttachedToWindow starts its controller; stop it while pre-warmed GONE.
+            auxCdPanel.post(() -> {
+                if (!destroyed && !auxCdOpen && auxCdPanel != null) auxCdPanel.controller().stop();
+            });
+        }
     }
 
     private void ensureCinema() {
@@ -922,6 +1039,124 @@ public class HomeActivity extends Activity {
         });
         hud.addView(cinema, hud.indexOfChild(toast), match());
         Ui.theme(cinema, theme);
+    }
+
+    private void ensureSettings() {
+        if (settings != null) return;
+        settings = new SettingsSheetView(this, new SettingsSheetView.Actions() {
+            @Override public void routeTest(String asset, float speed) { startCorpusTest(asset, speed); }
+
+            @Override public void resetWifi() {
+                DeviceControl.resetWifi(HomeActivity.this,
+                        () -> { if (settings != null) settings.setWifiResetting(true); },
+                        () -> { if (settings != null) settings.setWifiResetting(false); });
+                toast("Resetting Wi-Fi\u2026");
+            }
+
+            @Override public void openWifiSettings() { DeviceControl.openWifiSettings(HomeActivity.this); }
+
+            @Override public void restartUnit() {
+                toast("Restarting head unit\u2026");
+                DeviceControl.rebootHeadUnit(HomeActivity.this, () -> toast("Couldn\u2019t restart: no root access"));
+            }
+
+            @Override public void openOfflineMaps() {
+                HomeActivity.this.openOfflineMaps();
+            }
+
+            @Override public void tabsChanged() {
+                applyTabVisibility();
+            }
+
+            @Override public void plate(String text) {
+                if (state.setPlate(text) != 0 && carStage != null) carStage.setPlate(state.plate);
+            }
+
+            @Override public void ride(boolean front, int mm) {
+                state.setRide(front, mm);
+                if (carStage != null) carStage.setRideHeight(state.rideFront, state.rideRear);
+            }
+
+            @Override public void stuntHazards(boolean on) {
+                state.setStuntHazards(on);
+                if (carStage != null) carStage.setStuntHazards(state.stuntHazards);
+            }
+
+            @Override public void reset() {
+                state.resetPrefs();
+                if (settings != null) settings.bind(state);
+                if (carStage != null) {
+                    carStage.setPlate(state.plate);
+                    carStage.setRideHeight(state.rideFront, state.rideRear);
+                    carStage.setStuntHazards(state.stuntHazards);
+                }
+            }
+
+            @Override public void launch(AppCatalog.App app) { HomeActivity.this.launch(app.pkg, app.activity); }
+
+            @Override public void openAndroidAuto() {
+                HomeActivity.this.openAndroidAuto();
+            }
+            @Override public void disconnectAndroidAuto() {
+                HomeActivity.this.disconnectAndroidAuto();
+            }
+            @Override public void autoOpen(boolean on) {
+                state.setAutoOpen(on);
+            }
+            @Override public void aaDensity(int density) {
+                if (state.setAaDensity(density) == 0) return;
+                pushAaConfig("AA scale set to " + density + " dpi");
+            }
+            @Override public void aaDockRight(boolean right) {
+                if (state.setAaDockRight(right) == 0) return;
+                pushAaConfig("App dock set to " + (right ? "Right" : "Left"));
+            }
+            @Override public void aaRes(int res) {
+                if (state.setAaRes(res) == 0) return;
+                pushAaConfig("AA resolution updated");
+            }
+            @Override public void aaFps(int fps) {
+                if (state.setAaFps(fps) == 0) return;
+                pushAaConfig("AA frame rate set to " + (fps == 2 ? "30" : "60") + " fps");
+            }
+            @Override public void openAaPreview() {
+                HomeActivity.this.openAaPreview();
+            }
+            @Override public void aaNavChanged(boolean on) {
+                updateNav();
+                if (carStage != null) carStage.refreshDrivingMode();
+            }
+            @Override public void toast(String msg) {
+                HomeActivity.this.toast(msg);
+            }
+            @Override public void autoConnect(boolean on) {
+                if (state.setAutoConnect(on) == 0) return;
+                AndroidAuto.setAutoConnect(HomeActivity.this, on);
+                if (on) AndroidAuto.wake(HomeActivity.this, state);
+                else if (state.link.isEmpty() || state.link.equals(AndroidAuto.CONNECTING)) {
+                    AndroidAuto.disconnect(HomeActivity.this);
+                }
+            }
+        });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(360, H);
+        lp.leftMargin = 664;
+        lp.topMargin = 0;
+        settings.setVisibility(View.GONE);
+        int bentoIdx = hud.indexOfChild(bento);
+        hud.addView(settings, bentoIdx >= 0 ? bentoIdx + 1 : hud.indexOfChild(rail), lp);
+        Ui.theme(settings, theme);
+        if (state != null) {
+            settings.bind(state);
+            if (!state.link.isEmpty()) settings.setLink(state.link);
+        }
+        if (!Double.isNaN(lastGpsLat) && !Double.isNaN(lastGpsLon)) {
+            settings.setLastLocation(lastGpsLat, lastGpsLon);
+        }
+        if (catalog != null && !catalog.apps().isEmpty()) {
+            settings.setApps(catalog.apps());
+        }
+        if (routeAsset != null) settings.setSelectedRoute(routeAsset);
+        settings.setRouteSpeed(routeMultiplier);
     }
 
     // ---- what the car tells ---------------------------------------------------------------------
@@ -963,7 +1198,7 @@ public class HomeActivity extends Activity {
         }
         if ("aa_ui".equals(type)) {
             aaUiOn = "1".equals(value);
-            CallOverlay.setAndroidAutoVisible(aaProjectionOn || aaUiOn);
+            CallOverlay.setAndroidAutoVisible(aaUiOn);
             CallOverlay.follow();
             return;
         }
@@ -1012,7 +1247,6 @@ public class HomeActivity extends Activity {
     private void render(int changed) {
         if ((changed & HomeState.NIGHT) != 0) applyTheme(Theme.of(state.night));
         if ((changed & HomeState.REVERSE) != 0) {
-            if (!state.reverse) cameraFull = false;
             syncCamera();
             applyLayout();
         }
@@ -1030,19 +1264,22 @@ public class HomeActivity extends Activity {
             bento.setBtState(state.btState, state.phone);
             bento.setStage(state.aaStage, state.aaError);
             bento.setLink(state.link, state.phone);
-            settings.setLink(state.link);
+            if (settings != null) settings.setLink(state.link);
             boolean connected = state.linked();
             boolean activelyConnecting = !connected && isAutoActivelyConnecting(state.link, state.aaStage);
-            if (rail != null) rail.setAaStatus(connected, activelyConnecting);
             if (carStage != null) carStage.setPhoneLinked(connected);
+            if (wasConnected != connected) updateNav();
             if (connected) {
                 clearAutoErrorNow();
                 ui.removeCallbacks(autoStageWait);
                 bento.setLaunching(false);
-                if (localMedia != null && android.os.SystemClock.uptimeMillis() >= preserveAudioUntilMs) {
+                boolean activeListening = isRadioPlaying()
+                        || (localMedia != null && localMedia.state().playing)
+                        || (state.media != null && state.media.playing && !AndroidAuto.PACKAGE.equals(state.media.source));
+                if (!activeListening && localMedia != null && android.os.SystemClock.uptimeMillis() >= preserveAudioUntilMs) {
                     localMedia.releaseForExternalAudio();
                 }
-                boolean autoLaunch = !wasConnected && (waitingForAuto || screen == Screen.AA
+                boolean autoLaunch = !wasConnected && (waitingForAuto
                         || (state.autoOpen && resumed && !state.reverse));
                 if (waitingForAuto) {
                     waitingForAuto = false;
@@ -1057,9 +1294,7 @@ public class HomeActivity extends Activity {
                     bento.setLaunching(true, aaStageLabel(state.aaStage, "Connecting phone\u2026"));
                 }
             } else if (state.link.isEmpty()) {
-                if (wasConnected && (screen == Screen.AA || aaProjectionOn)) {
-                    go(Screen.HOME, false);
-                } else if (wasConnecting) {
+                if (wasConnecting) {
                     boolean wasWaiting = waitingForAuto;
                     waitingForAuto = false;
                     ui.removeCallbacks(cancelAutoWait);
@@ -1070,11 +1305,11 @@ public class HomeActivity extends Activity {
                     }
                 }
             }
-            syncAaFrameStatus();
             refreshQuickBar();
         }
         if ((changed & HomeState.MEDIA) != 0) {
-            bento.setMedia(state.media);
+            refreshMcuSourceAsync();
+            bento.setMedia(state.media, screen == Screen.HOME && !auxCdOpen && !homeOccluded);
             String playing = state.media != null && state.media.playing ? state.media.source : "";
             rail.setPlaying("com.nwd.radio".equals(playing), "com.nwd.android.music.ui".equals(playing),
                     "com.nwd.android.video.ui".equals(playing));
@@ -1091,8 +1326,12 @@ public class HomeActivity extends Activity {
             refreshQuickBar();
         }
         if ((changed & HomeState.PREFS) != 0) {
-            settings.bind(state);
-            if (aaContainer != null) aaContainer.setVideoResolution(state.aaRes);
+            if (settings != null) settings.bind(state);
+            if (carStage != null) {
+                carStage.setPlate(state.plate);
+                carStage.setRideHeight(state.rideFront, state.rideRear);
+                carStage.setStuntHazards(state.stuntHazards);
+            }
         }
     }
 
@@ -1106,11 +1345,13 @@ public class HomeActivity extends Activity {
         if (nightChanged) AndroidAuto.setNightMode(this, t.night);
     }
 
-    /** The equaliser bars move while resumed on Home; the AA spinner runs whenever the card is visible. */
+    /** The equaliser bars and AA spinner pause cleanly while the 3D car stage owns the GPU. */
     private void updateEq() {
         boolean homeVisible = shown && screen == Screen.HOME && !auxCdOpen && !state.reverse && !cinemaOn
-                && !aaProjectionOn && !searchOpen() && !offlineMapOpen() && !aaPreviewOpen();
-        bento.setLive(homeVisible && resumed, !busy, homeVisible);
+                && !searchOpen() && !offlineMapOpen() && !aaPreviewOpen();
+        boolean live = homeVisible && !bentoTransitioning;
+        boolean calm = !busy;
+        bento.setLive(live && resumed, calm, live && calm, !carInteracting);
     }
 
     // ---- screens ------------------------------------------------------------------------------
@@ -1122,10 +1363,9 @@ public class HomeActivity extends Activity {
         boolean showVideo = homePrefs.getBoolean(SettingsSheetView.TAB_VIDEO, true);
         boolean showAux = homePrefs.getBoolean(SettingsSheetView.TAB_AUX, true);
 
-        rail.setVisibleTabs(true, showRadio, showMusic, showVideo);
+        rail.setVisibleTabs(showRadio, showMusic, showVideo);
         if (auxRailBtn != null) {
-            auxRailBtn.setVisibility(showAux ? View.VISIBLE : View.GONE);
-            if (showAux) Ui.move(auxRailBtn, 8, rail.nextAuxY(), 72, RailView.AUX_HEIGHT);
+            RailView.placeTab(auxRailBtn, showAux, rail.nextAuxY(), RailView.AUX_HEIGHT, shown);
         }
 
         if ((screen == Screen.RADIO && !showRadio)
@@ -1143,7 +1383,6 @@ public class HomeActivity extends Activity {
 
     private void openAuxCd(Boolean cdTab) {
         if (state.reverse) return;
-        if (aaProjectionOn) setAaProjection(false);
         if (auxCdOpen && screen == Screen.HOME && cdTab == null) {
             goHome();
             return;
@@ -1163,7 +1402,7 @@ public class HomeActivity extends Activity {
                 cinemaOn = false;
                 localMedia.pauseVideo();
             }
-            if (prev == Screen.SETTINGS) settings.blur();
+            if (prev == Screen.SETTINGS && settings != null) settings.blur();
             radio.setStreaming(false);
             localMedia.setPanelOpen(false);
         }
@@ -1177,71 +1416,71 @@ public class HomeActivity extends Activity {
         go(next, true);
     }
 
+    private final Runnable deferredSettingsRefresh = () -> {
+        if (destroyed || screen != Screen.SETTINGS || settings == null) return;
+        settings.refreshLink();
+        settings.refreshDevice();
+    };
+
     private void go(Screen next, boolean user) {
         if (next == screen && next != Screen.HOME) next = Screen.HOME;
         if (auxCdOpen) auxCdOpen = false;
         if (searchOpen()) searchOverlay.close();
-        if (next == Screen.AA) {
-            if (offlineMapOpen()) offlineMapView.close();
-            if (aaPreviewOpen()) closeAaPreview();
-            if (state.linked() && (aaClient == null || !aaClient.isBound())) {
-                if (aaClient != null) aaClient.bind();
-                if (AndroidAuto.open(this)) return;
-            }
-        }
         Screen prev = screen;
         screen = next;
+        ui.removeCallbacks(deferredSettingsRefresh);
+        if (deferredLoadList != null) {
+            ui.removeCallbacks(deferredLoadList);
+            deferredLoadList = null;
+        }
         if (prev == Screen.VIDEO && next != Screen.VIDEO && cinemaOn) {
             cinemaOn = false;
             localMedia.pauseVideo();
         }
-        if (prev == Screen.SETTINGS) settings.blur();
+        if (prev == Screen.SETTINGS && settings != null) settings.blur();
         if (next == Screen.SETTINGS) {
-            settings.refreshLink();
-            settings.refreshDevice();
+            ensureSettings();
+            // Defer IPC-heavy Wi-Fi / ADB / hardware reads until after the slide-in & rapid tab cycling settle.
+            ui.postDelayed(deferredSettingsRefresh, 420L);
         }
-        if (next == Screen.AA) {
-            if (state.linked()) {
-                preserveAudioUntilMs = 0L;
-                preserveRadioOnLink = false;
-                if (localMedia != null) localMedia.releaseForExternalAudio();
-                clearAutoErrorNow();
-                aaProjectionOn = aaClient != null && aaClient.isBound();
-            } else {
-                aaProjectionOn = false;
-                if (user && !waitingForAuto && !isAutoActivelyConnecting(state.link, state.aaStage)) {
-                    startAutoConnect();
-                }
-            }
-            CallOverlay.setAndroidAutoVisible(aaProjectionOn || aaUiOn);
-            if (aaProjectionOn && aaClient != null && aaSurfaceReady && aaSurface != null && !state.reverse) {
-                aaClient.attachSurface(aaSurface.getHolder().getSurface(),
-                        aaSurface.getWidth(), aaSurface.getHeight());
-                aaClient.setVideoFocus(true);
-            }
-        } else if (aaProjectionOn) {
-            aaProjectionOn = false;
-            CallOverlay.setAndroidAutoVisible(aaUiOn);
-            if (aaClient != null) aaClient.setVideoFocus(false);
+        if (prev != Screen.HOME && next == Screen.HOME && shown) {
+            bentoTransitioning = true;
+            ui.removeCallbacks(finishBentoTransition);
+            ui.postDelayed(finishBentoTransition, 300L);
         }
         syncRailSelection();
         radio.setStreaming(next == Screen.RADIO);
         localMedia.setPanelOpen(next == Screen.MUSIC || next == Screen.VIDEO);
         if (next == Screen.RADIO) {
             ensureRadio();
-            if (user && !isRadioPlaying()) radio.activateAudio();
             radioPanel.update(radio.state());
             radioPanel.setPlaying(isRadioPlaying());
+            refreshMcuSourceAsync();
         } else if (next == Screen.MUSIC || next == Screen.VIDEO) {
             ensureMedia();
             boolean video = next == Screen.VIDEO;
-            mediaPanel.open(video);
-            mediaPanel.update(localMedia.state());
-            loadList(video);
+            List<LocalMedia.Item> cached = video ? cachedVideoItems : cachedAudioItems;
+            boolean directModeSwitch = (prev == Screen.MUSIC || prev == Screen.VIDEO)
+                    && mediaPanel.getVisibility() == View.VISIBLE && mediaPanel.getAlpha() >= 0.99f;
+            mediaPanel.open(video, cached, localMedia.state(), directModeSwitch);
+            if (cached != null) {
+                long lastMs = video ? lastVideoListMs : lastAudioListMs;
+                boolean fresh = lastMs > 0L
+                        && (android.os.SystemClock.uptimeMillis() - lastMs) < MEDIA_LIST_FRESH_MS;
+                if (!fresh) {
+                    // Defer MediaStore Binder IPC well past panel animations and rapid tab switching.
+                    deferredLoadList = () -> {
+                        deferredLoadList = null;
+                        if (!destroyed && (screen == Screen.MUSIC || screen == Screen.VIDEO)) loadList(video);
+                    };
+                    ui.postDelayed(deferredLoadList, 750L);
+                }
+            } else {
+                loadList(video);
+            }
         } else if (next == Screen.APPS) {
+            ensureCatalogLoading(true);
             ensureApps();
-        } else if (next == Screen.AA) {
-            syncAaFrameStatus();
         }
         applyLayout();
         VolumeOverlay.follow();
@@ -1249,12 +1488,20 @@ public class HomeActivity extends Activity {
     }
 
     private void loadList(boolean video) {
-        new Thread(() -> {
+        ioExec.execute(() -> {
             List<LocalMedia.Item> items = localMedia.list(video ? "video" : "audio");
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            if (video) {
+                cachedVideoItems = items;
+                lastVideoListMs = nowMs;
+            } else {
+                cachedAudioItems = items;
+                lastAudioListMs = nowMs;
+            }
             ui.post(() -> {
                 if (!destroyed && mediaPanel != null) mediaPanel.setItems(video, items);
             });
-        }, "MediaList").start();
+        });
     }
 
     private void onMediaState(LocalMedia.State s) {
@@ -1279,29 +1526,72 @@ public class HomeActivity extends Activity {
     /** Everything on screen as it should be for the screen, the gear, and the video. */
     private void applyLayout() {
         boolean rev = state.reverse, cin = cinemaOn && !rev;
-        boolean aaScreen = screen == Screen.AA && !rev && !cin;
-        boolean aaVideo = aaScreen && aaProjectionOn;
-        // The rail slides out for the camera and for the film (stays visible for embedded AA)
+        // The rail slides out for the camera and for the film
         float railX = rev || cin ? -RAIL : 0f;
-        if (rail.getTranslationX() != railX) {
+        if (railTargetX != railX) {
+            railTargetX = railX;
             rail.animate().cancel();
             if (!shown) rail.setTranslationX(railX);
-            else rail.animate().translationX(railX).setDuration(300).setInterpolator(Ui.OUT).start();
-        }
-        if (auxRailBtn != null && auxRailBtn.getTranslationX() != railX) {
-            auxRailBtn.animate().cancel();
-            if (!shown) auxRailBtn.setTranslationX(railX);
-            else auxRailBtn.animate().translationX(railX).setDuration(300).setInterpolator(Ui.OUT).start();
+            else rail.animate().translationX(railX).setDuration(Ui.DUR_ENTER).setInterpolator(Ui.OUT).start();
         }
         reversePill.show(rev);
-        updateSpeedHudVisibility(false);
-        stageView.setFade(!rev);
-        // Panels: gone at once while the camera is up, smooth transitions between tabs including AA
-        boolean showAux = auxCdOpen && !rev && !cin && !aaScreen;
-        panel(radioPanel, screen == Screen.RADIO && !rev, rev);
-        panel(mediaPanel, (screen == Screen.MUSIC || screen == Screen.VIDEO) && !cin && !rev, rev || cin);
-        panel(auxCdPanel, showAux, rev || cin);
-        panel(appsPanel, screen == Screen.APPS && !rev, rev);
+        updateSpeedHudVisibility(!shown || cin);
+        stageView.setFade(true);
+        // Panels & columns animate smoothly out even as the full-screen reverse camera slides in
+        boolean snapHide = !shown;
+        boolean showAux = auxCdOpen && !rev && !cin;
+        View activePanel = activeOpaquePanel(rev, cin, showAux);
+        boolean wasHomeOccluded = homeOccluded;
+        View backdropPanel = null;
+        if (activePanel != null && !snapHide) {
+            View[] allPanels = {radioPanel, mediaPanel, auxCdPanel, appsPanel};
+            float bestAlpha = 0f;
+            for (View p : allPanels) {
+                if (p != null && p != activePanel && p.getVisibility() == View.VISIBLE) {
+                    float a = p.getAlpha();
+                    if (a >= 0.5f && (backdropPanel == null || a > bestAlpha)) {
+                        backdropPanel = p;
+                        bestAlpha = a;
+                    }
+                }
+            }
+            if (backdropPanel == null && homeOccluded) {
+                for (View p : allPanels) {
+                    if (p != null && p != activePanel && p.getVisibility() == View.VISIBLE) {
+                        float a = p.getAlpha();
+                        if (backdropPanel == null || a > bestAlpha) {
+                            backdropPanel = p;
+                            bestAlpha = a;
+                        }
+                    }
+                }
+            }
+        }
+        if (activePanel == null) {
+            homeOccluded = false;
+        }
+        if (activePanel != null && activePanel.getParent() == panelHost) {
+            activePanel.bringToFront();
+        }
+        final View targetPanel = activePanel;
+        Runnable onPanelOpaque = targetPanel == null ? null : () -> {
+            if (destroyed) return;
+            boolean curRev = state.reverse, curCin = cinemaOn && !curRev;
+            boolean curShowAux = auxCdOpen && !curRev && !curCin;
+            if (activeOpaquePanel(curRev, curCin, curShowAux) != targetPanel) return;
+            if (targetPanel.getVisibility() != View.VISIBLE) return;
+            hideInactivePanels(targetPanel);
+            occludeHomeViews();
+        };
+        boolean hideNonBackdropNow = snapHide || activePanel != null;
+        panel(radioPanel, activePanel == radioPanel, activePanel == radioPanel ? snapHide : hideNonBackdropNow,
+                backdropPanel == radioPanel, onPanelOpaque);
+        panel(mediaPanel, activePanel == mediaPanel, activePanel == mediaPanel ? snapHide : hideNonBackdropNow,
+                backdropPanel == mediaPanel, onPanelOpaque);
+        panel(auxCdPanel, activePanel == auxCdPanel, (activePanel == auxCdPanel ? snapHide : hideNonBackdropNow) || cin,
+                backdropPanel == auxCdPanel, onPanelOpaque);
+        panel(appsPanel, activePanel == appsPanel, activePanel == appsPanel ? snapHide : hideNonBackdropNow,
+                backdropPanel == appsPanel, onPanelOpaque);
         if (auxCdPanel != null) {
             if (resumed && showAux) {
                 auxCdPanel.controller().start();
@@ -1310,35 +1600,80 @@ public class HomeActivity extends Activity {
                 auxCdPanel.controller().stop();
             }
         }
-        slide(settings, screen == Screen.SETTINGS && !rev, 18f, rev);
-        slide(bento, screen != Screen.SETTINGS && !rev && !cin && !auxCdOpen && !aaScreen, -10f, rev || cin);
-        updateRouteHudVisibility(rev, cin, auxCdOpen || aaScreen);
-        if (aaContainer != null) {
-            aaContainer.setState(aaScreen, aaVideo, rev || !shown);
+        if (activePanel != null) {
+            // Keep visible home/settings column static behind an entering opaque panel (zero double-fade
+            // overdraw); occludeHomeViews() hides them cleanly once the panel reaches alpha == 1.
+            if (settings != null) {
+                if (!homeOccluded && !snapHide && settings.getVisibility() == View.VISIBLE && settings.getAlpha() >= 0.5f) {
+                    Ui.cancelAnim(settings);
+                    settings.setAlpha(1f);
+                    settings.setTranslationX(0f);
+                } else {
+                    slide(settings, false, 18f, true);
+                }
+            }
+            if (!homeOccluded && bento.getVisibility() == View.VISIBLE) {
+                Ui.cancelAnim(bento);
+                bento.setAlpha(1f);
+                bento.setTranslationX(0f);
+            } else if (!homeOccluded && bento.getVisibility() != View.VISIBLE) {
+                bentoTransitioning = false;
+                ui.removeCallbacks(finishBentoTransition);
+                slide(bento, false, -10f, true);
+            }
+        } else {
+            boolean showSettings = screen == Screen.SETTINGS && !rev;
+            boolean snapSettings = snapHide || (showSettings && wasHomeOccluded);
+            slide(settings, showSettings, 18f, snapSettings);
+            boolean showBento = screen == Screen.HOME && !rev && !cin && !auxCdOpen;
+            boolean snapBento = snapHide || cin || wasHomeOccluded;
+            Object bentoWas = bento.getTag();
+            boolean wasBentoShown = bentoWas instanceof Boolean ? (Boolean) bentoWas : bento.getVisibility() == View.VISIBLE;
+            if (showBento && !wasBentoShown && !snapBento) {
+                bentoTransitioning = true;
+                ui.removeCallbacks(finishBentoTransition);
+                ui.postDelayed(finishBentoTransition, 300L);
+            } else if (!showBento) {
+                bentoTransitioning = false;
+                ui.removeCallbacks(finishBentoTransition);
+            }
+            slide(bento, showBento, -10f, snapBento);
         }
-        if (aaClient != null && aaProjectionOn) {
-            aaClient.setVideoFocus(aaVideo && aaSurfaceReady);
-        }
+        updateRouteHudVisibility(rev, cin, auxCdOpen);
         if (cinema != null) {
             if (cin) cinema.open();
             else cinema.close();
         }
         syncVideoSurface();
         updateCover();
+        if (rev && aaPreviewOpen()) closeAaPreview();
         if (rev && offlineMapOpen()) offlineMapView.close();
         if (rev && searchOpen()) searchOverlay.close();
-        updateQuickBarVisibility(rev || cin);
-        updateResetCamVisibility(rev || cin);
-        stageView.setVisibility(cin || aaScreen || offlineMapOpen() ? View.INVISIBLE : View.VISIBLE);
+        boolean holdOverlayBehindPanel = activePanel != null && !snapHide && !homeOccluded;
+        if (holdOverlayBehindPanel) {
+            if (quickBar != null) quickBar.stopListeningPulse();
+        } else {
+            updateQuickBarVisibility(snapHide || cin || wasHomeOccluded);
+            updateResetCamVisibility(snapHide || cin || wasHomeOccluded);
+        }
+        boolean hideHomeBackdrop = cin || offlineMapOpen() || homeOccluded;
+        stageView.setVisibility(hideHomeBackdrop ? View.INVISIBLE : View.VISIBLE);
+        compass.setVisibility(hideHomeBackdrop ? View.INVISIBLE : View.VISIBLE);
         compass.setAlpha(compass.getAlpha());
         if (carStage != null) {
+            ui.removeCallbacks(deferredCarResume);
             if (resumed && carWanted()) {
-                carStage.resume();
-                if (pendingWakeArrival && !rev) {
-                    pendingWakeArrival = false;
-                    carStage.replayArrival();
+                if (carActive || !shown || pendingWakeArrival) {
+                    carActive = true;
+                    carStage.resume();
+                    scheduleWakeArrivalIfPending();
+                } else {
+                    // Let outgoing 936x600 panel & incoming Settings/Home column finish settling
+                    // before waking the Filament render thread on PowerVR GE8300.
+                    ui.postDelayed(deferredCarResume, 480L);
                 }
             } else {
+                carActive = false;
                 carStage.pause();
             }
         }
@@ -1349,12 +1684,13 @@ public class HomeActivity extends Activity {
     private void updateNav() {
         if (bento == null) return;
         NavFeed.NavInfo effective = debugNav != null ? debugNav : navInfo;
-        long pktMs = debugNav != null ? android.os.SystemClock.elapsedRealtime()
-                : (navFeed != null ? navFeed.lastNavPacketMs() : 0L);
-        if (carStage != null) carStage.setNav(effective, pktMs);
+        long pktMs = debugNav != null ? android.os.SystemClock.elapsedRealtime() : navPacketMs;
+        boolean navAllowed = debugNav != null || DriveOptions.shouldEnterDriveMode(effective, state.linked());
+        NavFeed.NavInfo shownNav = navAllowed ? effective : NavFeed.NavInfo.INACTIVE;
+        if (carStage != null) carStage.setNav(shownNav, pktMs);
         boolean rev = state.reverse, cin = cinemaOn && !rev;
         boolean show = effective != null && effective.active
-                && !rev && !cin && !auxCdOpen && !aaProjectionOn && !aaPreviewOpen()
+                && !rev && !cin && !auxCdOpen && !aaPreviewOpen()
                 && (screen == Screen.HOME || screen == Screen.SETTINGS);
         bento.setNav(show ? effective : null); // a page of the bottom right card, see BentoView.Pager
     }
@@ -1362,7 +1698,7 @@ public class HomeActivity extends Activity {
     private void updateSpeedHudVisibility(boolean immediate) {
         if (speedHud == null) return;
         boolean rev = state.reverse, cin = cinemaOn && !rev;
-        boolean showSpeed = drivingMode && !rev && !cin && !auxCdOpen && !aaProjectionOn && !aaPreviewOpen()
+        boolean showSpeed = drivingMode && !rev && !cin && !auxCdOpen && !aaPreviewOpen()
                 && (screen == Screen.HOME || screen == Screen.SETTINGS);
         speedHud.show(showSpeed, immediate || rev || cin);
     }
@@ -1372,7 +1708,7 @@ public class HomeActivity extends Activity {
         boolean rev = state.reverse, cin = cinemaOn && !rev;
         boolean anyVisible = quickBar.hasContent();
         boolean show = anyVisible && screen == Screen.HOME && !auxCdOpen && !rev && !cin
-                && !aaProjectionOn && !aaPreviewOpen()
+                && !aaPreviewOpen()
                 && !routeTestRunning && !offlineMapOpen() && !searchOpen();
         if (!immediate && show == quickBarShown) return;
         quickBarShown = show;
@@ -1390,40 +1726,27 @@ public class HomeActivity extends Activity {
         if (resetCamBtn == null) return;
         boolean rev = state.reverse, cin = cinemaOn && !rev;
         boolean show = cameraOverridden && screen == Screen.HOME && !auxCdOpen
-                && !rev && !cin && !aaProjectionOn && !aaPreviewOpen()
+                && !rev && !cin && !aaPreviewOpen()
                 && !offlineMapOpen() && !searchOpen();
         if (!immediate && show == resetCamShown) return;
         resetCamShown = show;
         if (immediate || !shown) {
-            resetCamBtn.animate().cancel();
+            Ui.cancelAnim(resetCamBtn);
             resetCamBtn.setAlpha(1f);
             resetCamBtn.setTranslationY(0f);
             resetCamBtn.setScaleX(1f);
             resetCamBtn.setScaleY(1f);
             resetCamBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        } else if (show) {
+            Ui.popIn(resetCamBtn, Ui.DUR_MEDIUM);
         } else {
-            resetCamBtn.animate().cancel();
-            if (show) {
-                if (resetCamBtn.getVisibility() != View.VISIBLE) {
-                    resetCamBtn.setAlpha(0f);
-                    resetCamBtn.setTranslationY(14f);
-                    resetCamBtn.setScaleX(0.92f);
-                    resetCamBtn.setScaleY(0.92f);
-                    resetCamBtn.setVisibility(View.VISIBLE);
-                }
-                resetCamBtn.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                        .setDuration(240).setInterpolator(Ui.OUT).withLayer().withEndAction(null).start();
-            } else if (resetCamBtn.getVisibility() == View.VISIBLE) {
-                resetCamBtn.animate().alpha(0f).translationY(10f).scaleX(0.94f).scaleY(0.94f)
-                        .setDuration(180).setInterpolator(Ui.IN).withLayer()
-                        .withEndAction(() -> resetCamBtn.setVisibility(View.GONE)).start();
-            }
+            Ui.popOut(resetCamBtn, Ui.DUR_EXIT);
         }
     }
 
     private final Runnable speedStaleTick = new Runnable() {
         @Override public void run() {
-            if (destroyed || !drivingMode || debugGps) return;
+            if (destroyed || (!drivingMode && !gpsMoving) || debugGps) return;
             long now = android.os.SystemClock.elapsedRealtime();
             if (source != null) source.checkSpeedStaleness(now);
             if (speedLimitLookup.getOverrideLimitKph() <= 0 && lastValidLimit.isKnown()) {
@@ -1435,26 +1758,9 @@ public class HomeActivity extends Activity {
 
     private void syncSpeedStaleTimer() {
         ui.removeCallbacks(speedStaleTick);
-        if (!destroyed && drivingMode && !debugGps && resumed) {
+        if (!destroyed && (drivingMode || gpsMoving) && !debugGps && resumed) {
             ui.postDelayed(speedStaleTick, 1000);
         }
-    }
-
-    private int lastHudSpeedKmh = -1;
-
-    private void updateSpeedFine(int speedKmh) {
-        lastHudSpeedKmh = speedKmh;
-        if (speedHud == null) return;
-        SpeedingFines fines = SpeedingFines.shared();
-        int limit = lastValidLimit != null && lastValidLimit.isKnown() ? lastValidLimit.limitKph : 0;
-        if (fines == null || !SpeedingFines.isEnabled(this) || limit <= 0 || speedKmh <= limit) {
-            speedHud.setFine(null);
-            return;
-        }
-        String override = SpeedingFines.countryOverride(this);
-        String localeCc = java.util.Locale.getDefault().getCountry();
-        SpeedingFines.Country country = fines.resolveCountry(lastGpsLat, lastGpsLon, override, localeCc);
-        speedHud.setFine(fines.lookup(country, limit, speedKmh));
     }
 
     private void updateSpeedLimit(SpeedLimitLookup.Query query, long nowElapsedMs) {
@@ -1476,7 +1782,6 @@ public class HomeActivity extends Activity {
         if (res != null && res.isKnown() && res.confidence == SpeedLimitLookup.Confidence.DEBUG) {
             lastValidLimit = res;
             speedHud.setLimit(res.limitKph);
-            updateSpeedFine(lastHudSpeedKmh);
             return;
         }
         boolean reliable = res != null && res.isKnown()
@@ -1488,7 +1793,6 @@ public class HomeActivity extends Activity {
             if (res.validUntilMs > 0L) holdUntil = Math.min(holdUntil, res.validUntilMs);
             lastValidLimit = new SpeedLimitLookup.Result(res.limitKph, res.confidence, res.source, holdUntil);
             speedHud.setLimit(res.limitKph);
-            updateSpeedFine(lastHudSpeedKmh);
             return;
         }
         if (lastValidLimit.isKnown()
@@ -1499,21 +1803,85 @@ public class HomeActivity extends Activity {
         }
         lastValidLimit = SpeedLimitLookup.Result.UNKNOWN;
         speedHud.setLimit(0);
-        updateSpeedFine(lastHudSpeedKmh);
     }
 
-    private void panel(View v, boolean show, boolean immediate) {
+    private View activeOpaquePanel(boolean rev, boolean cin, boolean showAux) {
+        if (rev || cin) return null;
+        if (showAux) return auxCdPanel;
+        if (screen == Screen.RADIO) return radioPanel;
+        if (screen == Screen.MUSIC || screen == Screen.VIDEO) return mediaPanel;
+        if (screen == Screen.APPS) return appsPanel;
+        return null;
+    }
+
+    private void occludeHomeViews() {
+        homeOccluded = true;
+        if (stageView != null) stageView.setVisibility(View.INVISIBLE);
+        if (compass != null) compass.setVisibility(View.INVISIBLE);
+        if (bento != null && bento.getVisibility() == View.VISIBLE) {
+            bento.setVisibility(View.INVISIBLE);
+        }
+        if (settings != null && settings.getVisibility() == View.VISIBLE) {
+            settings.setTag(false);
+            Ui.hideNow(settings);
+        }
+        if (quickBar != null && quickBar.getVisibility() == View.VISIBLE) {
+            quickBarShown = false;
+            Ui.hideNow(quickBar);
+        }
+        if (resetCamBtn != null && resetCamBtn.getVisibility() == View.VISIBLE) {
+            resetCamShown = false;
+            Ui.hideNow(resetCamBtn);
+        }
+    }
+
+    private void hideInactivePanels(View keep) {
+        View[] all = {radioPanel, mediaPanel, auxCdPanel, appsPanel};
+        for (View p : all) {
+            if (p != null && p != keep && p.getVisibility() != View.GONE) {
+                p.setTag(false);
+                Ui.hideNow(p);
+            }
+        }
+    }
+
+    private void panel(View v, boolean show, boolean immediate, boolean keepAsBackdrop, Runnable onOpaque) {
         if (v == null) return;
         Object was = v.getTag();
-        if (!immediate && was instanceof Boolean && (Boolean) was == show) return;
+        if (!immediate && was instanceof Boolean && (Boolean) was == show) {
+            if (!show && !keepAsBackdrop && v.getVisibility() == View.VISIBLE) {
+                Ui.hideNow(v);
+            }
+            return;
+        }
         v.setTag(show);
-        if (show) Ui.panelIn(v);
-        else if (immediate) Ui.hideNow(v);
-        else Ui.panelOut(v);
+        if (show) {
+            if (immediate) {
+                Ui.cancelAnim(v);
+                v.setAlpha(1f);
+                v.setScaleX(1f);
+                v.setScaleY(1f);
+                v.setTranslationY(0f);
+                v.setVisibility(View.VISIBLE);
+                if (onOpaque != null) onOpaque.run();
+            } else {
+                Ui.panelIn(v, onOpaque, null);
+            }
+        } else if (keepAsBackdrop) {
+            Ui.cancelAnim(v);
+            v.setAlpha(1f);
+            v.setTranslationY(0f);
+            v.setVisibility(View.VISIBLE);
+        } else if (immediate) {
+            Ui.hideNow(v);
+        } else {
+            Ui.panelOut(v);
+        }
     }
 
     /** A column that slides in from the side (or out again) while it fades. */
     private void slide(View v, boolean show, float from, boolean immediate) {
+        if (v == null) return;
         Object was = v.getTag();
         if (!immediate && was instanceof Boolean && (Boolean) was == show) return;
         if (was == null && show && v.getVisibility() == View.VISIBLE) { // never shown yet, drawn in place
@@ -1521,21 +1889,16 @@ public class HomeActivity extends Activity {
             return;
         }
         v.setTag(show);
-        v.animate().cancel();
         if (immediate) {
+            Ui.cancelAnim(v);
             v.setVisibility(show ? View.VISIBLE : View.GONE);
             v.setAlpha(1f);
             v.setTranslationX(0f);
+            v.setTranslationY(0f);
         } else if (show) {
-            if (v.getVisibility() != View.VISIBLE) {
-                v.setAlpha(0f);
-                v.setTranslationX(from);
-                v.setVisibility(View.VISIBLE);
-            }
-            v.animate().alpha(1f).translationX(0f).setDuration(280).setInterpolator(Ui.OUT).withLayer().withEndAction(null).start();
-        } else if (v.getVisibility() == View.VISIBLE) {
-            v.animate().alpha(0f).translationX(from < 0 ? from : from).setDuration(180).setInterpolator(Ui.IN).withLayer()
-                    .withEndAction(() -> v.setVisibility(View.GONE)).start();
+            Ui.slideIn(v, from, 0f, 280L);
+        } else {
+            Ui.slideOut(v, from, 0f, Ui.DUR_EXIT);
         }
     }
 
@@ -1574,18 +1937,17 @@ public class HomeActivity extends Activity {
 
     // ---- the camera ---------------------------------------------------------------------------
 
-    private void toggleCameraFull() {
-        if (!state.reverse) return;
-        cameraFull = !cameraFull;
-        syncCamera();
-    }
-
     private void syncCamera() {
-        if (cameraFull && state.reverse) reverseCamera.setRect(0, 0, W, H, true);
-        else reverseCamera.setRect(CAM_L, CAM_T, CAM_W, CAM_H, false);
+        reverseCamera.ensureFullScreen();
         if (carStage != null) {
-            if (resumed && carWanted()) carStage.resume();
-            else carStage.pause();
+            ui.removeCallbacks(deferredCarResume);
+            if (resumed && carWanted()) {
+                carActive = true;
+                carStage.resume();
+            } else {
+                carActive = false;
+                carStage.pause();
+            }
         }
     }
 
@@ -1608,6 +1970,7 @@ public class HomeActivity extends Activity {
         if ("softap".equals(stage)) return "Starting hotspot\u2026";
         if ("tcp_wait".equals(stage)) return "Waiting for phone Wi-Fi\u2026";
         if ("tls".equals(stage)) return "Handshaking\u2026";
+        if ("phone_locked".equals(stage)) return "Unlock phone to connect";
         return fallback;
     }
 
@@ -1615,6 +1978,7 @@ public class HomeActivity extends Activity {
         if ("softap_failed".equals(err)) return "Hotspot failed \u00b7 Tap retry";
         if ("tcp_timeout".equals(err)) return "Phone didn\u2019t join Wi-Fi \u00b7 Tap retry";
         if ("session_failed".equals(err)) return "Session interrupted \u00b7 Tap retry";
+        if ("Unlock phone to connect".equals(err)) return "Unlock phone to connect";
         return "";
     }
 
@@ -1622,7 +1986,6 @@ public class HomeActivity extends Activity {
         autoFailAction = AutoFailAction.NONE;
         autoCardError = "";
         if (!destroyed && bento != null) bento.setAutoError(null);
-        if (!destroyed) syncAaFrameStatus();
     };
 
     private void clearAutoErrorNow() {
@@ -1630,7 +1993,6 @@ public class HomeActivity extends Activity {
         autoFailAction = AutoFailAction.NONE;
         autoCardError = "";
         if (bento != null) bento.setAutoError(null);
-        syncAaFrameStatus();
     }
 
     private void showAutoError(String cardMessage, String toastMessage, AutoFailAction action) {
@@ -1638,7 +2000,6 @@ public class HomeActivity extends Activity {
         autoFailAction = action;
         autoCardError = cardMessage == null ? "" : cardMessage;
         if (bento != null) bento.setAutoError(cardMessage);
-        syncAaFrameStatus();
         ui.removeCallbacks(clearAutoError);
         ui.postDelayed(clearAutoError, AUTO_ERROR_MS);
         if (toastMessage != null) toast(toastMessage);
@@ -1678,7 +2039,6 @@ public class HomeActivity extends Activity {
                 ? aaStageLabel(state.aaStage, "Connecting phone\u2026")
                 : "Waiting for phone\u2026";
         bento.setLaunching(true, label);
-        syncAaFrameStatus();
     };
 
     private final Runnable cancelAutoWait = new Runnable() {
@@ -1693,7 +2053,6 @@ public class HomeActivity extends Activity {
             if (shouldDeferAutoTimeout(state.link, state.aaStage, elapsed, AUTO_MAX_CONNECT_MS)) {
                 // Handshake is actively advancing (bt_waking -> softap -> tcp_wait -> tls): keep waiting silently
                 ui.postDelayed(this, AUTO_CONNECT_POLL_MS);
-                syncAaFrameStatus();
                 return;
             }
             waitingForAuto = false;
@@ -1702,7 +2061,6 @@ public class HomeActivity extends Activity {
             if (!isAutoActivelyConnecting(state.link, state.aaStage)) {
                 reportAutoConnectFailure(true);
             }
-            syncAaFrameStatus();
         }
     };
 
@@ -1729,41 +2087,6 @@ public class HomeActivity extends Activity {
         ui.removeCallbacks(cancelAutoWait);
         ui.removeCallbacks(autoStageWait);
         if (bento != null) bento.setLaunching(false);
-        syncAaFrameStatus();
-    }
-
-    private void onAaFrameAction() {
-        if (state.linked()) {
-            openAndroidAuto();
-        } else if (waitingForAuto || isAutoActivelyConnecting(state.link, state.aaStage)) {
-            cancelAutoConnectWait();
-            if (isAutoActivelyConnecting(state.link, state.aaStage)) {
-                AndroidAuto.disconnect(this, false);
-            }
-        } else {
-            startAutoConnect();
-        }
-    }
-
-    private void syncAaFrameStatus() {
-        if (aaContainer == null || state == null) return;
-        boolean connecting = waitingForAuto || isAutoActivelyConnecting(state.link, state.aaStage);
-        String subtitle;
-        boolean isError = false;
-        if (connecting) {
-            subtitle = aaStageLabel(state.aaStage,
-                    AndroidAuto.CONNECTING.equals(state.link) ? "Connecting phone\u2026" : "Waiting for phone\u2026");
-        } else if (!autoCardError.isEmpty()) {
-            subtitle = autoCardError;
-            isError = true;
-        } else if (!state.aaError.isEmpty()) {
-            subtitle = aaErrorLabel(state.aaError);
-            isError = !subtitle.isEmpty();
-        } else {
-            subtitle = "Connect your phone to project Android Auto";
-        }
-        String actionLabel = connecting ? "Cancel" : (isError ? "Retry" : "Connect");
-        aaContainer.setStatus(subtitle, actionLabel, connecting, isError);
     }
 
     private void startAutoConnect() {
@@ -1776,7 +2099,6 @@ public class HomeActivity extends Activity {
         autoConnectStartedMs = android.os.SystemClock.uptimeMillis();
         boolean active = isAutoActivelyConnecting(state.link, state.aaStage);
         bento.setLaunching(true, active ? aaStageLabel(state.aaStage, "Connecting phone\u2026") : "Connecting\u2026");
-        syncAaFrameStatus();
         AndroidAuto.connect(this, state);
         ui.removeCallbacks(autoStageWait);
         ui.postDelayed(autoStageWait, AUTO_STAGE_MS);
@@ -1784,61 +2106,34 @@ public class HomeActivity extends Activity {
         ui.postDelayed(cancelAutoWait, active ? AUTO_STAGE_EXTEND_MS : AUTO_WAIT_MS);
     }
 
-    /** Opens the Android Auto projection screen (embedded in Screen.AA when bound, else fallback activity). */
+    private final Runnable clearOpeningAuto = () -> {
+        if (!destroyed && !waitingForAuto && bento != null) bento.setLaunching(false);
+    };
+
+    /** Opens the full-screen Android Auto projection activity. */
     private void openAndroidAuto() {
+        if (state.reverse || destroyed) return;
         if (!state.linked()) {
             startAutoConnect();
             return;
         }
-        preserveAudioUntilMs = 0L;
-        preserveRadioOnLink = false;
-        if (localMedia != null) localMedia.releaseForExternalAudio();
-        clearAutoErrorNow();
-        if (aaClient != null && aaClient.isBound()) {
-            if (screen != Screen.AA) go(Screen.AA, false);
-            else setAaProjection(true);
-            return;
+        boolean activeListening = isRadioPlaying()
+                || (localMedia != null && localMedia.state().playing)
+                || (state.media != null && state.media.playing && !AndroidAuto.PACKAGE.equals(state.media.source));
+        if (!activeListening) {
+            preserveAudioUntilMs = 0L;
+            preserveRadioOnLink = false;
+            if (localMedia != null) localMedia.releaseForExternalAudio();
         }
+        clearAutoErrorNow();
         bento.setLaunching(true, "Opening Android Auto\u2026");
+        ui.removeCallbacks(clearOpeningAuto);
         if (!AndroidAuto.open(this)) {
             bento.setLaunching(false);
             showAutoError("AA receiver not installed", "Android Auto receiver is not installed", AutoFailAction.NONE);
-        }
-    }
-
-    private void setAaProjection(boolean on) {
-        if (aaProjectionOn == on) return;
-        aaProjectionOn = on;
-        CallOverlay.setAndroidAutoVisible(aaProjectionOn || aaUiOn);
-        if (on) {
-            if (aaPreviewOpen()) closeAaPreview();
-            if (searchOpen()) searchOverlay.close();
-            if (offlineMapOpen()) offlineMapView.close();
-            if (cinemaOn) {
-                cinemaOn = false;
-                localMedia.pauseVideo();
-            }
-            auxCdOpen = false;
-            if (screen != Screen.AA) {
-                if (screen == Screen.SETTINGS) settings.blur();
-                screen = Screen.AA;
-                radio.setStreaming(false);
-                localMedia.setPanelOpen(false);
-                syncRailSelection();
-            }
-            if (aaClient != null && aaSurfaceReady && aaSurface != null && !state.reverse) {
-                aaClient.attachSurface(aaSurface.getHolder().getSurface(),
-                        aaSurface.getWidth(), aaSurface.getHeight());
-                aaClient.setVideoFocus(true);
-            }
         } else {
-            if (aaClient != null) aaClient.setVideoFocus(false);
+            ui.postDelayed(clearOpeningAuto, 4000L);
         }
-        syncAaFrameStatus();
-        applyLayout();
-        updateEq();
-        VolumeOverlay.follow();
-        CallOverlay.follow();
     }
 
     /** Disconnects the active Android Auto session. */
@@ -1846,10 +2141,10 @@ public class HomeActivity extends Activity {
         waitingForAuto = false;
         ui.removeCallbacks(cancelAutoWait);
         ui.removeCallbacks(autoStageWait);
+        ui.removeCallbacks(clearOpeningAuto);
         clearAutoErrorNow();
         bento.setLaunching(false);
-        if (screen == Screen.AA || aaProjectionOn) go(Screen.HOME, false);
-        settings.setDisconnecting(true);
+        if (settings != null) settings.setDisconnecting(true);
         if (aaClient != null && aaClient.isBound()) aaClient.disconnect(true);
         AndroidAuto.disconnect(this);
         if (navFeed != null) navFeed.clear();
@@ -1866,7 +2161,6 @@ public class HomeActivity extends Activity {
 
     private void openAaPreview() {
         if (state.reverse) return;
-        if (screen == Screen.AA || aaProjectionOn) go(Screen.HOME, false);
         if (searchOpen()) searchOverlay.close();
         if (offlineMapOpen()) offlineMapView.close();
         if (aaPreviewOverlay == null) {
@@ -1878,8 +2172,7 @@ public class HomeActivity extends Activity {
                             | state.setAaFps(fps);
                     if (changed != 0) {
                         aaPreviewChanged = true;
-                        settings.bind(state);
-                        if (aaContainer != null) aaContainer.setVideoResolution(state.aaRes);
+                        if (settings != null) settings.bind(state);
                         AndroidAuto.sendConfig(HomeActivity.this, state.aaDensity, state.aaDockRight, state.aaRes, state.aaFps);
                     }
                 }
@@ -1896,34 +2189,14 @@ public class HomeActivity extends Activity {
         aaPreviewOverlay.setOpenState(true);
         aaPreviewOverlay.bringToFront();
         if (toast != null) toast.bringToFront();
-        aaPreviewOverlay.animate().cancel();
-        aaPreviewOverlay.setAlpha(0f);
-        aaPreviewOverlay.setVisibility(View.VISIBLE);
-        aaPreviewOverlay.animate()
-                .alpha(1f)
-                .setDuration(180L)
-                .setInterpolator(Ui.OUT)
-                .withLayer()
-                .withEndAction(null)
-                .start();
+        Ui.fade(aaPreviewOverlay, true, Ui.DUR_EXIT);
         applyLayout();
     }
 
     private void closeAaPreview() {
         if (aaPreviewOverlay == null || !aaPreviewOverlay.isOpen()) return;
         aaPreviewOverlay.setOpenState(false);
-        aaPreviewOverlay.animate().cancel();
-        aaPreviewOverlay.animate()
-                .alpha(0f)
-                .setDuration(150L)
-                .setInterpolator(Ui.IN)
-                .withLayer()
-                .withEndAction(() -> {
-                    if (aaPreviewOverlay != null && !aaPreviewOverlay.isOpen()) {
-                        aaPreviewOverlay.setVisibility(View.GONE);
-                    }
-                })
-                .start();
+        Ui.fade(aaPreviewOverlay, false, Ui.DUR_FAST);
         applyLayout();
         if (aaPreviewChanged) {
             if (state.linked()) {
@@ -2011,16 +2284,13 @@ public class HomeActivity extends Activity {
         return "";
     }
 
-    private final Runnable hideToast = () -> Ui.fade(toast, false, 200);
+    private final Runnable hideToast = () -> Ui.popOut(toast, Ui.DUR_EXIT);
 
     private void toast(String text) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(theme.ink);
-        bg.setCornerRadius(40);
-        toast.setBackground(bg);
+        toastBg.setColor(theme.ink);
         toast.setTextColor(theme.bg);
         toast.setText(text);
-        Ui.fade(toast, true, 150);
+        Ui.popIn(toast, Ui.DUR_EXIT);
         ui.removeCallbacks(hideToast);
         ui.postDelayed(hideToast, 2500);
     }
@@ -2059,9 +2329,80 @@ public class HomeActivity extends Activity {
         triggerWakeArrival(true);
     }
 
-    private void triggerWakeArrival(boolean forceHomeOverLinkedAa) {
+    private final Runnable hwReapplyTask = () -> {
+        if (destroyed) return;
+        ioExec.execute(() -> {
+            if (destroyed) return;
+            HeadUnitSettings.reapplyLedColor(HomeActivity.this);
+            HeadUnitSettings.reapplyAntennaPower(HomeActivity.this);
+        });
+    };
+
+    /** Deduplicates and optionally defers vendor LED/antenna reapply calls off critical wake/resume frames. */
+    private void reapplyHardwareSettings(boolean defer) {
         long now = android.os.SystemClock.uptimeMillis();
-        if (now - lastWake < 3000) return;
+        if (now - lastHwReapplyMs < 2500L) return;
+        lastHwReapplyMs = now;
+        ui.removeCallbacks(hwReapplyTask);
+        if (defer) ui.postDelayed(hwReapplyTask, 350L);
+        else hwReapplyTask.run();
+    }
+
+    private void prebuildWakeMoveAsync() {
+        if (prebuiltWakeMove != null || prebuildingWakeMove || destroyed) return;
+        prebuildingWakeMove = true;
+        ioExec.execute(() -> {
+            try {
+                prebuiltWakeMove = CarArrivals.build(CarArrivals.pickMove(getApplicationContext()));
+            } finally {
+                prebuildingWakeMove = false;
+            }
+        });
+    }
+
+    private final Runnable wakeArrivalTask = () -> {
+        if (destroyed || !pendingWakeArrival || carStage == null || !resumed || state.reverse || !carWanted()) return;
+        pendingWakeArrival = false;
+        CarArrivals.Move ready = prebuiltWakeMove;
+        prebuiltWakeMove = null;
+        carStage.replayArrival(ready);
+    };
+
+    /**
+     * Schedules the wake-from-sleep 3D arrival cleanly after backlight/resume/surface settle so it
+     * never collides with the broadcast storm or SurfaceFlinger recreation.
+     */
+    private void scheduleWakeArrivalIfPending() {
+        if (!pendingWakeArrival || destroyed || carStage == null || !resumed || state.reverse || !carWanted()) return;
+        prebuildWakeMoveAsync();
+        ui.removeCallbacks(wakeArrivalTask);
+        long sinceWake = android.os.SystemClock.elapsedRealtime() - lastWake;
+        // Wait for LCD backlight & resume frame settle (~520 ms after wake, at least 140 ms after resume).
+        long delay = Math.max(140L, 520L - Math.max(0L, sinceWake));
+        ui.postDelayed(wakeArrivalTask, delay);
+    }
+
+    private final Runnable deferredWakeServices = () -> {
+        if (destroyed) return;
+        if (state.autoConnect) {
+            AndroidAuto.wake(HomeActivity.this, state);
+        } else {
+            AndroidAuto.setAutoConnect(this, false);
+            AndroidAuto.sendConfig(this, state.aaDensity, state.aaDockRight, state.aaRes, state.aaFps);
+            if (state.link.isEmpty() || state.link.equals(AndroidAuto.CONNECTING)) {
+                AndroidAuto.disconnect(HomeActivity.this, false);
+            }
+        }
+        if (localMedia != null && state.link.isEmpty()) {
+            ioExec.execute(() -> {
+                if (!destroyed && localMedia != null && state.link.isEmpty()) localMedia.resumeIfLocal();
+            });
+        }
+    };
+
+    private void triggerWakeArrival(boolean forceHomeOverLinkedAa) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (sleptAtElapsed == 0L && now - lastWake < 3000) return;
         lastWake = now;
         sleptAtElapsed = 0L;
         userLeftSinceWake = false;
@@ -2087,22 +2428,13 @@ public class HomeActivity extends Activity {
             }, 900L);
         }
         pendingWakeArrival = true;
-        if (carStage != null && resumed && !state.reverse) {
-            pendingWakeArrival = false;
-            // Delay slightly so the head unit's LCD backlight is actually lit before the 206 drives in
-            ui.postDelayed(() -> {
-                if (!destroyed && carStage != null && resumed && !state.reverse) carStage.replayArrival();
-            }, 600L);
-        }
-        if (localMedia != null && state.link.isEmpty()) localMedia.resumeIfLocal();
-        if (state.autoConnect) AndroidAuto.wake(HomeActivity.this, state);
-        else {
-            AndroidAuto.setAutoConnect(this, false);
-            AndroidAuto.sendConfig(this, state.aaDensity, state.aaDockRight, state.aaRes, state.aaFps);
-            if (state.link.isEmpty() || state.link.equals(AndroidAuto.CONNECTING)) AndroidAuto.disconnect(HomeActivity.this, false);
-        }
-        HeadUnitSettings.reapplyLedColor(this);
-        HeadUnitSettings.reapplyAntennaPower(this);
+        prebuildWakeMoveAsync();
+        scheduleWakeArrivalIfPending();
+        // Defer AA foreground-service wake, media resume IPC, and vendor LED/antenna calls off the
+        // critical wake frame so the 3D entrance animation starts with zero main-thread contention.
+        ui.removeCallbacks(deferredWakeServices);
+        ui.postDelayed(deferredWakeServices, 260L);
+        reapplyHardwareSettings(true);
         tick();
     }
 
@@ -2146,7 +2478,7 @@ public class HomeActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) {
+        if (focus && root != null) {
             root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
@@ -2157,7 +2489,8 @@ public class HomeActivity extends Activity {
         super.onStart();
         shown = visible = wasShown = true;
         aaUiOn = false;
-        CallOverlay.setAndroidAutoVisible(aaProjectionOn);
+        CallOverlay.setAndroidAutoVisible(false);
+        ui.removeCallbacks(clearOpeningAuto);
         if (!waitingForAuto) bento.setLaunching(false);
         source.setVisible(true);
         updateEq();
@@ -2174,6 +2507,7 @@ public class HomeActivity extends Activity {
 
     @Override protected void onStop() {
         shown = visible = false;
+        ui.removeCallbacks(clearOpeningAuto);
         if (quickBar != null) quickBar.stopListeningPulse();
         source.setVisible(false);
         if (!state.reverse) go(Screen.HOME, false);
@@ -2188,21 +2522,28 @@ public class HomeActivity extends Activity {
         resumed = true;
         if (reverseFinishedBeforeResume) {
             reverseFinishedBeforeResume = false;
-            moveTaskToBack(true);
+            if (state.reverse) reverseReturn = true;
+            else moveTaskToBack(true);
         }
-        if (carStage != null && carWanted()) carStage.resume();
+        if (carStage != null && carWanted()) {
+            ui.removeCallbacks(deferredCarResume);
+            carActive = true;
+            carStage.resume();
+        }
         reverseCamera.resume();
         if (auxCdPanel != null && auxCdOpen && !state.reverse) {
             auxCdPanel.controller().start();
             auxCdPanel.refresh();
         }
-        HeadUnitSettings.reapplyLedColor(this);
-        HeadUnitSettings.reapplyAntennaPower(this);
-        source.replay();
-        if (aaProjectionOn && aaSurfaceReady && aaSurface != null && !state.reverse && aaClient != null) {
-            aaClient.attachSurface(aaSurface.getHolder().getSurface(), aaSurface.getWidth(), aaSurface.getHeight());
-            aaClient.setVideoFocus(true);
+        if (sleptAtElapsed > 0L) {
+            triggerWakeArrival(false);
+        } else {
+            checkDeepSleepWake();
         }
+        scheduleWakeArrivalIfPending();
+        reapplyHardwareSettings(true);
+        source.replay();
+        refreshMcuSourceAsync();
         updateEq();
         syncSpeedStaleTimer();
     }
@@ -2214,8 +2555,11 @@ public class HomeActivity extends Activity {
         if (auxCdPanel != null) auxCdPanel.controller().stop();
         reverseCamera.pause();
         resumed = false;
-        if (aaProjectionOn && aaClient != null) aaClient.setVideoFocus(false);
-        if (carStage != null) carStage.pause();
+        ui.removeCallbacks(deferredCarResume);
+        if (carStage != null) {
+            carActive = false;
+            carStage.pause();
+        }
         updateEq();
         syncSpeedStaleTimer();
         super.onPause();
@@ -2248,6 +2592,7 @@ public class HomeActivity extends Activity {
         if (carStage != null) carStage.destroy();
         if (reverseCamera != null) reverseCamera.destroy();
         speedLimitExec.shutdownNow();
+        ioExec.shutdownNow();
         if (offlineSpeedLookup != null) offlineSpeedLookup.close();
         if (current == this) current = null;
         super.onDestroy();
@@ -2260,10 +2605,6 @@ public class HomeActivity extends Activity {
 
     @Override public void onBackPressed() {
         reverseReturn = false;
-        if (screen == Screen.AA || aaProjectionOn) {
-            goHome();
-            return;
-        }
         if (aaPreviewOpen()) {
             closeAaPreview();
             return;
@@ -2281,10 +2622,6 @@ public class HomeActivity extends Activity {
 
     private void goHome() {
         go(Screen.HOME, false);
-        if (cameraFull) {
-            cameraFull = false;
-            syncCamera();
-        }
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -2296,6 +2633,11 @@ public class HomeActivity extends Activity {
         String open = intent.getStringExtra("open"); // a stalk button (StalkKeys)
         if (open != null) {
             openFromStalk(open);
+            return;
+        }
+        if (intent.getBooleanExtra(WakeReceiver.EXTRA_WAKE_LAUNCH, false)) {
+            reverseReturn = false;
+            triggerWakeArrival(true);
             return;
         }
         if (!intent.getBooleanExtra(REVERSE_LAUNCH, false)) {
@@ -2353,6 +2695,10 @@ public class HomeActivity extends Activity {
     }
 
     private void toggleDrive(int option, String name) {
+        if (option != DriveOptions.VISUALIZER && option != DriveOptions.AA_NAV && !DriveOptions.isAaNavEnabled()) {
+            toast("Enable AA navigation in Settings");
+            return;
+        }
         boolean on = !DriveOptions.get(option);
         DriveOptions.set(option, on);
         if (settings != null) settings.refreshDrive();
@@ -2366,7 +2712,7 @@ public class HomeActivity extends Activity {
      */
     static boolean stalkQuiet(String what) {
         HomeActivity h = current;
-        if (h == null || h.state == null || h.radio == null || h.settings == null || h.toast == null) return false;
+        if (h == null || h.state == null || h.radio == null || h.bento == null || h.toast == null) return false;
         if (!what.startsWith("toggle_") && !what.startsWith("radio_seek_")) return false;
         return h.stalkAction(what);
     }
@@ -2477,7 +2823,6 @@ public class HomeActivity extends Activity {
                     : (f.speed * 3.6f >= 68f ? 80 : 60);
             lastValidLimit = new SpeedLimitLookup.Result(simLimit, SpeedLimitLookup.Confidence.DEBUG, "test", now + 5000L);
             speedHud.setLimit(simLimit);
-            updateSpeedFine(corpusKmh);
         }
         debugNav = buildSimNav(routeReplay.sim, d, routeSimSeconds, routeTestName);
         updateNav();
@@ -2528,17 +2873,35 @@ public class HomeActivity extends Activity {
         if (routeHudHidden == hidden) return;
         routeHudHidden = hidden;
         boolean rev = state.reverse, cin = cinemaOn && !rev;
-        updateRouteHudVisibility(rev, cin, auxCdOpen || screen == Screen.AA);
+        updateRouteHudVisibility(rev, cin, auxCdOpen);
     }
 
     private void updateRouteHudVisibility(boolean rev, boolean cin, boolean auxCdOpen) {
         boolean active = routeTestRunning && !rev && !cin && !auxCdOpen
                 && (screen == Screen.HOME || screen == Screen.SETTINGS);
+        boolean showBar = active && !routeHudHidden;
+        boolean showBtn = active && routeHudHidden;
         if (routeHud != null) {
-            routeHud.setVisibility(active && !routeHudHidden ? View.VISIBLE : View.GONE);
+            if (rev || cin || !shown) {
+                Ui.cancelAnim(routeHud);
+                routeHud.setAlpha(1f);
+                routeHud.setVisibility(showBar ? View.VISIBLE : View.GONE);
+            } else if (showBar) {
+                Ui.popIn(routeHud, Ui.DUR_MEDIUM);
+            } else {
+                Ui.popOut(routeHud, Ui.DUR_FAST);
+            }
         }
         if (routeHudShowBtn != null) {
-            routeHudShowBtn.setVisibility(active && routeHudHidden ? View.VISIBLE : View.GONE);
+            if (rev || cin || !shown) {
+                Ui.cancelAnim(routeHudShowBtn);
+                routeHudShowBtn.setAlpha(1f);
+                routeHudShowBtn.setVisibility(showBtn ? View.VISIBLE : View.GONE);
+            } else if (showBtn) {
+                Ui.popIn(routeHudShowBtn, Ui.DUR_MEDIUM);
+            } else {
+                Ui.popOut(routeHudShowBtn, Ui.DUR_FAST);
+            }
         }
     }
 
@@ -2638,7 +3001,6 @@ public class HomeActivity extends Activity {
         debugGps = false;
         lastValidLimit = SpeedLimitLookup.Result.UNKNOWN;
         if (speedHud != null) speedHud.setLimit(0);
-        updateSpeedFine(-1);
         syncSpeedStaleTimer();
         debugNav = null;
         carStage.onEvent("speed", "0");
@@ -3248,6 +3610,8 @@ public class HomeActivity extends Activity {
         private final QuickBtn[] slotBtns = new QuickBtn[MAX_APPS];
         private final Shortcut[] bound = new Shortcut[MAX_APPS];
         private final Map<String, Bitmap> fallbackIcons = new HashMap<>();
+        private final java.util.Set<String> fallbackLoading = new java.util.HashSet<>();
+        private final java.util.concurrent.ExecutorService iconExec;
         private final List<BurstParticle> burstParticles = new ArrayList<>();
         private final Paint burstPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF burstRect = new RectF();
@@ -3256,8 +3620,9 @@ public class HomeActivity extends Activity {
         private Theme theme = Theme.DAY;
         private boolean aaConnected, stateInitialized;
 
-        StageQuickBar(Context c, Listener listener) {
+        StageQuickBar(Context c, java.util.concurrent.ExecutorService iconExec, Listener listener) {
             super(c);
+            this.iconExec = iconExec;
             setClipChildren(false);
             setClipToPadding(false);
             setClickable(false);
@@ -3404,11 +3769,11 @@ public class HomeActivity extends Activity {
         }
 
         void triggerListening() {
-            if (aaConnected) micBtn.triggerListening();
+            micBtn.triggerListening();
         }
 
         void setLiveMic(boolean active, float level) {
-            if (active && aaConnected) {
+            if (active) {
                 if (!micBtn.listening) micBtn.triggerListening();
                 float s = 1f + Math.max(0f, Math.min(1f, level)) * 0.16f;
                 micBtn.setScaleX(s);
@@ -3443,7 +3808,7 @@ public class HomeActivity extends Activity {
                         btn.animate().cancel();
                         if (animate) {
                             btn.animate().alpha(0f).scaleX(0.45f).scaleY(0.45f).setDuration(110)
-                                    .setInterpolator(Ui.IN)
+                                    .setInterpolator(Ui.IN).withLayer()
                                     .withEndAction(() -> {
                                         if (bound[slotIdx] == null) {
                                             btn.setVisibility(GONE);
@@ -3484,7 +3849,7 @@ public class HomeActivity extends Activity {
                     btn.setVisibility(VISIBLE);
                     if (animate) {
                         btn.setAlpha(0f);
-                        btn.animate().alpha(1f).setDuration(200).setInterpolator(Ui.OUT).withEndAction(null).start();
+                        btn.animate().alpha(1f).setDuration(200).setInterpolator(Ui.OUT).withLayer().withEndAction(null).start();
                     } else {
                         btn.setAlpha(1f);
                     }
@@ -3492,7 +3857,7 @@ public class HomeActivity extends Activity {
                     if (Math.abs(btn.getTranslationX() - targetShift) > 0.5f) {
                         btn.animate().cancel();
                         btn.animate().translationX(targetShift).alpha(1f).setDuration(240)
-                                .setInterpolator(Ui.OUT).withEndAction(null).start();
+                                .setInterpolator(Ui.OUT).withLayer().withEndAction(null).start();
                     }
                 } else {
                     btn.animate().cancel();
@@ -3526,14 +3891,14 @@ public class HomeActivity extends Activity {
                 }
                 micBtn.setTintColor(theme.accent);
                 micBtn.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                        .setStartDelay(40).setDuration(240).setInterpolator(Ui.POP)
+                        .setStartDelay(40).setDuration(240).setInterpolator(Ui.POP).withLayer()
                         .withEndAction(null).start();
             } else {
                 micBtn.stopListeningPulse();
                 micBtn.setTintColor(theme.ink2);
                 if (micBtn.getVisibility() == VISIBLE) {
                     micBtn.animate().alpha(0f).scaleX(0.72f).scaleY(0.72f)
-                            .setStartDelay(0).setDuration(180).setInterpolator(Ui.IN)
+                            .setStartDelay(0).setDuration(180).setInterpolator(Ui.IN).withLayer()
                             .withEndAction(() -> {
                                 if (!aaConnected) micBtn.setVisibility(GONE);
                             }).start();
@@ -3545,22 +3910,42 @@ public class HomeActivity extends Activity {
             if (pkg == null || pkg.isEmpty()) return null;
             Bitmap cached = fallbackIcons.get(pkg);
             if (cached != null) return cached;
-            try {
-                Drawable d = getContext().getPackageManager().getApplicationIcon(pkg);
-                int size = AppCatalog.ICON;
-                Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-                Bitmap square = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-                d.setBounds(0, 0, size, size);
-                d.draw(new Canvas(square));
-                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-                p.setShader(new BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-                new Canvas(out).drawRoundRect(new RectF(0, 0, size, size), AppCatalog.CORNER, AppCatalog.CORNER, p);
-                square.recycle();
-                fallbackIcons.put(pkg, out);
-                return out;
-            } catch (PackageManager.NameNotFoundException | RuntimeException e) {
-                return null;
-            }
+            if (!fallbackLoading.add(pkg)) return null;
+            final Context appCtx = getContext().getApplicationContext();
+            iconExec.execute(() -> {
+                Bitmap decoded = null;
+                try {
+                    Drawable d = appCtx.getPackageManager().getApplicationIcon(pkg);
+                    int size = AppCatalog.ICON;
+                    Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                    Bitmap square = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                    d.setBounds(0, 0, size, size);
+                    d.draw(new Canvas(square));
+                    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                    p.setShader(new BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+                    new Canvas(out).drawRoundRect(new RectF(0, 0, size, size), AppCatalog.CORNER, AppCatalog.CORNER, p);
+                    square.recycle();
+                    decoded = out;
+                } catch (PackageManager.NameNotFoundException | RuntimeException ignored) { }
+                final Bitmap ready = decoded;
+                post(() -> {
+                    fallbackLoading.remove(pkg);
+                    if (!isAttachedToWindow()) {
+                        if (ready != null && !ready.isRecycled()) ready.recycle();
+                        return;
+                    }
+                    if (ready != null) {
+                        fallbackIcons.put(pkg, ready);
+                        for (int i = 0; i < MAX_APPS; i++) {
+                            Shortcut s = bound[i];
+                            if (s != null && s.aaKeyCode == 0 && s.appBitmap == null && pkg.equals(s.pkg)) {
+                                slotBtns[i].setBitmap(ready);
+                            }
+                        }
+                    }
+                });
+            });
+            return null;
         }
 
         @Override protected void onDetachedFromWindow() {
@@ -3572,530 +3957,6 @@ public class HomeActivity extends Activity {
             }
             fallbackIcons.clear();
             super.onDetachedFromWindow();
-        }
-    }
-
-    /**
-     * Computes exact {@code FIT_CENTER} Android Auto video viewport bounds {@code {x, y, w, h}} inside
-     * the stage beside the rail so 16:9 (720p/1080p) and 5:3 (480p) streams are never stretched and
-     * leave symmetric Day/Night framing margins.
-     */
-    static void fitAaVideoRect(int stageW, int stageH, int videoW, int videoH, int[] out) {
-        int vwSrc = videoW > 0 ? videoW : 1280;
-        int vhSrc = videoH > 0 ? videoH : 720;
-        int padX = AaFrameView.PAD_X + AaFrameView.BEZEL;
-        int padY = AaFrameView.PAD_Y + AaFrameView.BEZEL;
-        int maxW = Math.max(1, stageW - 2 * padX);
-        int maxH = Math.max(1, stageH - 2 * padY);
-        float scale = Math.min((float) maxW / vwSrc, (float) maxH / vhSrc);
-        int vw = Math.max(1, Math.round(vwSrc * scale));
-        int vh = Math.max(1, Math.round(vhSrc * scale));
-        out[0] = (stageW - vw) / 2;
-        out[1] = (stageH - vh) / 2;
-        out[2] = vw;
-        out[3] = vh;
-    }
-
-    /**
-     * Integrated Android Auto tab view ({@code Screen.AA}) beside the left rail:
-     * Day/Night {@code theme.bg} canvas, elevated concentric {@code theme.surface} bezel card with
-     * anti-aliased rounded corners over a zero-copy {@code MediaOverlay} {@link SurfaceView}, a live
-     * connecting/retry placeholder when not yet linked, and a two-phase veil + panel transition so
-     * entering and leaving the 3D car is always smooth with zero SurfaceView hard-cut or flash.
-     */
-    private static final class AaFrameView extends FrameLayout implements Theme.Themed {
-        static final int PAD_X = 16, PAD_Y = 14, BEZEL = 6;
-        private static final float CARD_R = 22f, VIDEO_R = 16f; // concentric: CARD_R - BEZEL = VIDEO_R
-        private static final int SURFACE_OVERLAP = 1; // covers ±0.5 px SurfaceFlinger rounding on Android 10
-        private static final long ENTER_PANEL_MS = 220L;
-        private static final long REVEAL_SETTLE_MS = 65L;
-        private static final long REVEAL_VEIL_MS = 150L;
-        private static final long EXIT_VEIL_MS = 90L;
-        private static final long EXIT_PANEL_MS = 180L;
-
-        private final SurfaceView surface;
-        private final FrameMaskView mask;
-        private final StatusOverlay statusOverlay;
-        private final int[] fit = new int[4];
-
-        private Theme theme = Theme.DAY;
-        private int videoW = 1280, videoH = 720;
-        private boolean shownState, projectionState;
-        private float veilAlpha = 1f;
-        private ValueAnimator veilAnim;
-        private final Runnable revealAfterSettle = this::onRevealAfterSettle;
-
-        private void onRevealAfterSettle() {
-            if (shownState && projectionState && surface.getVisibility() == VISIBLE) {
-                animateVeil(0f, REVEAL_VEIL_MS, false, null);
-            }
-        }
-
-        AaFrameView(Context c, Runnable onAction) {
-            super(c);
-            setClickable(true);
-            setFocusable(false);
-            setClipChildren(false);
-            setWillNotDraw(true);
-
-            surface = new SurfaceView(c);
-            surface.setZOrderMediaOverlay(true);
-            surface.setOutlineProvider(new ViewOutlineProvider() {
-                @Override public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), VIDEO_R);
-                }
-            });
-            surface.setClipToOutline(true);
-            surface.setVisibility(INVISIBLE);
-            Ui.place(this, surface, 22, 49, 892, 502);
-
-            mask = Ui.place(this, new FrameMaskView(c), 0, 0, W - RAIL, H);
-            statusOverlay = Ui.place(this, new StatusOverlay(c, onAction), 0, 0, W - RAIL, H);
-            statusOverlay.setVisibility(GONE);
-
-            fitAaVideoRect(W - RAIL, H, videoW, videoH, fit);
-            applyViewportBounds();
-            applyTheme(Theme.DAY);
-        }
-
-        SurfaceView surface() {
-            return surface;
-        }
-
-        void setVideoResolution(int aaRes) {
-            int nextW = AndroidAuto.videoWidth(aaRes);
-            int nextH = AndroidAuto.videoHeight(aaRes);
-            if (nextW == videoW && nextH == videoH) return;
-            videoW = nextW;
-            videoH = nextH;
-            int sw = getWidth() > 0 ? getWidth() : (W - RAIL);
-            int sh = getHeight() > 0 ? getHeight() : H;
-            fitAaVideoRect(sw, sh, videoW, videoH, fit);
-            applyViewportBounds();
-        }
-
-        void setStatus(String subtitle, String actionLabel, boolean connecting, boolean isError) {
-            statusOverlay.bind(subtitle, actionLabel, connecting, isError);
-        }
-
-        void onSurfaceReady() {
-            if (!shownState || !projectionState) return;
-            removeCallbacks(revealAfterSettle);
-            postDelayed(revealAfterSettle, REVEAL_SETTLE_MS);
-        }
-
-        void setState(boolean show, boolean projecting, boolean immediate) {
-            boolean wasShown = shownState;
-            boolean wasProjecting = projectionState;
-            shownState = show;
-            projectionState = show && projecting;
-
-            if (immediate) {
-                cancelAllAnimations();
-                if (show) {
-                    setAlpha(1f);
-                    setScaleX(1f);
-                    setScaleY(1f);
-                    setTranslationY(0f);
-                    setVisibility(VISIBLE);
-                    if (projectionState) {
-                        statusOverlay.setVisibility(GONE);
-                        surface.setVisibility(VISIBLE);
-                        setVeilAlpha(0f);
-                    } else {
-                        surface.setVisibility(INVISIBLE);
-                        setVeilAlpha(1f);
-                        statusOverlay.setVisibility(VISIBLE);
-                    }
-                } else {
-                    surface.setVisibility(GONE);
-                    statusOverlay.setVisibility(GONE);
-                    setVeilAlpha(1f);
-                    setAlpha(1f);
-                    setScaleX(1f);
-                    setScaleY(1f);
-                    setTranslationY(0f);
-                    setVisibility(GONE);
-                }
-                return;
-            }
-
-            if (show) {
-                removeCallbacks(revealAfterSettle);
-                if (!wasShown || getVisibility() != VISIBLE || getAlpha() < 0.99f) {
-                    animate().cancel();
-                    if (veilAnim != null) {
-                        veilAnim.cancel();
-                        veilAnim = null;
-                    }
-                    // Keep the SurfaceView hidden behind the opaque card surface during container alpha fade
-                    // so Android 10 never punches a raw opaque video hole through a translucent panel.
-                    boolean canUnveilInPlace = getVisibility() == VISIBLE && getAlpha() >= 0.99f
-                            && surface.getVisibility() == VISIBLE && projectionState;
-                    if (canUnveilInPlace) {
-                        statusOverlay.setVisibility(GONE);
-                        animateVeil(0f, REVEAL_VEIL_MS, false, null);
-                        return;
-                    }
-                    surface.setVisibility(INVISIBLE);
-                    setVeilAlpha(1f);
-                    statusOverlay.setVisibility(projectionState ? GONE : VISIBLE);
-                    updatePivots();
-                    if (getVisibility() != VISIBLE) {
-                        setAlpha(0f);
-                        setScaleX(0.985f);
-                        setScaleY(0.985f);
-                        setTranslationY(10f);
-                        setVisibility(VISIBLE);
-                    }
-                    animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                            .setDuration(ENTER_PANEL_MS).setInterpolator(Ui.OUT).withLayer()
-                            .withEndAction(() -> {
-                                if (!shownState) return;
-                                if (projectionState) {
-                                    statusOverlay.setVisibility(GONE);
-                                    revealSurface();
-                                } else {
-                                    statusOverlay.setVisibility(VISIBLE);
-                                }
-                            }).start();
-                } else if (projectionState != wasProjecting) {
-                    if (projectionState) {
-                        Ui.fade(statusOverlay, false, 120L);
-                        revealSurface();
-                    } else {
-                        animateVeil(1f, EXIT_VEIL_MS, true, () -> {
-                            if (shownState && !projectionState) {
-                                surface.setVisibility(INVISIBLE);
-                                Ui.fade(statusOverlay, true, 140L);
-                            }
-                        });
-                    }
-                }
-                return;
-            }
-
-            // Exiting Screen.AA -> smooth two-phase reveal back to the 3D car or next panel.
-            if (getVisibility() != VISIBLE) {
-                surface.setVisibility(GONE);
-                setVeilAlpha(1f);
-                return;
-            }
-            removeCallbacks(revealAfterSettle);
-            animate().cancel();
-            if (surface.getVisibility() == VISIBLE && veilAlpha < 0.99f) {
-                animateVeil(1f, EXIT_VEIL_MS, true, () -> {
-                    if (shownState) return;
-                    surface.setVisibility(GONE);
-                    statusOverlay.setVisibility(GONE);
-                    animateContainerOut();
-                });
-            } else {
-                if (veilAnim != null) {
-                    veilAnim.cancel();
-                    veilAnim = null;
-                }
-                surface.setVisibility(GONE);
-                setVeilAlpha(1f);
-                animateContainerOut();
-            }
-        }
-
-        private void revealSurface() {
-            if (surface.getVisibility() != VISIBLE) {
-                surface.setVisibility(VISIBLE);
-            }
-            removeCallbacks(revealAfterSettle);
-            postDelayed(revealAfterSettle, REVEAL_SETTLE_MS);
-        }
-
-        private void animateContainerOut() {
-            updatePivots();
-            animate().alpha(0f).scaleX(0.985f).scaleY(0.985f).translationY(10f)
-                    .setDuration(EXIT_PANEL_MS).setInterpolator(Ui.IN).withLayer()
-                    .withEndAction(() -> {
-                        if (!shownState) {
-                            setVisibility(GONE);
-                            setAlpha(1f);
-                            setScaleX(1f);
-                            setScaleY(1f);
-                            setTranslationY(0f);
-                        }
-                    }).start();
-        }
-
-        private void animateVeil(float to, long ms, boolean easeIn, Runnable endAction) {
-            if (veilAnim != null) {
-                veilAnim.cancel();
-                veilAnim = null;
-            }
-            if (Math.abs(veilAlpha - to) <= 0.005f) {
-                setVeilAlpha(to);
-                if (endAction != null) endAction.run();
-                return;
-            }
-            ValueAnimator a = ValueAnimator.ofFloat(veilAlpha, to);
-            a.setDuration(ms);
-            a.setInterpolator(easeIn ? Ui.IN : Ui.OUT);
-            a.addUpdateListener(anim -> setVeilAlpha((float) anim.getAnimatedValue()));
-            if (endAction != null) {
-                a.addListener(new AnimatorListenerAdapter() {
-                    private boolean cancelled;
-                    @Override public void onAnimationCancel(Animator animation) { cancelled = true; }
-                    @Override public void onAnimationEnd(Animator animation) {
-                        if (veilAnim == a) veilAnim = null;
-                        if (!cancelled) endAction.run();
-                    }
-                });
-            } else {
-                a.addListener(new AnimatorListenerAdapter() {
-                    @Override public void onAnimationEnd(Animator animation) {
-                        if (veilAnim == a) veilAnim = null;
-                    }
-                });
-            }
-            veilAnim = a;
-            a.start();
-        }
-
-        private void setVeilAlpha(float a) {
-            float clamped = Ui.clamp(a, 0f, 1f);
-            if (Math.abs(veilAlpha - clamped) <= 0.001f) return;
-            veilAlpha = clamped;
-            mask.setVeilAlpha(clamped);
-        }
-
-        private void cancelAllAnimations() {
-            removeCallbacks(revealAfterSettle);
-            animate().cancel();
-            if (veilAnim != null) {
-                veilAnim.cancel();
-                veilAnim = null;
-            }
-        }
-
-        private void updatePivots() {
-            setPivotX((getWidth() > 0 ? getWidth() : (W - RAIL)) * 0.5f);
-            setPivotY((getHeight() > 0 ? getHeight() : H) * 0.5f);
-        }
-
-        private void applyViewportBounds() {
-            Ui.move(surface, fit[0], fit[1], fit[2], fit[3]);
-            mask.setViewport(fit[0], fit[1], fit[2], fit[3]);
-            statusOverlay.setCardBounds(fit[0] - BEZEL, fit[1] - BEZEL, fit[2] + 2 * BEZEL, fit[3] + 2 * BEZEL);
-        }
-
-        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            super.onSizeChanged(w, h, ow, oh);
-            if (w <= 0 || h <= 0) return;
-            updatePivots();
-            fitAaVideoRect(w, h, videoW, videoH, fit);
-            Ui.move(mask, 0, 0, w, h);
-            Ui.move(statusOverlay, 0, 0, w, h);
-            applyViewportBounds();
-        }
-
-        @Override public void applyTheme(Theme t) {
-            theme = t;
-            mask.applyTheme(t);
-            statusOverlay.applyTheme(t);
-        }
-
-        @Override protected void onDetachedFromWindow() {
-            cancelAllAnimations();
-            super.onDetachedFromWindow();
-        }
-
-        /** Draws the Day/Night canvas, soft card shadow, concentric surface bezel, hairlines, and transition veil. */
-        private static final class FrameMaskView extends View implements Theme.Themed {
-            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            private final Path outerBgPath = new Path();
-            private final Path bezelPath = new Path();
-            private final RectF cardRect = new RectF();
-            private final RectF videoRect = new RectF();
-            private final RectF tmpRect = new RectF();
-            private Theme theme = Theme.DAY;
-            private int vx, vy, vw, vh;
-            private float veilAlpha = 1f;
-
-            FrameMaskView(Context c) {
-                super(c);
-                setClickable(false);
-                setFocusable(false);
-            }
-
-            void setViewport(int x, int y, int w, int h) {
-                if (vx == x && vy == y && vw == w && vh == h && !outerBgPath.isEmpty()) return;
-                vx = x;
-                vy = y;
-                vw = w;
-                vh = h;
-                rebuildPaths();
-                invalidate();
-            }
-
-            void setVeilAlpha(float alpha) {
-                if (Math.abs(veilAlpha - alpha) <= 0.001f) return;
-                veilAlpha = alpha;
-                invalidate();
-            }
-
-            @Override public void applyTheme(Theme t) {
-                theme = t;
-                invalidate();
-            }
-
-            @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-                rebuildPaths();
-            }
-
-            private void rebuildPaths() {
-                int w = getWidth() > 0 ? getWidth() : (W - RAIL);
-                int h = getHeight() > 0 ? getHeight() : H;
-                if (vw <= 0 || vh <= 0) return;
-                cardRect.set(vx - BEZEL, vy - BEZEL, vx + vw + BEZEL, vy + vh + BEZEL);
-                videoRect.set(vx + SURFACE_OVERLAP, vy + SURFACE_OVERLAP,
-                        vx + vw - SURFACE_OVERLAP, vy + vh - SURFACE_OVERLAP);
-
-                outerBgPath.rewind();
-                outerBgPath.addRect(0f, 0f, w, h, Path.Direction.CW);
-                outerBgPath.addRoundRect(cardRect, CARD_R, CARD_R, Path.Direction.CCW);
-
-                bezelPath.rewind();
-                bezelPath.addRoundRect(cardRect, CARD_R, CARD_R, Path.Direction.CW);
-                bezelPath.addRoundRect(videoRect, VIDEO_R, VIDEO_R, Path.Direction.CCW);
-            }
-
-            @Override protected void onDraw(Canvas c) {
-                if (vw <= 0 || vh <= 0) return;
-                // 1. Day/Night outer canvas (no raw black bars)
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.bg);
-                c.drawPath(outerBgPath, paint);
-
-                // 2. Soft stacked drop shadow strictly outside cardRect (zero GPU shader cost)
-                if (theme.shadowAlpha > 0 && theme.shadowReach > 0) {
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(2f);
-                    paint.setColor(theme.shadowAlpha << 24);
-                    for (int i = theme.shadowReach; i >= 1; i--) {
-                        tmpRect.set(cardRect.left - i + 0.5f, cardRect.top - i + theme.shadowDy + 0.5f,
-                                cardRect.right + i - 0.5f, cardRect.bottom + i + theme.shadowDy - 0.5f);
-                        c.drawRoundRect(tmpRect, CARD_R + i, CARD_R + i, paint);
-                    }
-                }
-
-                // 3. Elevated Day/Night surface bezel & concentric rounded corner mask over the SurfaceView
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.surface);
-                c.drawPath(bezelPath, paint);
-
-                // 4. Outer card hairline + Night-mode lit top specular edge
-                if ((theme.hairline >>> 24) != 0) {
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(1f);
-                    paint.setColor(theme.hairline);
-                    tmpRect.set(cardRect.left + 0.5f, cardRect.top + 0.5f,
-                            cardRect.right - 0.5f, cardRect.bottom - 0.5f);
-                    c.drawRoundRect(tmpRect, CARD_R - 0.5f, CARD_R - 0.5f, paint);
-                }
-                if ((theme.specular >>> 24) != 0) {
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(theme.specular);
-                    c.drawRect(cardRect.left + CARD_R * 0.7f, cardRect.top + 1f,
-                            cardRect.right - CARD_R * 0.7f, cardRect.top + 2f, paint);
-                }
-
-                // 5. Crisp inner rim framing the AA viewport cleanly against light and dark bezels
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(1f);
-                paint.setColor(theme.night ? 0x1FFFFFFF : 0x1A000000);
-                tmpRect.set(videoRect.left + 0.5f, videoRect.top + 0.5f,
-                        videoRect.right - 0.5f, videoRect.bottom - 0.5f);
-                c.drawRoundRect(tmpRect, VIDEO_R - 0.5f, VIDEO_R - 0.5f, paint);
-
-                // 6. Smooth Day/Night transition veil over the live video during enter/exit & connecting states
-                if (veilAlpha > 0.001f) {
-                    paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(Theme.alpha(theme.surface, veilAlpha));
-                    c.drawRoundRect(videoRect, VIDEO_R, VIDEO_R, paint);
-                }
-            }
-        }
-
-        /** Centered connecting/idle state card shown on Screen.AA until projection is active. */
-        private static final class StatusOverlay extends FrameLayout implements Theme.Themed {
-            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            private final TextPaint titlePaint = Ui.text(Ui.BOLD, 24f, -0.015f);
-            private final TextPaint subPaint = Ui.text(Ui.MEDIUM, 15.5f);
-            private final Drawable icon;
-            private final Btn actionBtn;
-            private Theme theme = Theme.DAY;
-            private String subtitle = "Connect your phone to project Android Auto";
-            private boolean connecting, isError;
-            private float cardCx = (W - RAIL) * 0.5f, cardCy = H * 0.5f;
-
-            StatusOverlay(Context c, Runnable onAction) {
-                super(c);
-                setWillNotDraw(false);
-                titlePaint.setTextAlign(Paint.Align.CENTER);
-                subPaint.setTextAlign(Paint.Align.CENTER);
-                icon = c.getDrawable(R.drawable.ic_aa).mutate();
-                actionBtn = new Btn(c).label("Connect", Ui.text(Ui.BOLD, 15.5f)).radius(24f);
-                actionBtn.setOnClickListener(v -> onAction.run());
-                Ui.place(this, actionBtn, Math.round(cardCx - 88f), Math.round(cardCy + 58f), 176, 48);
-                applyTheme(Theme.DAY);
-            }
-
-            void setCardBounds(int x, int y, int w, int h) {
-                cardCx = x + w * 0.5f;
-                cardCy = y + h * 0.5f;
-                Ui.move(actionBtn, Math.round(cardCx - 88f), Math.round(cardCy + 58f), 176, 48);
-                invalidate();
-            }
-
-            void bind(String sub, String btnLabel, boolean isConnecting, boolean err) {
-                String nextSub = sub != null ? sub : "";
-                boolean changed = !nextSub.equals(subtitle) || connecting != isConnecting || isError != err;
-                subtitle = nextSub;
-                connecting = isConnecting;
-                isError = err;
-                actionBtn.label(btnLabel != null ? btnLabel : "Connect");
-                restyleButton();
-                if (changed) invalidate();
-            }
-
-            private void restyleButton() {
-                if (connecting) {
-                    actionBtn.colors(theme.fill, theme.fillActive, theme.ink);
-                } else {
-                    actionBtn.colors(theme.accent, Theme.alpha(theme.accent, 0.82f), 0xFFFFFFFF);
-                }
-            }
-
-            @Override public void applyTheme(Theme t) {
-                theme = t;
-                titlePaint.setColor(t.ink);
-                icon.setTint(t.accent);
-                restyleButton();
-                invalidate();
-            }
-
-            @Override protected void onDraw(Canvas c) {
-                float cx = cardCx;
-                float badgeCy = cardCy - 66f;
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.accentSoft);
-                c.drawCircle(cx, badgeCy, 34f, paint);
-                int halfIcon = 17;
-                icon.setBounds(Math.round(cx - halfIcon), Math.round(badgeCy - halfIcon),
-                        Math.round(cx + halfIcon), Math.round(badgeCy + halfIcon));
-                icon.draw(c);
-
-                c.drawText("Android Auto", cx, cardCy + 2f, titlePaint);
-                subPaint.setColor(isError ? theme.red : theme.ink2);
-                c.drawText(subtitle, cx, cardCy + 32f, subPaint);
-            }
         }
     }
 }

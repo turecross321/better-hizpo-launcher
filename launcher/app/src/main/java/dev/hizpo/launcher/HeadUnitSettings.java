@@ -27,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -159,6 +160,66 @@ final class HeadUnitSettings {
         t.setDaemon(true);
         return t;
     });
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final AtomicInteger SNAPSHOT_GEN = new AtomicInteger(0);
+    private static final AtomicInteger PENDING_DAY_RAW = new AtomicInteger(Integer.MIN_VALUE);
+    private static final AtomicInteger PENDING_NIGHT_PCT = new AtomicInteger(Integer.MIN_VALUE);
+
+    static final class Snapshot {
+        final int dayRaw, nightPct, eqPreset, ledColor, ledCycleMs, ledCycleMask;
+        final int[] eqBands;
+        final boolean keyBeep, reverseMirror, reverseMute, antennaPower, ledCycleRandom;
+
+        Snapshot(int dayRaw, int nightPct, boolean keyBeep, boolean reverseMirror, boolean reverseMute,
+                 boolean antennaPower, int eqPreset, int[] eqBands, int ledColor, int ledCycleMs,
+                 int ledCycleMask, boolean ledCycleRandom) {
+            this.dayRaw = dayRaw;
+            this.nightPct = nightPct;
+            this.keyBeep = keyBeep;
+            this.reverseMirror = reverseMirror;
+            this.reverseMute = reverseMute;
+            this.antennaPower = antennaPower;
+            this.eqPreset = eqPreset;
+            this.eqBands = eqBands;
+            this.ledColor = ledColor;
+            this.ledCycleMs = ledCycleMs;
+            this.ledCycleMask = ledCycleMask;
+            this.ledCycleRandom = ledCycleRandom;
+        }
+    }
+
+    /** Reads all hardware card settings once off the main thread and posts the snapshot to UI. */
+    static void readSnapshotAsync(Context c, Consumer<Snapshot> onResult) {
+        if (c == null || onResult == null) return;
+        final Context app = c.getApplicationContext();
+        final int gen = SNAPSHOT_GEN.incrementAndGet();
+        IO.execute(() -> {
+            if (gen != SNAPSHOT_GEN.get()) return;
+            int sysState = systemSettingState(app);
+            boolean night = "1".equals(readString(app, KEY_HIGH_BEAM)) && (sysState & BIT_LIGHT_DETECTION) != 0;
+            int dayRaw = night
+                    ? percentToBrightness(readInt(app, KEY_BACKLIGHT_DAY, 100))
+                    : clampDayBrightness(readInt(app, KEY_SCREEN_BRIGHTNESS, DAY_BRIGHTNESS_MAX));
+            int nightPct = clampNightPercent(readInt(app, KEY_BACKLIGHT_NIGHT, DEFAULT_NIGHT_PERCENT));
+            int beepFallback = (sysState & BIT_KEY_BEEP) != 0 ? 1 : 0;
+            boolean beep = readInt(app, KEY_ARM_BEEP_SWITCH, beepFallback) != 0;
+            boolean revMirror = (sysState & BIT_REVERSE_MIRROR) != 0;
+            boolean revMute = isReverseMuteFromState(sysState);
+            boolean antenna = antennaPower(app);
+            int eqPreset = clampEqPreset(readInt(app, KEY_EQ, 1));
+            int[] bands = presetBands(app, eqPreset);
+            int led = ledColor(app);
+            int cycleMs = ledCycleMs(app);
+            int cycleMask = ledCycleMask(app);
+            boolean cycleRandom = ledCycleRandom(app);
+            if (gen != SNAPSHOT_GEN.get()) return;
+            Snapshot snap = new Snapshot(dayRaw, nightPct, beep, revMirror, revMute, antenna,
+                    eqPreset, bands, led, cycleMs, cycleMask, cycleRandom);
+            MAIN.post(() -> {
+                if (gen == SNAPSHOT_GEN.get()) onResult.accept(snap);
+            });
+        });
+    }
 
     private static final Object LOCK = new Object();
     private static final List<Consumer<IBinder>> PENDING = new ArrayList<>();
@@ -502,21 +563,33 @@ final class HeadUnitSettings {
 
     static void setDayBrightness(Context c, int raw) {
         if (c == null) return;
+        final Context app = c.getApplicationContext();
         int clamped = clampDayBrightness(raw);
-        int pct = brightnessToPercent(clamped);
-        writeInt(c, KEY_BACKLIGHT_DAY, pct);
-        if (!isNight(c)) {
-            writeInt(c, KEY_SCREEN_BRIGHTNESS, clamped);
-        }
+        if (PENDING_DAY_RAW.getAndSet(clamped) != Integer.MIN_VALUE) return;
+        IO.execute(() -> {
+            int val = PENDING_DAY_RAW.getAndSet(Integer.MIN_VALUE);
+            if (val == Integer.MIN_VALUE) return;
+            int pct = brightnessToPercent(val);
+            writeInt(app, KEY_BACKLIGHT_DAY, pct);
+            if (!isNight(app)) {
+                writeInt(app, KEY_SCREEN_BRIGHTNESS, val);
+            }
+        });
     }
 
     static void setNightBrightnessPercent(Context c, int pct) {
         if (c == null) return;
+        final Context app = c.getApplicationContext();
         int clamped = clampNightPercent(pct);
-        writeInt(c, KEY_BACKLIGHT_NIGHT, clamped);
-        if (isNight(c)) {
-            writeInt(c, KEY_SCREEN_BRIGHTNESS, percentToBrightness(clamped));
-        }
+        if (PENDING_NIGHT_PCT.getAndSet(clamped) != Integer.MIN_VALUE) return;
+        IO.execute(() -> {
+            int val = PENDING_NIGHT_PCT.getAndSet(Integer.MIN_VALUE);
+            if (val == Integer.MIN_VALUE) return;
+            writeInt(app, KEY_BACKLIGHT_NIGHT, val);
+            if (isNight(app)) {
+                writeInt(app, KEY_SCREEN_BRIGHTNESS, percentToBrightness(val));
+            }
+        });
     }
 
     static void setScreenOff(Context c) {
@@ -537,10 +610,12 @@ final class HeadUnitSettings {
 
     static void setKeyBeep(Context c, boolean on) {
         if (c == null) return;
-        Context app = c.getApplicationContext();
-        int value = on ? 1 : 0;
-        writeInt(app, KEY_ARM_BEEP_SWITCH, value);
-        sendBroadcastSafe(app, new Intent(ACTION_BEEP_SWITCH_CHANGE));
+        final Context app = c.getApplicationContext();
+        final int value = on ? 1 : 0;
+        IO.execute(() -> {
+            writeInt(app, KEY_ARM_BEEP_SWITCH, value);
+            sendBroadcastSafe(app, new Intent(ACTION_BEEP_SWITCH_CHANGE));
+        });
         runWithService(app, binder -> transact(binder, TX_SET_SYSTEM_FEATURE, data -> {
             data.writeInt(FEATURE_KEY_BEEP);
             data.writeInt(value);

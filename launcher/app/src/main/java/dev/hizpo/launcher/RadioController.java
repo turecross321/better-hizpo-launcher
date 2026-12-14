@@ -210,8 +210,10 @@ public class RadioController {
         private String ps = "";
         private String pendingPs = "";
         private int pendingCount;
+        private int churnCount;
         private boolean dynamicPsLocked;
         private long tuneAtMs;
+        private long pendingSinceMs;
         private String lastLearnedPs = "";
         private int lastLearnedBand;
         private int lastLearnedFreq;
@@ -223,8 +225,10 @@ public class RadioController {
             ps = valid;
             pendingPs = "";
             pendingCount = 0;
+            churnCount = 0;
             dynamicPsLocked = false;
             tuneAtMs = nowMs - SETTLE_MS;
+            pendingSinceMs = nowMs;
             if (!valid.isEmpty()) {
                 lastLearnedPs = valid;
                 lastLearnedBand = newBand;
@@ -244,8 +248,10 @@ public class RadioController {
                 ps = "";
                 pendingPs = "";
                 pendingCount = 0;
+                churnCount = 0;
                 dynamicPsLocked = false;
                 tuneAtMs = nowMs;
+                pendingSinceMs = nowMs;
                 lastLearnedPs = "";
                 lastLearnedBand = newBand;
                 lastLearnedFreq = newFreq;
@@ -258,12 +264,14 @@ public class RadioController {
             if (clean.isEmpty()) {
                 pendingPs = "";
                 pendingCount = 0;
+                pendingSinceMs = nowMs;
                 return new Result(false, false, "");
             }
             String valid = RadioStationStore.cleanRdsName(clean, newFreq);
             if (valid.isEmpty()) {
                 pendingPs = "";
                 pendingCount = 0;
+                pendingSinceMs = nowMs;
                 return new Result(false, false, "");
             }
             if (valid.equals(ps)) {
@@ -271,16 +279,28 @@ public class RadioController {
                 pendingCount = 0;
                 return new Result(false, false, "");
             }
-            if (valid.equals(pendingPs)) pendingCount++;
-            else {
+            boolean hadStableName = !ps.isEmpty();
+            if (valid.equals(pendingPs)) {
+                pendingCount++;
+            } else {
+                if (!hadStableName && !pendingPs.isEmpty()) {
+                    churnCount++;
+                    if (churnCount >= 2) {
+                        // Station is scrolling dynamic PS fragments (A -> B -> C) without stabilizing: lock out learning.
+                        dynamicPsLocked = true;
+                        pendingPs = "";
+                        pendingCount = 0;
+                        return new Result(false, false, "");
+                    }
+                }
                 pendingPs = valid;
                 pendingCount = 1;
+                pendingSinceMs = nowMs;
             }
             boolean settled = (nowMs - tuneAtMs) >= SETTLE_MS;
-            boolean hadStableName = !ps.isEmpty();
             boolean confirmed = hadStableName
                     ? pendingCount >= 3
-                    : (settled || pendingCount >= 2);
+                    : (churnCount == 0 ? (settled || pendingCount >= 2) : pendingCount >= 2);
             if (confirmed) {
                 if (hadStableName) {
                     // Station changed its PS after already locking a name (Dynamic PS): lock the original name.
@@ -299,7 +319,8 @@ public class RadioController {
         }
 
         Result tick(long nowMs) {
-            if (dynamicPsLocked || pendingPs.isEmpty() || (nowMs - tuneAtMs) < SETTLE_MS) {
+            long readyAt = churnCount == 0 ? (tuneAtMs + SETTLE_MS) : Math.max(tuneAtMs + SETTLE_MS, pendingSinceMs + SETTLE_MS);
+            if (dynamicPsLocked || pendingPs.isEmpty() || nowMs < readyAt) {
                 return new Result(false, false, "");
             }
             String valid = pendingPs;
@@ -315,14 +336,16 @@ public class RadioController {
         }
 
         long pendingDelayMs(long nowMs) {
-            if (pendingPs.isEmpty()) return 0L;
-            return Math.max(1L, (tuneAtMs + SETTLE_MS) - nowMs);
+            if (pendingPs.isEmpty() || dynamicPsLocked) return 0L;
+            long readyAt = churnCount == 0 ? (tuneAtMs + SETTLE_MS) : Math.max(tuneAtMs + SETTLE_MS, pendingSinceMs + SETTLE_MS);
+            return Math.max(1L, readyAt - nowMs);
         }
 
         int band() { return band; }
         int freq() { return freq; }
         String ps() { return ps; }
         String pendingPs() { return pendingPs; }
+        boolean isDynamicPsLocked() { return dynamicPsLocked; }
 
         private boolean shouldLearn(int b, int f, String valid) {
             if (f <= 0 || valid.isEmpty()) return false;
@@ -724,7 +747,7 @@ public class RadioController {
     private final PsLearner psLearner = new PsLearner();
     private final Handler settleHandler;
     private final Runnable settleTick = this::onSettleTick;
-    private final RadioStationStore store;
+    private volatile RadioStationStore store;
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context ctx, Intent intent) {
@@ -754,14 +777,23 @@ public class RadioController {
     public RadioController(Context context, Consumer<State> onState) {
         this.context = context.getApplicationContext();
         this.onState = onState;
-        this.store = RadioStationStore.shared(this.context);
         Looper looper = Looper.getMainLooper();
         this.settleHandler = looper != null ? new Handler(looper) : null;
     }
 
+    /** Resolves the shared station store lazily (pre-warmed off the main thread in {@link #start()}). */
+    private RadioStationStore getOrLoadStore() {
+        RadioStationStore s = store;
+        if (s == null) {
+            s = RadioStationStore.shared(context);
+            store = s;
+        }
+        return s;
+    }
+
     /** Every station ever heard, with the names the tuner announced: more than the six presets of a bank. */
     RadioStationStore stations() {
-        return store;
+        return getOrLoadStore();
     }
 
     public void start() {
@@ -770,7 +802,12 @@ public class RadioController {
             connTracker.start();
         }
         registerSystemReceiver();
-        submitIpc(() -> attemptBindLocked(false));
+        submitIpc(() -> {
+            getOrLoadStore();
+            SavedSongsStore.shared(context);
+            RadioLogoStore.shared(context);
+            attemptBindLocked(false);
+        });
     }
 
     public void stop() {
@@ -1013,13 +1050,10 @@ public class RadioController {
         streaming = on;
         synchronized (lock) { lastEmitted = null; }
         if (!on) return;
-        ensureConnected(true);
-        int curFreq;
-        synchronized (lock) { curFreq = freq; }
-        if (shouldAutoActivateOnPageOpen(isMcuSourceRadio(), isExternalAudioPlaying(), curFreq, paused)) {
-            activateAudio();
-        }
+        // All Binder/Settings/AudioManager checks run on the RadioIpc thread so tab switch stays 60 fps.
+        // Never auto-activate playback on page open: radio only plays when the user presses Play.
         submitIpc(() -> {
+            ensureConnected(true);
             IBinder svc = service;
             if (svc == null) {
                 emitState();
@@ -1044,10 +1078,23 @@ public class RadioController {
     String currentRt() { synchronized (lock) { return rt; } }
     boolean isConnected() { synchronized (lock) { return connTracker.isConnected() && service != null; } }
 
-    /** Caller holds the lock. A frequency echo such as "98.5" is no name: the remembered one is better. */
+    /** Caller holds the lock. Prefers clean stored brand/longer names over partial/dynamic PS reads. */
     private String displayPs() {
-        if (!RadioStationStore.cleanRdsName(ps, freq).isEmpty()) return ps;
-        return store.nameFor(RadioStationStore.isAm(band, freq), freq);
+        boolean am = RadioStationStore.isAm(band, freq);
+        RadioStationStore s = store;
+        String stored = s != null ? s.nameFor(am, freq) : "";
+        String liveValid = RadioStationStore.cleanRdsName(ps, freq);
+        if (liveValid.isEmpty()) return stored;
+        if (!stored.isEmpty() && !liveValid.equals(stored)) {
+            if (psLearner.isDynamicPsLocked()) return stored;
+            if (RadioLogoCatalog.match(stored) != null && RadioLogoCatalog.match(liveValid) == null) return stored;
+            String storedKey = RadioStationStore.channelKey(stored);
+            String liveKey = RadioStationStore.channelKey(liveValid);
+            if (!liveKey.isEmpty() && storedKey.contains(liveKey) && liveValid.length() < stored.length()) {
+                return stored;
+            }
+        }
+        return liveValid;
     }
 
     private void setPresets(List<Preset> list) {
@@ -1056,7 +1103,7 @@ public class RadioController {
             presets.clear();
             presets.addAll(list);
         }
-        store.mergePresets(list); // outside the lock: the store has its own and listeners run on this thread
+        getOrLoadStore().mergePresets(list); // outside the lock: the store has its own and listeners run on this thread
     }
 
     private void tuned() {
@@ -1111,15 +1158,12 @@ public class RadioController {
     }
 
     /**
-     * Decides whether opening the Radio page should immediately activate radio audio.
-     * Starts radio when idle (e.g. cold boot or after a failed Android Auto session) or when MCU source
-     * is stuck on radio with no loaded frequency, while never interrupting another active music player.
+     * Opening the Radio page never auto-activates radio audio; playback starts only when the user
+     * explicitly presses Play.
      */
     static boolean shouldAutoActivateOnPageOpen(boolean mcuSourceIsRadio, boolean externalAudioPlaying,
                                                 int currentFreq, boolean paused) {
-        if (externalAudioPlaying) return false;
-        if (!mcuSourceIsRadio) return true;
-        return !paused && currentFreq <= 0;
+        return false;
     }
 
     /**
@@ -1423,12 +1467,12 @@ public class RadioController {
             cancelFuture(activateVerifyEarlyFuture); activateVerifyEarlyFuture = null;
             cancelFuture(activateVerifyLateFuture); activateVerifyLateFuture = null;
         }
-        ensureConnected(true);
         if (onActivate != null) onActivate.run();
         context.getSharedPreferences("home", Context.MODE_PRIVATE).edit()
                 .putString("last_source", "radio").apply();
 
         submitIpc(() -> {
+            ensureConnected(true);
             synchronized (lock) {
                 if (paused || activationGeneration != actGen) return;
             }
@@ -1759,7 +1803,10 @@ public class RadioController {
                         }
                     }
                     if (emitRaw || confirmed) emitState();
-                    if (confirmed) tuned();
+                    if (confirmed) {
+                        tuned();
+                        recordSongHistoryAsync(msg);
+                    }
                     return true;
                 }
                 case CB_NOTIFY_SCAN_STATE: {
@@ -1796,7 +1843,12 @@ public class RadioController {
                         initialLearn = ps;
                     }
                     if (!initialLearn.isEmpty()) {
-                        store.learn(RadioStationStore.isAm(b, f), f, b, initialLearn);
+                        boolean am = RadioStationStore.isAm(b, f);
+                        RadioStationStore s = getOrLoadStore();
+                        String existing = s.nameFor(am, f);
+                        if (existing.isEmpty() || RadioStationStore.channelKey(initialLearn).contains(RadioStationStore.channelKey(existing))) {
+                            s.learn(am, f, b, initialLearn);
+                        }
                     }
                 }
             }
@@ -1840,8 +1892,36 @@ public class RadioController {
                 rt = msg;
                 rawRt = msg;
             }
+            if (!msg.isEmpty()) recordSongHistoryOnIpc(msg);
         });
         return service == svc;
+    }
+
+    private void recordSongHistoryAsync(String rtText) {
+        if (rtText == null || rtText.isEmpty()) return;
+        submitIpc(() -> recordSongHistoryOnIpc(rtText));
+    }
+
+    private void recordSongHistoryOnIpc(String rtText) {
+        if (rtText == null || rtText.isEmpty()) return;
+        int curFreq;
+        int curBand;
+        boolean curScanning;
+        boolean curPaused;
+        String stationName;
+        synchronized (lock) {
+            curFreq = freq;
+            curBand = band;
+            curScanning = scanning;
+            curPaused = paused;
+            stationName = displayPs();
+        }
+        if (curPaused || curFreq <= 0 || curScanning || !isMcuSourceRadio()) return;
+        boolean am = RadioStationStore.isAm(curBand, curFreq);
+        SongSpotter.Song song = SongSpotter.parse(rtText, stationName, curFreq, am, System.currentTimeMillis());
+        if (song != null) {
+            SavedSongsStore.shared(context).recordHeard(song);
+        }
     }
 
     private boolean readRdsState(IBinder svc) {
@@ -1874,8 +1954,14 @@ public class RadioController {
         else cancelSettle();
 
         boolean am = RadioStationStore.isAm(newBand, newFreq);
-        if (!res.learnedName.isEmpty()) store.learn(am, newFreq, newBand, res.learnedName);
-        if (res.tuned) store.touch(am, newFreq);
+        RadioStationStore s = getOrLoadStore();
+        if (!res.learnedName.isEmpty()) s.learn(am, newFreq, newBand, res.learnedName);
+        if (res.tuned) s.touch(am, newFreq);
+        if (!res.learnedName.isEmpty()) {
+            String curRt;
+            synchronized (lock) { curRt = rt; }
+            if (!curRt.isEmpty()) recordSongHistoryAsync(curRt);
+        }
         return res.tuned || res.psChanged;
     }
 
@@ -1891,7 +1977,14 @@ public class RadioController {
             pendingPs = psLearner.pendingPs();
         }
         if (!res.learnedName.isEmpty()) {
-            store.learn(RadioStationStore.isAm(curBand, curFreq), curFreq, curBand, res.learnedName);
+            final boolean am = RadioStationStore.isAm(curBand, curFreq);
+            final String learned = res.learnedName;
+            final String curRt;
+            synchronized (lock) { curRt = rt; }
+            submitIpc(() -> {
+                getOrLoadStore().learn(am, curFreq, curBand, learned);
+                if (!curRt.isEmpty()) recordSongHistoryOnIpc(curRt);
+            });
         }
         if (res.psChanged || !res.learnedName.isEmpty()) {
             emitState();

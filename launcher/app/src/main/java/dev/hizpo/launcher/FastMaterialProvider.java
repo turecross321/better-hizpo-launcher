@@ -1,6 +1,7 @@
 package dev.hizpo.launcher;
 
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 
 import com.google.android.filament.Engine;
@@ -11,13 +12,20 @@ import com.google.android.filament.TextureSampler;
 import com.google.android.filament.gltfio.MaterialProvider;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 
 /** The car's own shaders (launcher/materials), in place of Filament's general ones, which are too slow here. */
 final class FastMaterialProvider implements MaterialProvider {
+    private static final TextureSampler ENV_SAMPLER = new TextureSampler(
+            TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+            TextureSampler.MagFilter.LINEAR,
+            TextureSampler.WrapMode.CLAMP_TO_EDGE);
+
     private final Engine engine;
     private Material carLit;
     private Material carLitTex;
@@ -25,6 +33,7 @@ final class FastMaterialProvider implements MaterialProvider {
     private Material fxUnlit;
 
     private final Texture env; // the studio the car reflects
+    private final byte[] ioBuf = new byte[16384];
 
     FastMaterialProvider(Engine engine, Context context, Texture env) {
         this.engine = engine;
@@ -46,16 +55,37 @@ final class FastMaterialProvider implements MaterialProvider {
     }
 
     private Material loadMat(AssetManager assets, String path) {
+        ByteBuffer bb = readAssetDirect(assets, path);
+        return new Material.Builder().payload(bb, bb.remaining()).build(engine);
+    }
+
+    /** Reads an asset directly into a native-order direct ByteBuffer without extra intermediate copies when uncompressed. */
+    private ByteBuffer readAssetDirect(AssetManager assets, String path) {
+        try (AssetFileDescriptor afd = assets.openFd(path);
+             FileInputStream fis = afd.createInputStream()) {
+            long len = afd.getLength();
+            if (len > 0 && len <= Integer.MAX_VALUE) {
+                ByteBuffer bb = ByteBuffer.allocateDirect((int) len).order(ByteOrder.nativeOrder());
+                FileChannel ch = fis.getChannel();
+                while (bb.hasRemaining()) {
+                    if (ch.read(bb) < 0) break;
+                }
+                bb.flip();
+                return bb;
+            }
+        } catch (IOException ignored) {
+            // Compressed inside APK: fall back to InputStream.
+        }
         try (InputStream in = assets.open(path)) {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
+            int est = Math.max(4096, in.available());
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(est);
             int n;
-            while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+            while ((n = in.read(ioBuf)) != -1) baos.write(ioBuf, 0, n);
             byte[] bytes = baos.toByteArray();
             ByteBuffer bb = ByteBuffer.allocateDirect(bytes.length).order(ByteOrder.nativeOrder());
             bb.put(bytes);
-            bb.rewind();
-            return new Material.Builder().payload(bb, bytes.length).build(engine);
+            bb.flip();
+            return bb;
         } catch (IOException e) {
             throw new RuntimeException("Failed to load filamat: " + path, e);
         }
@@ -82,8 +112,7 @@ final class FastMaterialProvider implements MaterialProvider {
         Material mat = getMaterial(config, uvMap, label);
         MaterialInstance instance = label != null ? mat.createInstance(label) : mat.createInstance();
         if (mat != fxUnlit) {
-            instance.setParameter("env", env, new TextureSampler(TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
-                    TextureSampler.MagFilter.LINEAR, TextureSampler.WrapMode.CLAMP_TO_EDGE));
+            instance.setParameter("env", env, ENV_SAMPLER);
             instance.setParameter("envMaxLod", (float) (env.getLevels() - 1));
         }
         return instance;

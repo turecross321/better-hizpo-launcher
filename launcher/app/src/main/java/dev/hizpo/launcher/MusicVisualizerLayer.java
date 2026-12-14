@@ -59,6 +59,34 @@ final class MusicVisualizerLayer {
     static final float SPECTRUM_MAX_HEIGHT_M = 1.95f;
     private static final float SPECTRUM_CAM_HIDE_RAD = (float) Math.toRadians(26.0);
     private static final float SPECTRUM_CAM_SHOW_RAD = (float) Math.toRadians(36.0);
+    private static final float SPECTRUM_COS_HIDE = (float) Math.cos(SPECTRUM_CAM_HIDE_RAD);
+    private static final float SPECTRUM_COS_SHOW = (float) Math.cos(SPECTRUM_CAM_SHOW_RAD);
+    private static final float[] BAR_SIN = new float[SPECTRUM_BAR_COUNT];
+    private static final float[] BAR_COS = new float[SPECTRUM_BAR_COUNT];
+    private static final float[] BAR_CX = new float[SPECTRUM_BAR_COUNT];
+    private static final float[] BAR_CZ = new float[SPECTRUM_BAR_COUNT];
+    private static final float[] BAR_TX = new float[SPECTRUM_BAR_COUNT];
+    private static final float[] BAR_TZ = new float[SPECTRUM_BAR_COUNT];
+    private static final float PARKED_CAR_EFFECT;
+    static {
+        float centerAngle = SPECTRUM_WORLD_CENTER_YAW + (float) Math.PI;
+        float sectorOffset = (float) (Math.PI / SPECTRUM_SECTORS);
+        float stepRad = (float) (2.0 * Math.PI / SPECTRUM_BAR_COUNT);
+        for (int i = 0; i < SPECTRUM_BAR_COUNT; i++) {
+            float theta = centerAngle + sectorOffset - i * stepRad;
+            float sinT = (float) Math.sin(theta);
+            float cosT = (float) Math.cos(theta);
+            BAR_SIN[i] = sinT;
+            BAR_COS[i] = cosT;
+            BAR_CX[i] = SPECTRUM_ARC_RADIUS_M * sinT;
+            BAR_CZ[i] = SPECTRUM_ARC_RADIUS_M * cosT;
+            BAR_TX[i] = cosT * SPECTRUM_BAR_HALF_WIDTH_M;
+            BAR_TZ[i] = -sinT * SPECTRUM_BAR_HALF_WIDTH_M;
+        }
+        float parkedDiff = SPECTRUM_ARC_RADIUS_M - 2.35f;
+        float parkedCrest = (float) Math.exp(-(parkedDiff * parkedDiff) / (2f * 0.65f * 0.65f));
+        PARKED_CAR_EFFECT = 1f * (1f + 0.65f * parkedCrest);
+    }
     static final int SPECTRUM_VERTS_PER_BAR = 4;
     static final int SPECTRUM_FLOATS_PER_VERTEX = 5;
     private static final int SPECTRUM_BUFFER_SLOTS = 3;
@@ -367,6 +395,20 @@ final class MusicVisualizerLayer {
      */
     void step(float dtS, MusicVisualizerAudio.Snapshot audio, boolean active,
               float drivingFactor, float nightFactor, float camYaw) {
+        float drivingAtten = computeDrivingAttenuation(drivingFactor);
+        boolean audioActive = audio != null && audio.active;
+        boolean wantActive = active && (audioActive || radioMode) && drivingAtten > 0.005f;
+
+        if (!wantActive && !anyActive && masterFade == 0f
+                && bounceY == 0f && bounceVelY == 0f
+                && bouncePitchDeg == 0f && bouncePitchVel == 0f
+                && bounceRollDeg == 0f && bounceRollVel == 0f
+                && !radioMode && radioMix < 1e-4f) {
+            nightSmooth = clamp01(nightFactor);
+            radioMix = 0f;
+            return;
+        }
+
         float clampedDt = Math.max(0f, Math.min(dtS, 0.033f));
         animClockS += clampedDt;
 
@@ -384,10 +426,6 @@ final class MusicVisualizerLayer {
         float tempoTarget = audio != null ? clamp01(audio.tempoFactor) : 0.625f;
         smoothTempo = moveExp(smoothTempo, tempoTarget, clampedDt, 0.55f);
 
-        float drivingAtten = computeDrivingAttenuation(drivingFactor);
-        boolean audioActive = audio != null && audio.active;
-        boolean wantActive = active && (audioActive || radioMode) && drivingAtten > 0.005f;
-
         if (wantActive) {
             masterFade = Math.min(1f, masterFade + clampedDt / 0.85f);
         } else {
@@ -404,10 +442,12 @@ final class MusicVisualizerLayer {
             smoothBeat = 0f;
             bassKick = 0f;
             spectrumUploadFrame = 0;
-            for (int i = 0; i < SPECTRUM_BAR_COUNT; i++) {
-                barHeights[i] = 0f;
+            if (anyActive) {
+                for (int i = 0; i < SPECTRUM_BAR_COUNT; i++) {
+                    barHeights[i] = 0f;
+                }
+                anyActive = false;
             }
-            anyActive = false;
             return;
         }
 
@@ -631,26 +671,54 @@ final class MusicVisualizerLayer {
         int needed = count * SPECTRUM_VERTS_PER_BAR * SPECTRUM_FLOATS_PER_VERTEX;
         if (outVerts.length < needed) return 0;
 
+        boolean useLut = count == SPECTRUM_BAR_COUNT;
+        boolean carAtOrigin = carX == 0f && carZ == 0f;
+        float sinCam = (float) Math.sin(camYaw);
+        float cosCam = (float) Math.cos(camYaw);
         float centerAngle = SPECTRUM_WORLD_CENTER_YAW + (float) Math.PI;
         float sectorOffset = (float) (Math.PI / SPECTRUM_SECTORS);
         float stepRad = (float) (2.0 * Math.PI / count);
         int o = 0;
         for (int i = 0; i < count; i++) {
-            float theta = centerAngle + sectorOffset - i * stepRad;
-            float camDiff = (float) Math.abs(Math.atan2(Math.sin(theta - camYaw), Math.cos(theta - camYaw)));
-            float camVis = smoothstep(SPECTRUM_CAM_HIDE_RAD, SPECTRUM_CAM_SHOW_RAD, camDiff);
-            float sinT = (float) Math.sin(theta);
-            float cosT = (float) Math.cos(theta);
-            float cx = SPECTRUM_ARC_RADIUS_M * sinT;
-            float cz = SPECTRUM_ARC_RADIUS_M * cosT;
-            float tx = cosT * SPECTRUM_BAR_HALF_WIDTH_M;
-            float tz = -sinT * SPECTRUM_BAR_HALF_WIDTH_M;
+            float sinT, cosT, cx, cz, tx, tz;
+            if (useLut) {
+                sinT = BAR_SIN[i];
+                cosT = BAR_COS[i];
+                cx = BAR_CX[i];
+                cz = BAR_CZ[i];
+                tx = BAR_TX[i];
+                tz = BAR_TZ[i];
+            } else {
+                float theta = centerAngle + sectorOffset - i * stepRad;
+                sinT = (float) Math.sin(theta);
+                cosT = (float) Math.cos(theta);
+                cx = SPECTRUM_ARC_RADIUS_M * sinT;
+                cz = SPECTRUM_ARC_RADIUS_M * cosT;
+                tx = cosT * SPECTRUM_BAR_HALF_WIDTH_M;
+                tz = -sinT * SPECTRUM_BAR_HALF_WIDTH_M;
+            }
 
-            float carDist = (float) Math.hypot(cx - carX, cz - carZ);
-            float duck = smoothstep(1.15f, 1.95f, carDist);
-            float crestDiff = carDist - 2.35f;
-            float crest = (float) Math.exp(-(crestDiff * crestDiff) / (2f * 0.65f * 0.65f));
-            float carEffect = duck * (1f + 0.65f * crest);
+            float cosDiff = sinT * sinCam + cosT * cosCam;
+            float camVis;
+            if (cosDiff <= SPECTRUM_COS_SHOW) {
+                camVis = 1f;
+            } else if (cosDiff >= SPECTRUM_COS_HIDE) {
+                camVis = 0f;
+            } else {
+                float camDiff = (float) Math.acos(Math.max(-1f, Math.min(1f, cosDiff)));
+                camVis = smoothstep(SPECTRUM_CAM_HIDE_RAD, SPECTRUM_CAM_SHOW_RAD, camDiff);
+            }
+
+            float carEffect;
+            if (carAtOrigin) {
+                carEffect = PARKED_CAR_EFFECT;
+            } else {
+                float carDist = (float) Math.hypot(cx - carX, cz - carZ);
+                float duck = smoothstep(1.15f, 1.95f, carDist);
+                float crestDiff = carDist - 2.35f;
+                float crest = (float) Math.exp(-(crestDiff * crestDiff) / (2f * 0.65f * 0.65f));
+                carEffect = duck * (1f + 0.65f * crest);
+            }
 
             float y0 = SPECTRUM_BASE_Y_M;
             float y1 = SPECTRUM_BASE_Y_M + Math.max(0f, barHeights[i]) * camVis * carEffect;

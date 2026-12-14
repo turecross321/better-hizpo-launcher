@@ -241,4 +241,65 @@ public class SongSpotterTest {
         capped.clear();
         assertTrue(capped.isEmpty());
     }
+
+    @Test public void songHistoryTracksStationFreqAndFavoritesFilterPreservingStars() {
+        SongSpotter.Song fmSong = SongSpotter.parse("Avicii - Levels", "NRJ", 9850, false, 1000L);
+        assertNotNull(fmSong);
+        assertEquals(9850, fmSong.stationFreq);
+        assertFalse(fmSong.stationAm);
+        assertEquals("98.5 MHz", fmSong.formattedFreq());
+        assertEquals("NRJ · 98.5 MHz", fmSong.stationLabel());
+
+        SongSpotter.Song unnamedFm = SongSpotter.parse("Behm - Hei rakas", "", 9380, false, 2000L);
+        assertNotNull(unnamedFm);
+        assertEquals("93.8 MHz", unnamedFm.stationLabel());
+
+        SongSpotter.Song amSong = SongSpotter.parse("Artist - Track", "", 999, true, 3000L);
+        assertNotNull(amSong);
+        assertEquals("999 kHz", amSong.formattedFreq());
+
+        SavedSongsStore store = new SavedSongsStore();
+        assertTrue(store.recordHeard(fmSong));
+        // Same song on same station within 60s debounce is skipped
+        assertFalse(store.recordHeard(SongSpotter.parse("Avicii - Levels", "NRJ", 9850, false, 20_000L)));
+        assertTrue(store.recordHeard(unnamedFm));
+
+        assertEquals(2, store.size());
+        assertEquals(0, store.favoriteCount());
+        assertEquals(2, store.unfavoritedCount());
+        assertTrue(store.list(true).isEmpty());
+
+        // Star fmSong -> moves into Favorites filter and highlights
+        assertTrue(store.toggleFavorite(fmSong));
+        assertTrue(store.isFavorite(fmSong));
+        assertEquals(1, store.favoriteCount());
+        assertEquals(1, store.unfavoritedCount());
+        assertEquals(1, store.list(true).size());
+        assertEquals("Levels", store.list(true).get(0).title);
+
+        // Re-hearing a favorited song updates timestamp/station while preserving favorite=true
+        SongSpotter.Song reheard = SongSpotter.parse("Avicii - Levels", "RIX FM", 10550, false, 90_000L);
+        assertTrue(store.recordHeard(reheard));
+        assertTrue(store.isFavorite(reheard));
+        assertEquals("RIX FM · 105.5 MHz", store.list().get(0).stationLabel());
+
+        // Clearing unfavorited history keeps Favorites intact
+        assertTrue(store.clearUnfavorited());
+        assertEquals(1, store.size());
+        assertEquals(1, store.favoriteCount());
+
+        // JSON round-trip preserves favorite, stationFreq, stationAm
+        SavedSongsStore restored = SavedSongsStore.fromJson(store.toJson());
+        assertEquals(1, restored.size());
+        SongSpotter.Song restoredSong = restored.list().get(0);
+        assertTrue(restoredSong.favorite);
+        assertEquals(10550, restoredSong.stationFreq);
+        assertEquals("RIX FM · 105.5 MHz", restoredSong.stationLabel());
+
+        // Legacy JSON without "favorite" defaults to favorite=true
+        SavedSongsStore legacy = SavedSongsStore.fromJson(
+                "[{\"artist\":\"Veronica Maggio\",\"title\":\"Välkommen in\",\"stationName\":\"P3\",\"detectedAtMs\":500}]");
+        assertEquals(1, legacy.size());
+        assertTrue(legacy.list().get(0).favorite);
+    }
 }

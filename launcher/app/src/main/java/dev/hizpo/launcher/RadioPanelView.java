@@ -3,18 +3,16 @@ package dev.hizpo.launcher;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapShader;
 import android.graphics.Canvas;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextPaint;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 
@@ -68,8 +67,9 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
     private static final float[] EQ_BARS = {10f, 18f, 13f};
     private static final float[] EQ_MIN = {5f, 5f, 5f};
     private static final float[] EQ_MAX = {16f, 20f, 18f};
-    private static final float[] EQ_SPEED = {0.26f, 0.34f, 0.29f};
+    private static final float[] EQ_SPEED_MS = {0.0068f, 0.0089f, 0.0076f};
     private static final float[] EQ_PHASE = {0f, 1.9f, 3.7f};
+    private static final int MIN_NAMED_CHANNELS_FOR_QUIET_LIST = 4;
 
     private static final int PH_IDLE = 0, PH_AMS = 1, PH_NAMES = 2, PH_DONE = 3;
     private static final long NAME_DWELL_MS = 3800, NAME_EARLY_MS = 450, AMS_START_MS = 8000, AMS_MAX_MS = 90000;
@@ -81,23 +81,27 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
     private final Actions actions;
     private final RadioStationStore store;
     private final RadioLogoStore logos;
+    private final SavedSongsStore songStore;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private final Hero hero;
     private final CardView rightCard;
     private final SignalStatusView signalStatus;
+    private final EqView heroEq;
     private final StarButton star;
     private final Btn savedBtn, more, seekDown, playPause, seekUp, cancelBtn, emptyCta;
     private final SmartPill smartPill;
+    private final WifiHintView wifiHint;
     private final Seg filterSeg;
     private final Banner banner;
     private final FrameLayout listClip;
     private final BounceScrollView scroll;
     private final LinearLayout listBox;
+    private final ScanPromptView scanPrompt;
     private final EmptyView empty;
     private final View catcher;
     private TunerSheet tunerSheet;
-    private SavedSongsSheet savedSongsSheet;
+    private SongHistorySheet savedSongsSheet;
     private Dial dial;
     private int[] dialFreqs;
     private boolean[] dialFavs;
@@ -129,20 +133,33 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
     private boolean lastQualityAm, pendingQualityAm, qualityCommitPending;
     private long lastQualityTuneMs;
 
-    // Cached deduplicated FM station count for O(1) SmartPill evaluation
+    // Cached deduplicated FM station list for O(1) SmartPill & Wi-Fi hint evaluation
     private int fmDedupVersion = -1, fmDedupCount;
+    private List<RadioStationStore.Station> lastFmStations = Collections.emptyList();
+    private boolean scanPromptShown, listNone = true;
+    private int lastNamedCount;
 
     // The list as it was last built, so that it is only built again when something that shows in it has changed
     private int listVersion = -1, listActive = -1;
     private boolean listAm, listFav;
-    private int eqTick;
+    private long enterQuietUntilMs;
+    private RadioController.State pendingUpdate;
+    private boolean pendingLogosRefresh;
+    private final Runnable flushQuietUpdates = this::runFlushQuietUpdates;
+    private Bitmap heroStarFilledBmp, heroStarOutlineBmp, heroStarDimBmp;
+    private Bitmap rowStarFilledBmp, rowStarOutlineBmp;
     private Row activeRow;
+    private boolean eqAnimScheduled;
     private final Runnable eqAnim = new Runnable() {
         @Override public void run() {
-            if (!playing || activeRow == null || !isShown()) return;
-            eqTick++;
+            eqAnimScheduled = false;
+            if (!isShown()) return;
+            if (heroEq != null) {
+                heroEq.setRunning(playing && state.freq > 0);
+            }
+            if (!playing || activeRow == null) return;
             activeRow.invalidate();
-            ui.postDelayed(this, 40L);
+            scheduleEqFrame();
         }
     };
 
@@ -177,6 +194,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         ui.postDelayed(storeRefresh, 60);
     };
     private final Runnable logosChanged = this::onLogosChanged;
+    private final Runnable songStoreChanged = this::onSongStoreChanged;
 
     static boolean isAm(int band, int freq) {
         return RadioStationStore.isAm(band, freq);
@@ -202,25 +220,30 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         actions = a;
         store = stationStore != null ? stationStore : RadioStationStore.shared(c);
         logos = RadioLogoStore.shared(c);
+        songStore = SavedSongsStore.shared(c);
         setClipChildren(false);
 
         // Left Now Playing card & Right Stations Directory card
         hero = Ui.place(this, new Hero(c), LX, LY, LW, LH);
         rightCard = Ui.place(this, new CardView(c), RX, LY, RW, LH);
 
-        // Left card top bar: borderless signal status, saved songs, favorite star, tuner options trigger
-        signalStatus = Ui.place(this, new SignalStatusView(c), 40, 28, 200, 56);
+        // Left card top bar: borderless signal status, animated EQ, song history, favorite star, tuner options trigger
+        signalStatus = Ui.place(this, new SignalStatusView(c), 40, 28, 166, 56);
+        heroEq = Ui.place(this, new EqView(c), 212, 49, 18, 14);
+        heroEq.setVisibility(GONE);
         savedBtn = Ui.place(this, new Btn(c).icon(R.drawable.ic_music, 22).radius(28), 252, 28, 56, 56);
-        savedBtn.setContentDescription("Saved songs");
+        savedBtn.setContentDescription("Song history");
         star = Ui.place(this, new StarButton(c), 320, 28, 56, 56);
         star.setContentDescription("Favourite");
         star.setOnClickListener(v -> toggleCurrentFavorite());
         more = Ui.place(this, new Btn(c).icon(R.drawable.ic_more, 26), 388, 28, 56, 56);
         more.setContentDescription("Tuner options");
 
-        // Left card contextual SmartPill (mutually exclusive: feedback / Spotify / Finding music)
+        // Left card contextual SmartPill (mutually exclusive: feedback / favorite song) & Wi-Fi icon hint
         smartPill = Ui.place(this, new SmartPill(c), LX + (LW - PILL_MIN_W) / 2, PILL_Y, PILL_MIN_W, PILL_H);
         smartPill.setVisibility(GONE);
+        wifiHint = Ui.place(this, new WifiHintView(c), 40, 542, 404, 30);
+        wifiHint.setVisibility(GONE);
 
         // Left card 3-button transport row (Seek -, Play/Pause, Seek +)
         seekDown = Ui.place(this, new Btn(c).icon(R.drawable.ic_seek_down, 32).radius(38),
@@ -256,7 +279,9 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         cancelBtn.setVisibility(GONE);
         cancelBtn.setOnClickListener(v -> cancelSweep(true));
 
-        listClip = Ui.place(this, new FrameLayout(c), LIST_X, LIST_Y, LIST_W, LIST_BOTTOM - LIST_Y);
+        listClip = Ui.place(this, new FrameLayout(c) {
+            @Override public boolean hasOverlappingRendering() { return false; }
+        }, LIST_X, LIST_Y, LIST_W, LIST_BOTTOM - LIST_Y);
         listClip.setClipChildren(true);
         listClip.setClipToPadding(true);
         scroll = new BounceScrollView(c);
@@ -268,14 +293,26 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             lastScrollTouch = SystemClock.uptimeMillis();
             return false;
         });
+        scroll.setOnScrollChangeListener((v, sx, sy, oldX, oldY) -> updateVisibleRows());
         listClip.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        listBox = new LinearLayout(c);
+        listBox = new LinearLayout(c) {
+            @Override public boolean hasOverlappingRendering() { return false; }
+        };
         listBox.setOrientation(LinearLayout.VERTICAL);
         listBox.setPadding(0, 0, 0, 24);
         listBox.setClipChildren(true);
         listBox.setClipToPadding(true);
+        listBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateVisibleRows());
         scroll.addView(listBox, new FrameLayout.LayoutParams(LIST_W, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        scanPrompt = new ScanPromptView(c);
+        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(
+                LIST_W - 24, 64, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        spLp.bottomMargin = 12;
+        scanPrompt.setVisibility(GONE);
+        scanPrompt.setOnClickListener(v -> startScan());
+        listClip.addView(scanPrompt, spLp);
 
         empty = Ui.place(this, new EmptyView(c), LIST_X, LIST_Y, LIST_W, LIST_BOTTOM - LIST_Y);
         empty.setVisibility(GONE);
@@ -301,10 +338,129 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         applyTheme(theme);
     }
 
+    @Override public boolean hasOverlappingRendering() {
+        return false;
+    }
+
+    static final int ROW_CULL_MARGIN_PX = 160;
+
+    /**
+     * Marks off-screen station rows {@link View#INVISIBLE} (never {@link View#GONE}) based on scroll
+     * position so entering Radio only records DisplayLists for visible rows while preserving exact
+     * scroll height (no {@code drawChild} override).
+     */
+    void updateVisibleRows() {
+        if (scroll == null || listBox == null) return;
+        int vh = scroll.getHeight();
+        if (vh <= 0) vh = LIST_BOTTOM - LIST_Y;
+        int sy = scroll.getScrollY();
+        int ty = Math.round(listBox.getTranslationY());
+        int top = sy - ty - ROW_CULL_MARGIN_PX;
+        int bottom = sy - ty + vh + ROW_CULL_MARGIN_PX;
+        for (int i = 0, n = listBox.getChildCount(); i < n; i++) {
+            View child = listBox.getChildAt(i);
+            int ct = child.getTop();
+            int cb = child.getBottom();
+            if (cb <= ct) continue;
+            int vis = (cb > top && ct < bottom) ? VISIBLE : INVISIBLE;
+            if (child.getVisibility() != vis) {
+                child.setVisibility(vis);
+            }
+        }
+    }
+
+    /** Staggers GPU texture upload for Hero + visible station row logos + star sprites while idle. */
+    void prewarmTextures(Handler targetUi, BooleanSupplier alive) {
+        prewarmTextures(targetUi, alive, null);
+    }
+
+    void prewarmTextures(Handler targetUi, BooleanSupplier alive, BooleanSupplier paused) {
+        List<Bitmap> bmps = new ArrayList<>(16);
+        if (heroStarFilledBmp != null && !heroStarFilledBmp.isRecycled()) bmps.add(heroStarFilledBmp);
+        if (heroStarOutlineBmp != null && !heroStarOutlineBmp.isRecycled()) bmps.add(heroStarOutlineBmp);
+        if (heroStarDimBmp != null && !heroStarDimBmp.isRecycled()) bmps.add(heroStarDimBmp);
+        if (rowStarFilledBmp != null && !rowStarFilledBmp.isRecycled()) bmps.add(rowStarFilledBmp);
+        if (rowStarOutlineBmp != null && !rowStarOutlineBmp.isRecycled()) bmps.add(rowStarOutlineBmp);
+        if (hero != null && hero.boundLogoBmp != null && !hero.boundLogoBmp.isRecycled()) {
+            bmps.add(hero.boundLogoBmp);
+        }
+        int limit = Math.min(rows.size(), 10);
+        for (int i = 0; i < limit; i++) {
+            Bitmap b = rows.get(i).boundBmp;
+            if (b != null && !b.isRecycled()) bmps.add(b);
+        }
+        Ui.prewarmBitmaps(targetUi, bmps, 3, 40L, alive, paused);
+    }
+
+    private boolean isEnterQuiet() {
+        return SystemClock.uptimeMillis() < enterQuietUntilMs;
+    }
+
+    private boolean allowChildAnim() {
+        return isShown() && !isEnterQuiet();
+    }
+
+    private void scheduleQuietFlush() {
+        ui.removeCallbacks(flushQuietUpdates);
+        long delay = Math.max(16L, enterQuietUntilMs - SystemClock.uptimeMillis() + 16L);
+        ui.postDelayed(flushQuietUpdates, delay);
+    }
+
+    private void runFlushQuietUpdates() {
+        if (!isAttachedToWindow() || getVisibility() != VISIBLE) {
+            pendingUpdate = null;
+            pendingLogosRefresh = false;
+            return;
+        }
+        if (isEnterQuiet()) {
+            scheduleQuietFlush();
+            return;
+        }
+        RadioController.State next = pendingUpdate;
+        pendingUpdate = null;
+        boolean refreshLogos = pendingLogosRefresh;
+        pendingLogosRefresh = false;
+        if (next != null) {
+            applyUpdate(next);
+        }
+        if (refreshLogos) {
+            applyLogosChanged();
+        }
+    }
+
+    private static Bitmap renderStarBitmap(int size, float outerR, boolean filled, float strokeW, int color) {
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setColor(color);
+        if (filled) {
+            p.setStyle(Paint.Style.FILL);
+        } else {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(strokeW);
+        }
+        Path path = new Path();
+        starPath(path, size * 0.5f, size * 0.5f, outerR);
+        c.drawPath(path, p);
+        return Ui.freezeBitmap(bmp);
+    }
+
+    private void rebuildStarSprites(Theme t) {
+        heroStarFilledBmp = renderStarBitmap(36, 14.5f, true, 0f, t.amber);
+        heroStarOutlineBmp = renderStarBitmap(36, 14.5f, false, 2.4f, t.ink2);
+        heroStarDimBmp = renderStarBitmap(36, 14.5f, false, 2.4f, t.ink3);
+        rowStarFilledBmp = renderStarBitmap(30, 12f, true, 0f, t.amber);
+        rowStarOutlineBmp = renderStarBitmap(30, 12f, false, 2.0f, Theme.alpha(t.ink3, 0.55f));
+    }
+
     void setPlaying(boolean on) {
         if (playing == on) return;
         playing = on;
         playPause.iconDrawable(on ? R.drawable.ic_pause : R.drawable.ic_play);
+        if (on && spottedSong != null) {
+            songStore.recordHeard(spottedSong);
+        }
         updateEqAnim();
         if (activeRow != null) activeRow.invalidate();
         refreshHero();
@@ -312,9 +468,28 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
     private void updateEqAnim() {
         ui.removeCallbacks(eqAnim);
-        if (playing && activeRow != null && isShown()) {
-            ui.postDelayed(eqAnim, 40L);
+        removeCallbacks(eqAnim);
+        eqAnimScheduled = false;
+        boolean heroWant = playing && state.freq > 0 && isShown();
+        boolean rowWant = playing && activeRow != null && isShown();
+        long delay = enterQuietUntilMs - SystemClock.uptimeMillis();
+        if (heroEq != null) {
+            heroEq.setRunning(heroWant && delay <= 16L);
         }
+        if (heroWant || rowWant) {
+            if (delay > 16L) {
+                eqAnimScheduled = true;
+                ui.postDelayed(eqAnim, delay);
+            } else if (rowWant) {
+                scheduleEqFrame();
+            }
+        }
+    }
+
+    private void scheduleEqFrame() {
+        if (eqAnimScheduled || !playing || activeRow == null || !isShown()) return;
+        eqAnimScheduled = true;
+        postOnAnimation(eqAnim);
     }
 
     private TunerSheet ensureTunerSheet() {
@@ -331,9 +506,9 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         return tunerSheet;
     }
 
-    private SavedSongsSheet ensureSavedSongsSheet() {
+    private SongHistorySheet ensureSavedSongsSheet() {
         if (savedSongsSheet != null) return savedSongsSheet;
-        savedSongsSheet = Ui.place(this, new SavedSongsSheet(getContext()), LX, LY, LW, LH);
+        savedSongsSheet = Ui.place(this, new SongHistorySheet(getContext()), LX, LY, LW, LH);
         savedSongsSheet.setVisibility(GONE);
         return savedSongsSheet;
     }
@@ -341,51 +516,57 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
     private void openTuner() {
         TunerSheet sheet = ensureTunerSheet();
         if (sheet.getVisibility() == VISIBLE) return;
-        if (savedSongsSheet != null) {
-            savedSongsSheet.animate().cancel();
-            savedSongsSheet.setVisibility(GONE);
+        if (savedSongsSheet != null && savedSongsSheet.getVisibility() == VISIBLE) {
+            Ui.sheetOut(savedSongsSheet);
         }
         sheet.set(state, phase == PH_AMS || phase == PH_NAMES);
         updateTunerReadout();
-        catcher.setVisibility(VISIBLE);
-        sheet.animate().cancel();
-        sheet.setAlpha(0f);
-        sheet.setTranslationY(12f);
-        sheet.setVisibility(VISIBLE);
-        sheet.animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(Ui.OUT)
-                .withLayer().withEndAction(null).start();
+        Ui.fade(catcher, true, Ui.DUR_FAST);
+        Ui.sheetIn(sheet);
     }
 
     private void openSavedSongs() {
-        SavedSongsSheet sheet = ensureSavedSongsSheet();
+        SongHistorySheet sheet = ensureSavedSongsSheet();
         if (sheet.getVisibility() == VISIBLE) return;
-        if (tunerSheet != null) {
-            tunerSheet.animate().cancel();
-            tunerSheet.setVisibility(GONE);
+        if (tunerSheet != null && tunerSheet.getVisibility() == VISIBLE) {
+            Ui.sheetOut(tunerSheet);
         }
         sheet.refresh();
-        catcher.setVisibility(VISIBLE);
-        sheet.animate().cancel();
-        sheet.setAlpha(0f);
-        sheet.setTranslationY(12f);
-        sheet.setVisibility(VISIBLE);
-        sheet.animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(Ui.OUT)
-                .withLayer().withEndAction(null).start();
+        Ui.fade(catcher, true, Ui.DUR_FAST);
+        Ui.sheetIn(sheet);
     }
 
     void closeMenu() {
-        catcher.setVisibility(GONE);
-        if (tunerSheet != null) {
-            tunerSheet.animate().cancel();
-            tunerSheet.setVisibility(GONE);
+        closeMenu(false);
+    }
+
+    private void closeMenu(boolean immediate) {
+        if (immediate) Ui.hideNow(catcher);
+        else Ui.fade(catcher, false, Ui.DUR_FAST);
+        if (tunerSheet != null && tunerSheet.getVisibility() == VISIBLE) {
+            if (immediate) Ui.hideNow(tunerSheet);
+            else Ui.sheetOut(tunerSheet);
         }
-        if (savedSongsSheet != null) {
-            savedSongsSheet.animate().cancel();
-            savedSongsSheet.setVisibility(GONE);
+        if (savedSongsSheet != null && savedSongsSheet.getVisibility() == VISIBLE) {
+            if (immediate) Ui.hideNow(savedSongsSheet);
+            else Ui.sheetOut(savedSongsSheet);
         }
     }
 
     void update(RadioController.State s) {
+        if (s == null) return;
+        if (isShown() && isEnterQuiet() && state.freq > 0 && phase == PH_IDLE) {
+            if (!s.equals(state)) {
+                pendingUpdate = s;
+                scheduleQuietFlush();
+            }
+            return;
+        }
+        pendingUpdate = null;
+        applyUpdate(s);
+    }
+
+    private void applyUpdate(RadioController.State s) {
         if (s.equals(state)) return;
         state = s;
         boolean am = isAm(s.band, s.freq);
@@ -425,24 +606,30 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         updateScanBadge();
         updateSpottedSong(s, am);
         refreshAll();
+        updateScanPrompt();
     }
 
     @Override public void applyTheme(Theme t) {
         theme = t;
+        rebuildStarSprites(t);
         setBackgroundColor(t.bg);
         more.colors(t.fill, t.fillActive, t.ink);
         more.badgeColor(t.accent);
-        for (Btn b : new Btn[]{seekDown, seekUp}) b.colors(t.fill, t.fillActive, t.ink);
+        seekDown.colors(t.fill, t.fillActive, t.ink);
+        seekUp.colors(t.fill, t.fillActive, t.ink);
         playPause.colors(t.accent, Ui.lerpColor(t.accent, 0xFF000000, .15f), 0xFFFFFFFF);
         cancelBtn.colors(t.surface, t.fillActive, t.ink);
         emptyCta.colors(t.accent, Ui.lerpColor(t.accent, 0xFF000000, .15f), 0xFFFFFFFF);
         hero.applyTheme(t);
         rightCard.applyTheme(t);
         signalStatus.applyTheme(t);
+        heroEq.setColor(t.accent);
         star.applyTheme(t);
         smartPill.applyTheme(t);
+        wifiHint.applyTheme(t);
         filterSeg.applyTheme(t);
         banner.applyTheme(t);
+        scanPrompt.applyTheme(t);
         empty.applyTheme(t);
         for (int i = 0; i < rows.size(); i++) rows.get(i).applyTheme(t);
         savedBtn.colors(0, t.fillActive, t.ink2);
@@ -458,14 +645,19 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         super.onAttachedToWindow();
         store.addListener(storeChanged);
         logos.addListener(logosChanged);
+        songStore.addListener(songStoreChanged);
         refreshAll();
     }
 
     @Override protected void onDetachedFromWindow() {
         store.removeListener(storeChanged);
         logos.removeListener(logosChanged);
+        songStore.removeListener(songStoreChanged);
         cancelSweep(true);
         ui.removeCallbacks(storeRefresh);
+        ui.removeCallbacks(flushQuietUpdates);
+        pendingUpdate = null;
+        pendingLogosRefresh = false;
         ui.removeCallbacks(clearPreview);
         ui.removeCallbacks(signalTick);
         cancelQualityRecord();
@@ -475,27 +667,56 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         playPause.animate().cancel();
         seekUp.animate().cancel();
         ui.removeCallbacks(eqAnim);
+        removeCallbacks(eqAnim);
+        eqAnimScheduled = false;
         super.onDetachedFromWindow();
+    }
+
+    @Override public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (isVisible) {
+            updateEqAnim();
+        } else {
+            ui.removeCallbacks(eqAnim);
+            removeCallbacks(eqAnim);
+            eqAnimScheduled = false;
+            if (heroEq != null) heroEq.setRunning(false);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (hasWindowFocus && isShown()) updateEqAnim();
     }
 
     @Override protected void onVisibilityChanged(View changed, int visibility) {
         super.onVisibilityChanged(changed, visibility);
         if (ui == null || changed != this) return;
         if (visibility == VISIBLE) {
+            // Defer live EQ bar invalidations, async radio Binder echoes & smooth scrolling past the
+            // panelIn transition so PowerVR GE8300 never stalls on mid-transition uploads or relayouts.
+            enterQuietUntilMs = SystemClock.uptimeMillis() + 340L;
+            updateVisibleRows();
             onSignalTick();
             updateEqAnim();
             if (spottedSong != null && (SystemClock.uptimeMillis() - spottedAtMs) >= SONG_MEMORY_MS) {
                 clearSpottedSong();
+                refreshHero();
             }
-            refreshHero();
             return;
         }
         // The page is left (or a stream of name sweeps would go on tuning behind another screen)
+        ui.removeCallbacks(flushQuietUpdates);
+        pendingUpdate = null;
+        pendingLogosRefresh = false;
         ui.removeCallbacks(eqAnim);
+        removeCallbacks(eqAnim);
+        eqAnimScheduled = false;
+        if (heroEq != null) heroEq.setRunning(false);
         ui.removeCallbacks(signalTick);
         cancelQualityRecord();
         cancelSweep(true);
-        closeMenu();
+        closeMenu(true);
     }
 
     private void onStoreChanged() {
@@ -507,10 +728,27 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
     }
 
     private void onLogosChanged() {
+        if (isShown() && isEnterQuiet()) {
+            pendingLogosRefresh = true;
+            scheduleQuietFlush();
+            return;
+        }
+        applyLogosChanged();
+    }
+
+    private void applyLogosChanged() {
         hero.refreshLogo();
         for (int i = 0; i < rows.size(); i++) {
             rows.get(i).refreshLogo();
         }
+        updateWifiHint();
+        if (getVisibility() != VISIBLE && isAttachedToWindow()) {
+            prewarmTextures(ui, () -> isAttachedToWindow() && getVisibility() != VISIBLE);
+        }
+    }
+
+    private void onSongStoreChanged() {
+        refreshHero();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -556,7 +794,9 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         int f = previewFreq > 0 ? previewFreq : state.freq;
         if (f <= 0) return;
         boolean am = previewFreq > 0 ? viewAm : isAm(state.band, state.freq);
-        store.learn(am, f, am ? RadioStationStore.BAND_AM : RadioStationStore.BAND_FM, state.ps);
+        if (previewFreq == 0 && state.livePs) {
+            store.learn(am, f, am ? RadioStationStore.BAND_AM : RadioStationStore.BAND_FM, state.ps);
+        }
         store.toggleChannelFavorite(am, f, am ? RadioStationStore.BAND_AM : RadioStationStore.BAND_FM);
     }
 
@@ -604,6 +844,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         banner.set(sweepAm ? "Scanning stations\u2026" : "Scanning & checking names\u2026", -1f, true);
         showBanner(true, true);
         updateScanBadge();
+        updateScanPrompt();
         refreshHero();
         if (tunerSheet != null) tunerSheet.set(state, true);
         if (!state.scanning) actions.ams();
@@ -706,6 +947,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         banner.set(message, 1f, false);
         showBanner(true, false);
         updateScanBadge();
+        updateScanPrompt();
         refreshHero();
         if (tunerSheet != null) tunerSheet.set(state, false);
         ui.postDelayed(doneClear, ms);
@@ -715,6 +957,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         if (phase != PH_DONE) return;
         phase = PH_IDLE;
         showBanner(false, false);
+        updateScanPrompt();
         refreshHero();
     }
 
@@ -728,15 +971,28 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         if (running && restore && origValid) actions.tune(origFreq, origBand, -1);
         showBanner(false, false);
         updateScanBadge();
+        updateScanPrompt();
         refreshHero();
         if (tunerSheet != null) tunerSheet.set(state, false);
     }
 
     private void showBanner(boolean on, boolean cancel) {
-        banner.setVisibility(on ? VISIBLE : GONE);
-        cancelBtn.setVisibility(on && cancel ? VISIBLE : GONE);
+        Ui.fade(banner, on, Ui.DUR_FAST);
+        Ui.fade(cancelBtn, on && cancel, Ui.DUR_FAST);
         int y = on ? BANNER_Y + BANNER_H + 10 : LIST_Y;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) listClip.getLayoutParams();
+        int oldY = lp != null ? lp.topMargin : y;
         Ui.move(listClip, LIST_X, y, LIST_W, LIST_BOTTOM - y);
+        if (oldY != y && isShown()) {
+            float startDy = (oldY - y) + listClip.getTranslationY();
+            listClip.animate().cancel();
+            listClip.setTranslationY(startDy);
+            listClip.animate().translationY(0f).setDuration(240L).setInterpolator(Ui.OUT)
+                    .withEndAction(null).start();
+        } else {
+            listClip.animate().cancel();
+            listClip.setTranslationY(0f);
+        }
     }
 
     private void updateScanBadge() {
@@ -775,7 +1031,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         long delay = signalMeter.nextStepDelayMs(now);
         if (delay > 0) {
             cancelQualityRecord();
-            ui.postDelayed(signalTick, delay);
+            long quietRemaining = Math.max(0L, enterQuietUntilMs - now);
+            ui.postDelayed(signalTick, Math.max(delay, quietRemaining));
         } else {
             maybeScheduleQualityRecord(now);
         }
@@ -869,22 +1126,35 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         if (previewFreq == 0) {
             if (songFeedback != null) {
                 smartPill.setFeedback(songFeedback);
-                smartPill.setVisibility(VISIBLE);
+                smartPill.showAnimated();
             } else if (spottedSong != null && phase == PH_IDLE && !state.scanning
                     && state.freq == spottedFreq && state.band == spottedBand) {
-                smartPill.setSpotify(spottedSong);
-                smartPill.setVisibility(VISIBLE);
+                smartPill.setSong(spottedSong, songStore.isFavorite(spottedSong));
+                smartPill.showAnimated();
             } else {
-                smartPill.clear();
-                smartPill.setVisibility(GONE);
+                smartPill.hideAnimated();
             }
         } else {
-            smartPill.clear();
-            smartPill.setVisibility(GONE);
+            smartPill.hideAnimated();
         }
 
         star.set(f > 0 && store.isChannelFavorite(am, f), f > 0);
         signalStatus.set(signalMeter.level(), state.freq > 0, signalMeter.isScanning(), viewAm);
+        if (heroEq != null) {
+            boolean showEq = state.freq > 0;
+            if (!allowChildAnim()) {
+                Ui.cancelAnim(heroEq);
+                heroEq.setAlpha(1f);
+                heroEq.setVisibility(showEq ? VISIBLE : GONE);
+            } else if (showEq && heroEq.getVisibility() != VISIBLE) {
+                Ui.fade(heroEq, true, Ui.DUR_FAST);
+            } else if (!showEq && heroEq.getVisibility() == VISIBLE) {
+                Ui.fade(heroEq, false, Ui.DUR_FAST);
+            }
+            boolean quiet = SystemClock.uptimeMillis() < enterQuietUntilMs - 16L;
+            heroEq.setRunning(playing && showEq && isShown() && !quiet);
+        }
+        updateWifiHint();
         if (tunerSheet != null) {
             tunerSheet.bandSeg.select(viewAm ? 1 : 0);
             tunerSheet.updateBandControls(viewAm);
@@ -903,7 +1173,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
         String rtInput = (s.rawRt != null && !s.rawRt.isEmpty()) ? s.rawRt : s.rt;
         String stationLabel = !s.ps.isEmpty() ? s.ps : store.nameFor(am, s.freq);
-        SongSpotter.Song parsed = SongSpotter.parse(rtInput, stationLabel);
+        SongSpotter.Song parsed = SongSpotter.parse(rtInput, stationLabel, s.freq, am, System.currentTimeMillis());
         if (parsed != null) {
             boolean sameSong = spottedSong != null
                     && spottedSong.artist.equals(parsed.artist)
@@ -912,6 +1182,9 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             spottedFreq = s.freq;
             spottedBand = s.band;
             spottedAtMs = now;
+            if (playing) {
+                songStore.recordHeard(parsed);
+            }
             ui.removeCallbacks(songExpire);
             ui.postDelayed(songExpire, SONG_MEMORY_MS);
             if (!sameSong) {
@@ -931,29 +1204,65 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         ui.removeCallbacks(clearSongFeedback);
     }
 
-    private void onSpotifyPillTap() {
+    private void onSongPillTap() {
         if (spottedSong == null || songFeedback != null) return;
-        SongSpotter.PlayOutcome outcome = SongSpotter.play(getContext(), spottedSong);
-        switch (outcome) {
-            case NATIVE_SPOTIFY:
-                songFeedback = "Opening Spotify\u2026";
-                break;
-            case AA_VOICE:
-                songFeedback = "Ask Android Auto\u2026";
-                break;
-            default:
-                songFeedback = "Saved song";
-                break;
-        }
+        boolean nowFav = songStore.toggleFavorite(spottedSong);
+        songFeedback = nowFav ? "Added to Favorites" : "Removed from Favorites";
         ui.removeCallbacks(clearSongFeedback);
         ui.postDelayed(clearSongFeedback, SONG_FEEDBACK_MS);
         refreshHero();
+    }
+
+    private void updateScanPrompt() {
+        boolean show = !listNone && !filterFav && phase == PH_IDLE && !state.scanning
+                && lastNamedCount < MIN_NAMED_CHANNELS_FOR_QUIET_LIST;
+        scanPrompt.setAm(viewAm);
+        int targetPad = show ? 88 : 24;
+        if (listBox.getPaddingBottom() != targetPad) {
+            listBox.setPadding(0, 0, 0, targetPad);
+        }
+        if (show == scanPromptShown) return;
+        scanPromptShown = show;
+        if (!allowChildAnim()) {
+            if (show) {
+                Ui.cancelAnim(scanPrompt);
+                scanPrompt.setAlpha(1f);
+                scanPrompt.setScaleX(1f);
+                scanPrompt.setScaleY(1f);
+                scanPrompt.setTranslationY(0f);
+                scanPrompt.setVisibility(VISIBLE);
+            } else {
+                Ui.hideNow(scanPrompt);
+            }
+        } else if (show) {
+            Ui.popIn(scanPrompt, Ui.DUR_MEDIUM);
+        } else {
+            Ui.popOut(scanPrompt, Ui.DUR_EXIT);
+        }
+    }
+
+    private void updateWifiHint() {
+        boolean show = !viewAm && logos.needsWifiForIcons(lastFmStations);
+        boolean wasShown = wifiHint.getVisibility() == VISIBLE;
+        if (show == wasShown) return;
+        if (!allowChildAnim()) {
+            if (show) {
+                Ui.cancelAnim(wifiHint);
+                wifiHint.setAlpha(1f);
+                wifiHint.setVisibility(VISIBLE);
+            } else {
+                Ui.hideNow(wifiHint);
+            }
+        } else {
+            Ui.fade(wifiHint, show, show ? Ui.DUR_MEDIUM : Ui.DUR_FAST);
+        }
     }
 
     private void refreshList(boolean force) {
         int v = store.version();
         int active = state.freq > 0 && isAm(state.band, state.freq) == viewAm ? state.freq : 0;
         if (!force && v == listVersion && viewAm == listAm && filterFav == listFav && active == listActive) return;
+        boolean filterChanged = filterFav != listFav;
         boolean activeChanged = active != listActive || viewAm != listAm || filterFav != listFav;
         listVersion = v;
         listAm = viewAm;
@@ -966,18 +1275,22 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             fmDedupVersion = v;
             fmDedupCount = all.size();
             if (all.size() > 1) Collections.sort(all, RadioStationStore.ORDER);
+            lastFmStations = all;
         }
         List<RadioStationStore.Station> shown = new ArrayList<>(all.size());
         int[] freqs = new int[all.size()];
         boolean[] favs = new boolean[all.size()];
         int favCount = 0;
+        int namedCount = 0;
         for (int i = 0; i < all.size(); i++) {
             RadioStationStore.Station s = all.get(i);
             freqs[i] = s.freq;
             favs[i] = s.favorite;
             if (s.favorite) favCount++;
+            if (s.named()) namedCount++;
             if (!filterFav || s.favorite) shown.add(s);
         }
+        lastNamedCount = namedCount;
         filterSeg.setLabel(0, all.isEmpty() ? "All" : "All " + all.size());
         filterSeg.setLabel(1, favCount == 0 ? "Favorites" : "Favorites " + favCount);
         dialFreqs = freqs;
@@ -1019,19 +1332,50 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         }
 
         boolean none = shown.isEmpty();
+        listNone = none;
         scroll.setVisibility(none ? INVISIBLE : VISIBLE);
-        empty.setVisibility(none ? VISIBLE : GONE);
+        if (filterChanged && !none && isShown()) {
+            Ui.glideIn(listBox, 0.35f, filterFav ? 12f : -12f, Ui.DUR_FAST);
+        }
         empty.set(filterFav);
-        emptyCta.setVisibility(none && !filterFav ? VISIBLE : GONE);
+        boolean showEmptyCta = none && !filterFav;
+        if (!allowChildAnim()) {
+            if (none) {
+                Ui.cancelAnim(empty);
+                empty.setAlpha(1f);
+                empty.setVisibility(VISIBLE);
+            } else {
+                Ui.hideNow(empty);
+            }
+            if (showEmptyCta) {
+                Ui.cancelAnim(emptyCta);
+                emptyCta.setAlpha(1f);
+                emptyCta.setVisibility(VISIBLE);
+            } else {
+                Ui.hideNow(emptyCta);
+            }
+        } else {
+            Ui.fade(empty, none, 200L);
+            Ui.fade(emptyCta, showEmptyCta, 200L);
+        }
+        updateScanPrompt();
+        updateWifiHint();
 
         if (activeChanged && activeIndex >= 0 && SystemClock.uptimeMillis() - lastScrollTouch > 4000) {
             final int y = Math.max(0, activeIndex * ROW_H - 2 * ROW_H);
-            // after the rows have been laid out, or the scroll range is still the old one
-            if (isShown()) scroll.postDelayed(() -> scroll.smoothScrollTo(0, y), 100);
-            else scroll.postDelayed(() -> scroll.scrollTo(0, y), 100);
+            // Jump directly during panel open (or while hidden) so smoothScrollTo does not dirty
+            // the 936x600 hardware layer during panelIn; smooth-scroll only on in-place station changes.
+            if (isShown() && SystemClock.uptimeMillis() >= enterQuietUntilMs) {
+                scroll.postDelayed(() -> scroll.smoothScrollTo(0, y), 100);
+            } else if (listBox.getHeight() > 0) {
+                scroll.scrollTo(0, y);
+            } else {
+                scroll.post(() -> scroll.scrollTo(0, y));
+            }
         } else if (activeChanged && activeIndex < 0) {
             scroll.scrollTo(0, 0);
         }
+        updateVisibleRows();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1059,6 +1403,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             card.theme(theme);
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
         @Override public void applyTheme(Theme t) {
             card.theme(t);
             invalidate();
@@ -1075,7 +1421,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
     /** The now-playing card: station emblem, dynamic hero typography (named station vs frequency), RadioText, and freq tap zone. */
     private final class Hero extends View implements Theme.Themed {
-        private static final float LOGO_X = 190f, LOGO_Y = 84f, LOGO_SIZE = 72f, LOGO_R = 18f;
+        private static final float LOGO_X = 190f, LOGO_Y = 84f, LOGO_SIZE = 72f, LOGO_R = 16.5f;
 
         private final CardDrawable card = new CardDrawable(22);
         private final Paint logoPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -1083,7 +1429,6 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         private final RectF logoRect = new RectF(LOGO_X, LOGO_Y, LOGO_X + LOGO_SIZE, LOGO_Y + LOGO_SIZE);
         private final RectF logoBorderRect = new RectF(LOGO_X + 0.5f, LOGO_Y + 0.5f,
                 LOGO_X + LOGO_SIZE - 0.5f, LOGO_Y + LOGO_SIZE - 0.5f);
-        private final Matrix logoMatrix = new Matrix();
         private final Drawable fallbackIcon;
 
         private final TextPaint nameLarge = Ui.text(Ui.BOLD, 38, -.025f);
@@ -1116,6 +1461,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             setSoundEffectsEnabled(false);
             applyTheme(theme);
         }
+
+        @Override public boolean hasOverlappingRendering() { return false; }
 
         void set(boolean am, int freq, boolean named, String rawName, String f, String u, String subtitle, String text) {
             String ps = rawName != null ? rawName : "";
@@ -1179,17 +1526,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                 if (res != null) next = res.bitmap;
             }
             if (next == boundLogoBmp) return false;
-            boundLogoBmp = next;
-            if (next != null && next.getWidth() > 0 && next.getHeight() > 0) {
-                BitmapShader shader = new BitmapShader(next, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                float k = LOGO_SIZE / (float) next.getWidth();
-                logoMatrix.setScale(k, k);
-                logoMatrix.postTranslate(LOGO_X, LOGO_Y);
-                shader.setLocalMatrix(logoMatrix);
-                logoPaint.setShader(shader);
-            } else {
-                logoPaint.setShader(null);
-            }
+            boundLogoBmp = (next != null && !next.isRecycled() && next.getWidth() > 0 && next.getHeight() > 0)
+                    ? next : null;
             return true;
         }
 
@@ -1242,9 +1580,9 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
         @Override protected void onDraw(Canvas c) {
             card.draw(c);
-            if (boundLogoBmp != null) {
-                logoPaint.setColor(0xFFFFFFFF);
-                c.drawRoundRect(logoRect, LOGO_R, LOGO_R, logoPaint);
+            if (boundLogoBmp != null && !boundLogoBmp.isRecycled()) {
+                logoPaint.setAlpha(255);
+                c.drawBitmap(boundLogoBmp, null, logoRect, logoPaint);
                 logoBorderPaint.setColor(theme.hairline);
                 c.drawRoundRect(logoBorderRect, LOGO_R - 0.5f, LOGO_R - 0.5f, logoBorderPaint);
             } else {
@@ -1293,6 +1631,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             set(0, false, false, false);
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
         void set(int lvl, boolean isTuned, boolean isScanning, boolean isAm) {
             boolean isStereo = !isAm && state != null && state.stereo;
             if (isTuned == tuned && isScanning == scanning && isAm == am && isStereo == stereo) return;
@@ -1322,66 +1662,111 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         }
     }
 
-    /** Unified contextual SmartPill below RadioText: Feedback / Spotify. */
+    /** Unified contextual SmartPill below RadioText: Feedback / Favorite current song. */
     private final class SmartPill extends View implements Theme.Themed {
-        static final int MODE_NONE = 0, MODE_FEEDBACK = 1, MODE_SPOTIFY = 2;
-        private static final float PAD_L = 16f, PAD_R = 18f, DOT_R = 4.5f, DOT_GAP = 9f;
-        private static final float ICON_S = 18f, ICON_GAP = 8f;
+        static final int MODE_NONE = 0, MODE_FEEDBACK = 1, MODE_SONG = 2;
+        private static final float PAD_L = 16f, PAD_R = 18f, STAR_R = 6.5f, STAR_GAP = 8f;
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint tp = Ui.text(Ui.BOLD, 16f);
         private final RectF r = new RectF();
-        private final Drawable musicIcon;
+        private final Path star = new Path();
         private final float dy;
 
         private int mode = MODE_NONE;
+        private boolean songFavorited;
         private String rawLabel = "";
         private String fittedLabel = "";
         private float textW;
 
         SmartPill(Context c) {
             super(c);
-            musicIcon = c.getDrawable(R.drawable.ic_music).mutate();
             Paint.FontMetrics fm = tp.getFontMetrics();
             dy = -(fm.ascent + fm.descent) / 2f;
+            paint.setStrokeJoin(Paint.Join.ROUND);
             Ui.press(this);
             setClickable(true);
             setOnClickListener(v -> {
-                if (mode == MODE_SPOTIFY) onSpotifyPillTap();
+                if (mode == MODE_SONG) onSongPillTap();
             });
         }
+
+        private boolean shownTarget;
 
         void clear() {
             if (mode == MODE_NONE) return;
             mode = MODE_NONE;
+            songFavorited = false;
             rawLabel = "";
             fittedLabel = "";
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
+        void showAnimated() {
+            if (shownTarget && getVisibility() == VISIBLE) return;
+            shownTarget = true;
+            if (!allowChildAnim()) {
+                Ui.cancelAnim(this);
+                setAlpha(1f);
+                setScaleX(1f);
+                setScaleY(1f);
+                setTranslationY(0f);
+                setVisibility(VISIBLE);
+            } else {
+                Ui.popIn(this, 200L);
+            }
+        }
+
+        void hideAnimated() {
+            if (!shownTarget && getVisibility() != VISIBLE) {
+                clear();
+                return;
+            }
+            shownTarget = false;
+            setClickable(false);
+            Ui.cancelAnim(this);
+            if (getVisibility() != VISIBLE || !allowChildAnim()) {
+                Ui.hideNow(this);
+                clear();
+                return;
+            }
+            setPivotX(getWidth() * 0.5f);
+            setPivotY(getHeight() * 0.5f);
+            animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).translationY(8f)
+                    .setDuration(Ui.DUR_FAST).setInterpolator(Ui.IN)
+                    .withEndAction(() -> {
+                        if (!shownTarget) {
+                            setVisibility(GONE);
+                            setScaleX(1f);
+                            setScaleY(1f);
+                            setTranslationY(0f);
+                            clear();
+                        }
+                    }).start();
+        }
+
         void setFeedback(String feedback) {
-            applyState(MODE_FEEDBACK, feedback);
+            applyState(MODE_FEEDBACK, feedback, true);
         }
 
-        void setSpotify(SongSpotter.Song song) {
+        void setSong(SongSpotter.Song song, boolean favorited) {
+            String prefix = favorited ? "Favorited \u00b7 " : "Favorite \u00b7 ";
             String next;
-            if (song.artist.isEmpty()) next = "Save song \u00b7 " + song.title;
-            else if (song.title.isEmpty()) next = "Save song \u00b7 " + song.artist;
-            else next = "Save song \u00b7 " + song.artist + " \u2013 " + song.title;
-            applyState(MODE_SPOTIFY, next);
+            if (song.artist.isEmpty()) next = prefix + song.title;
+            else if (song.title.isEmpty()) next = prefix + song.artist;
+            else next = prefix + song.artist + " \u2013 " + song.title;
+            applyState(MODE_SONG, next, favorited);
         }
 
-        private void applyState(int nextMode, String nextLabel) {
-            if (nextMode == mode && nextLabel.equals(rawLabel)) return;
+        private void applyState(int nextMode, String nextLabel, boolean favorited) {
+            if (nextMode == mode && songFavorited == favorited && nextLabel.equals(rawLabel)) return;
             mode = nextMode;
+            songFavorited = favorited;
             rawLabel = nextLabel;
             setClickable(nextMode != MODE_FEEDBACK);
 
-            float overhead;
-            if (nextMode == MODE_FEEDBACK || nextMode == MODE_SPOTIFY) {
-                overhead = PAD_L + DOT_R * 2f + DOT_GAP + PAD_R;
-            } else {
-                overhead = PAD_L + ICON_S + ICON_GAP + PAD_R;
-            }
+            float overhead = PAD_L + STAR_R * 2f + STAR_GAP + PAD_R;
             fittedLabel = Ui.fit(rawLabel, tp, PILL_MAX_W - overhead);
             textW = tp.measureText(fittedLabel);
             int targetW = Math.round(Ui.clamp(overhead + textW, PILL_MIN_W, PILL_MAX_W));
@@ -1406,10 +1791,11 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             if (mode == MODE_NONE) return;
             float w = getWidth(), h = getHeight();
             float rad = h / 2f;
-            boolean greenStyle = mode == MODE_FEEDBACK || mode == MODE_SPOTIFY;
+            boolean warmStyle = mode == MODE_FEEDBACK || songFavorited;
 
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Theme.over(greenStyle ? theme.greenSoft : theme.accentSoft, theme.surface));
+            int bgTint = warmStyle ? Theme.alpha(theme.amber, 0.16f) : theme.accentSoft;
+            paint.setColor(Theme.over(bgTint, theme.surface));
             r.set(0f, 0f, w, h);
             c.drawRoundRect(r, rad, rad, paint);
             if (isPressed() && mode != MODE_FEEDBACK) {
@@ -1421,39 +1807,160 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             float half = strokeW / 2f;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(strokeW);
-            if (greenStyle) paint.setColor(theme.greenBorder);
-            else paint.setColor(Theme.alpha(theme.accent, 0.22f));
+            paint.setColor(warmStyle ? Theme.alpha(theme.amber, 0.38f) : Theme.alpha(theme.accent, 0.24f));
             r.set(half, half, w - half, h - half);
             c.drawRoundRect(r, rad - half, rad - half, paint);
 
-            if (greenStyle) {
-                float contentW = DOT_R * 2f + DOT_GAP + textW;
-                float startX = (w - contentW) / 2f;
+            float contentW = STAR_R * 2f + STAR_GAP + textW;
+            float startX = (w - contentW) / 2f;
+            starPath(star, startX + STAR_R, h / 2f + 0.5f, STAR_R);
+            if (warmStyle) {
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.green);
-                c.drawCircle(startX + DOT_R, h / 2f, DOT_R, paint);
-                tp.setColor(theme.ink);
-                c.drawText(fittedLabel, startX + DOT_R * 2f + DOT_GAP, h / 2f + dy, tp);
+                paint.setColor(theme.amber);
             } else {
-                float contentW = ICON_S + ICON_GAP + textW;
-                float startX = (w - contentW) / 2f;
-                int mx = Math.round(startX);
-                int iy = Math.round(h / 2f - ICON_S / 2f);
-                musicIcon.setTint(theme.accent);
-                musicIcon.setBounds(mx, iy, mx + (int) ICON_S, iy + (int) ICON_S);
-                musicIcon.draw(c);
-
-                float textX = startX + ICON_S + ICON_GAP;
-                tp.setColor(theme.accent);
-                c.drawText(fittedLabel, textX, h / 2f + dy, tp);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.8f);
+                paint.setColor(theme.accent);
             }
+            c.drawPath(star, paint);
+
+            tp.setColor(warmStyle ? theme.ink : theme.accent);
+            c.drawText(fittedLabel, startX + STAR_R * 2f + STAR_GAP, h / 2f + dy, tp);
         }
     }
 
-    /** CarPlay/iOS-style segmented control with neutral elevated thumb. */
+    /** Smooth animated floating pop-up prompt in the station list when < 4 channels have names. */
+    private final class ScanPromptView extends View implements Theme.Themed {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+        private final TextPaint titleP = Ui.text(Ui.BOLD, 15.5f);
+        private final TextPaint subP = Ui.text(Ui.REGULAR, 12.5f);
+        private final TextPaint chipP = Ui.text(Ui.BOLD, 13.5f);
+        private final Drawable icon;
+        private boolean am;
+        private String title = "Few channels named", sub = "Tap to scan & learn station names";
+
+        ScanPromptView(Context c) {
+            super(c);
+            icon = c.getDrawable(R.drawable.ic_radio).mutate();
+            chipP.setTextAlign(Paint.Align.CENTER);
+            Ui.press(this);
+            setClickable(true);
+            setContentDescription("Scan for stations");
+        }
+
+        @Override public boolean hasOverlappingRendering() { return false; }
+
+        void setAm(boolean isAm) {
+            if (am == isAm) return;
+            am = isAm;
+            sub = isAm ? "Tap to search nearby AM stations" : "Tap to scan & learn station names";
+            invalidate();
+        }
+
+        @Override public void applyTheme(Theme t) {
+            invalidate();
+        }
+
+        @Override public void setPressed(boolean pressed) {
+            boolean was = isPressed();
+            super.setPressed(pressed);
+            if (was != pressed) invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            if (w <= 0f || h <= 0f) return;
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Theme.over(theme.accentSoft, theme.surface));
+            r.set(0f, 0f, w, h);
+            c.drawRoundRect(r, 18f, 18f, paint);
+            if (isPressed()) {
+                paint.setColor(theme.fill);
+                c.drawRoundRect(r, 18f, 18f, paint);
+            }
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.25f);
+            paint.setColor(Theme.alpha(theme.accent, 0.28f));
+            r.set(0.6f, 0.6f, w - 0.6f, h - 0.6f);
+            c.drawRoundRect(r, 17.4f, 17.4f, paint);
+
+            icon.setTint(theme.accent);
+            int iy = Math.round((h - 22f) / 2f);
+            icon.setBounds(16, iy, 38, iy + 22);
+            icon.draw(c);
+
+            float textMax = Math.max(80f, w - 134f);
+            titleP.setColor(theme.ink);
+            subP.setColor(theme.ink2);
+            c.drawText(Ui.fit(title, titleP, textMax), 48f, 27f, titleP);
+            c.drawText(Ui.fit(sub, subP, textMax), 48f, 47f, subP);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(theme.accent);
+            float chipW = 68f, chipH = 34f;
+            float cx = w - chipW - 14f, cy = (h - chipH) / 2f;
+            r.set(cx, cy, cx + chipW, cy + chipH);
+            c.drawRoundRect(r, 17f, 17f, paint);
+
+            chipP.setColor(0xFFFFFFFF);
+            Paint.FontMetrics fm = chipP.getFontMetrics();
+            c.drawText("Scan", cx + chipW / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, chipP);
+        }
+    }
+
+    /** Compact hint at the bottom of the Left card when channel icons need Wi-Fi to download. */
+    private final class WifiHintView extends View implements Theme.Themed {
+        private static final String LABEL = "Connect to Wi-Fi to download channel icons";
+        private final TextPaint tp = Ui.text(Ui.MEDIUM, 13f);
+        private final Drawable wifiIcon;
+        private final float dy;
+        private String fitted = LABEL;
+        private float textW;
+
+        WifiHintView(Context c) {
+            super(c);
+            wifiIcon = c.getDrawable(R.drawable.ic_wifi_3).mutate();
+            Paint.FontMetrics fm = tp.getFontMetrics();
+            dy = -(fm.ascent + fm.descent) / 2f;
+        }
+
+        @Override public boolean hasOverlappingRendering() { return false; }
+
+        @Override public void applyTheme(Theme t) {
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            fitted = Ui.fit(LABEL, tp, Math.max(80f, w - 26f));
+            textW = tp.measureText(fitted);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            if (w <= 0f || h <= 0f) return;
+            float iconSize = 15f, gap = 7f;
+            float totalW = iconSize + gap + textW;
+            float startX = Math.max(0f, (w - totalW) / 2f);
+            int ix = Math.round(startX);
+            int iy = Math.round((h - iconSize) / 2f);
+            wifiIcon.setTint(theme.ink3);
+            wifiIcon.setBounds(ix, iy, ix + Math.round(iconSize), iy + Math.round(iconSize));
+            wifiIcon.draw(c);
+
+            tp.setColor(theme.ink3);
+            c.drawText(fitted, startX + iconSize + gap, h / 2f + dy, tp);
+        }
+    }
+
+    /** CarPlay/iOS-style segmented control with smoothly gliding neutral elevated thumb. */
     private final class Seg extends View implements Theme.Themed {
         private final String[] labels;
         private int sel;
+        private float thumbPos;
+        private ValueAnimator thumbAnim;
         private final TextPaint tp = Ui.text(Ui.BOLD, 16.5f);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
@@ -1481,10 +1988,30 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             onSelect = l;
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
         void select(int i) {
             if (sel == i) return;
             sel = i;
-            invalidate();
+            if (thumbAnim != null) thumbAnim.cancel();
+            if (!isShown()) {
+                thumbPos = i;
+                invalidate();
+                return;
+            }
+            thumbAnim = ValueAnimator.ofFloat(thumbPos, (float) i);
+            thumbAnim.setDuration(220L);
+            thumbAnim.setInterpolator(Ui.OUT);
+            thumbAnim.addUpdateListener(a -> {
+                thumbPos = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            thumbAnim.start();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (thumbAnim != null) thumbAnim.cancel();
+            super.onDetachedFromWindow();
         }
 
         void setLabel(int i, String s) {
@@ -1512,7 +2039,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             int n = labels.length;
             float seg = (w - 8f) / n;
             float thumbR = (h - 8f) / 2f;
-            float l = 4f + sel * seg, rr = 4f + (sel + 1) * seg;
+            float l = 4f + thumbPos * seg, rr = l + seg;
             paint.setColor(theme.night ? Theme.over(0x26FFFFFF, theme.surface) : theme.surface);
             r.set(l, 4f, rr, h - 4f);
             c.drawRoundRect(r, thumbR, thumbR, paint);
@@ -1525,7 +2052,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             }
 
             for (int i = 0; i < n; i++) {
-                tp.setColor(i == sel ? theme.ink : theme.ink2);
+                float weight = Ui.clamp(1f - Math.abs(thumbPos - i), 0f, 1f);
+                tp.setColor(Ui.lerpColor(theme.ink2, theme.ink, weight));
                 c.drawText(labels[i], 4f + (i + .5f) * seg, h / 2f + dy, tp);
             }
         }
@@ -1534,29 +2062,36 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
     /** The favourite toggle of the station on air: a round button with a star drawn on it. */
     private final class StarButton extends View implements Theme.Themed {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
+        private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private boolean fav, enabled = true;
 
         StarButton(Context c) {
             super(c);
             Ui.press(this);
             setClickable(true);
-            paint.setStrokeJoin(Paint.Join.ROUND);
         }
+
+        @Override public boolean hasOverlappingRendering() { return false; }
 
         void set(boolean on, boolean can) {
             if (fav == on && enabled == can) return;
+            boolean toggled = fav != on;
             fav = on;
             enabled = can;
+            if (toggled && allowChildAnim() && getWidth() > 0) {
+                animate().cancel();
+                setPivotX(getWidth() * 0.5f);
+                setPivotY(getHeight() * 0.5f);
+                setScaleX(on ? 0.84f : 0.92f);
+                setScaleY(on ? 0.84f : 0.92f);
+                animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(Ui.POP)
+                        .withEndAction(null).start();
+            }
             invalidate();
         }
 
         @Override public void applyTheme(Theme t) {
             invalidate();
-        }
-
-        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            starPath(path, w / 2f, h / 2f + 1f, 14.5f);
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -1569,14 +2104,9 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                 paint.setColor(isPressed() ? theme.fillActive : theme.fill);
             }
             c.drawCircle(w / 2f, h / 2f, Math.min(w, h) / 2f, paint);
-            if (fav) {
-                paint.setColor(theme.amber);
-                c.drawPath(path, paint);
-            } else {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(2.4f);
-                paint.setColor(enabled ? theme.ink2 : theme.ink3);
-                c.drawPath(path, paint);
+            Bitmap starBmp = fav ? heroStarFilledBmp : (enabled ? heroStarOutlineBmp : heroStarDimBmp);
+            if (starBmp != null && !starBmp.isRecycled()) {
+                c.drawBitmap(starBmp, (w - starBmp.getWidth()) * 0.5f, (h - starBmp.getHeight()) * 0.5f + 1f, bmpPaint);
             }
         }
 
@@ -1642,6 +2172,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
             applyTheme(theme);
         }
+
+        @Override public boolean hasOverlappingRendering() { return false; }
 
         void setReadout(String f, String n) {
             String fittedName = Ui.fit(n, nameP, 216f);
@@ -1739,52 +2271,67 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         }
     }
 
-    /** Full-card SavedSongsSheet overlay inside Left Card: scrollable list of saved spotted songs. */
-    private final class SavedSongsSheet extends FrameLayout implements Theme.Themed {
-        private static final int ROW_H = 68;
+    /** Full-card SongHistorySheet overlay inside Left Card: scrollable Song History with Favorites filter. */
+    private final class SongHistorySheet extends FrameLayout implements Theme.Themed {
+        private static final int ROW_H = 74;
         private final CardDrawable card = new CardDrawable(26);
         private final TextPaint titleP = Ui.text(Ui.BOLD, 22);
         private final TextPaint emptyTitle = Ui.text(Ui.BOLD, 18), emptySub = Ui.text(Ui.REGULAR, 14);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Btn clearBtn, doneBtn;
+        private final Seg filterSeg;
         private final BounceScrollView songScroll;
         private final LinearLayout songList;
         private final View emptyBox;
-        private final SavedSongsStore songStore;
+        private boolean filterFavorites;
         private final Runnable storeObserver = this::refresh;
 
-        SavedSongsSheet(Context c) {
+        SongHistorySheet(Context c) {
             super(c);
             setWillNotDraw(false);
             setClickable(true);
-            songStore = SavedSongsStore.shared(c);
 
             clearBtn = Ui.place(this, new Btn(c).label("Clear", Ui.text(Ui.BOLD, 15)).radius(24),
                     240, 20, 88, 48);
-            clearBtn.setOnClickListener(v -> songStore.clear());
+            clearBtn.setOnClickListener(v -> songStore.clearUnfavorited());
 
             doneBtn = Ui.place(this, new Btn(c).label("Done", Ui.text(Ui.BOLD, 16)).radius(24),
                     340, 20, 88, 48);
             doneBtn.setOnClickListener(v -> closeMenu());
 
-            songScroll = Ui.place(this, new BounceScrollView(c), 24, 92, 404, 468);
+            filterSeg = Ui.place(this, new Seg(c, "All", "Favorites"), 24, 86, 404, 46);
+            songScroll = Ui.place(this, new BounceScrollView(c), 24, 144, 404, 416);
             songScroll.setVerticalScrollBarEnabled(false);
             songList = new LinearLayout(c);
             songList.setOrientation(LinearLayout.VERTICAL);
             songScroll.addView(songList, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+            filterSeg.onSelect(i -> {
+                boolean nextFav = i == 1;
+                if (filterFavorites == nextFav) return;
+                filterFavorites = nextFav;
+                refresh();
+                if (isShown() && songList.getChildCount() > 0) {
+                    Ui.glideIn(songList, 0.35f, nextFav ? 12f : -12f, Ui.DUR_FAST);
+                }
+            });
 
             emptyTitle.setTextAlign(Paint.Align.CENTER);
             emptySub.setTextAlign(Paint.Align.CENTER);
             emptyBox = Ui.place(this, new View(c) {
                 @Override protected void onDraw(Canvas canvas) {
                     float cx = getWidth() * 0.5f;
-                    canvas.drawText("No saved songs yet", cx, 180f, emptyTitle);
-                    canvas.drawText("Tap a spotted song to save it here.", cx, 210f, emptySub);
+                    canvas.drawText(filterFavorites ? "No favorites yet" : "No songs heard yet", cx, 154f, emptyTitle);
+                    canvas.drawText(filterFavorites
+                            ? "Star a song in history or on air."
+                            : "Songs spotted on RDS radio appear here.", cx, 184f, emptySub);
                 }
-            }, 24, 92, 404, 468);
+            }, 24, 144, 404, 416);
 
             applyTheme(theme);
         }
+
+        @Override public boolean hasOverlappingRendering() { return false; }
 
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
@@ -1798,16 +2345,31 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         }
 
         void refresh() {
-            List<SongSpotter.Song> items = songStore.list();
+            int total = songStore.size();
+            int favs = songStore.favoriteCount();
+            int unfavorited = songStore.unfavoritedCount();
+            filterSeg.setLabel(0, total == 0 ? "All" : "All " + total);
+            filterSeg.setLabel(1, favs == 0 ? "Favorites" : "Favorites " + favs);
+
+            List<SongSpotter.Song> items = songStore.list(filterFavorites);
             boolean hasItems = !items.isEmpty();
-            clearBtn.setVisibility(hasItems ? VISIBLE : GONE);
-            songScroll.setVisibility(hasItems ? VISIBLE : GONE);
-            emptyBox.setVisibility(hasItems ? GONE : VISIBLE);
+            boolean showClear = !filterFavorites && unfavorited > 0;
+            if (isShown()) {
+                Ui.fade(clearBtn, showClear, Ui.DUR_FAST);
+                Ui.fade(emptyBox, !hasItems, 200L);
+            } else {
+                clearBtn.setVisibility(showClear ? VISIBLE : GONE);
+                emptyBox.setVisibility(hasItems ? GONE : VISIBLE);
+            }
+            emptyBox.invalidate();
+            songScroll.setVisibility(hasItems ? VISIBLE : INVISIBLE);
             songList.removeAllViews();
             Context c = getContext();
             for (int i = 0; i < items.size(); i++) {
                 SongSpotter.Song song = items.get(i);
-                songList.addView(new SavedSongRow(c, song, i < items.size() - 1),
+                boolean nextIsFav = i + 1 < items.size() && items.get(i + 1).favorite;
+                boolean showDivider = !song.favorite && !nextIsFav && i < items.size() - 1;
+                songList.addView(new SongHistoryRow(c, song, showDivider),
                         new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, ROW_H));
             }
         }
@@ -1819,6 +2381,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             emptySub.setColor(t.ink2);
             clearBtn.colors(t.fill, t.fillActive, t.red);
             doneBtn.colors(t.fill, t.fillActive, t.ink);
+            filterSeg.applyTheme(t);
             for (int i = 0; i < songList.getChildCount(); i++) {
                 View child = songList.getChildAt(i);
                 if (child instanceof Theme.Themed) ((Theme.Themed) child).applyTheme(t);
@@ -1832,37 +2395,67 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
 
         @Override protected void onDraw(Canvas c) {
             card.draw(c);
-            c.drawText("Saved songs", 24f, 52f, titleP);
+            c.drawText("Song history", 24f, 52f, titleP);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(theme.hairline);
-            c.drawRect(24f, 80f, 428f, 81f, paint);
+            c.drawRect(24f, 76f, 428f, 77f, paint);
         }
 
-        private final class SavedSongRow extends FrameLayout implements Theme.Themed {
+        private final class SongHistoryRow extends FrameLayout implements Theme.Themed {
             private final SongSpotter.Song song;
             private final boolean showHairline;
             private final TextPaint mainP = Ui.text(Ui.BOLD, 16);
             private final TextPaint subP = Ui.text(Ui.REGULAR, 13.5f);
             private final Paint rowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final RectF rowRect = new RectF();
+            private final Path starPath = new Path();
             private final Btn delBtn;
             private String mainText = "", subText = "";
+            private boolean fav;
+            private float favT;
+            private ValueAnimator favAnim;
 
-            SavedSongRow(Context c, SongSpotter.Song song, boolean showHairline) {
+            SongHistoryRow(Context c, SongSpotter.Song song, boolean showHairline) {
                 super(c);
                 this.song = song;
+                this.fav = song.favorite;
+                this.favT = song.favorite ? 1f : 0f;
                 this.showHairline = showHairline;
                 setWillNotDraw(false);
                 setClickable(true);
                 Ui.press(this);
                 setOnClickListener(v -> {
-                    SongSpotter.play(getContext(), song);
-                    closeMenu();
+                    boolean next = songStore.toggleFavorite(song);
+                    animateFav(next);
                 });
-                delBtn = Ui.place(this, new Btn(c).label("\u00d7", Ui.text(Ui.BOLD, 18)).radius(18),
-                        362, 16, 36, 36);
-                delBtn.setContentDescription("Remove saved song");
+                delBtn = Ui.place(this, new Btn(c).label("\u00d7", Ui.text(Ui.BOLD, 18)).radius(17),
+                        364, 20, 34, 34);
+                delBtn.setContentDescription("Remove song");
                 delBtn.setOnClickListener(v -> songStore.remove(song));
                 applyTheme(theme);
+            }
+
+            private void animateFav(boolean next) {
+                if (fav == next) return;
+                fav = next;
+                if (favAnim != null) favAnim.cancel();
+                if (!isShown()) {
+                    favT = next ? 1f : 0f;
+                    invalidate();
+                    return;
+                }
+                favAnim = ValueAnimator.ofFloat(favT, next ? 1f : 0f).setDuration(200L);
+                favAnim.setInterpolator(Ui.OUT);
+                favAnim.addUpdateListener(a -> {
+                    favT = (float) a.getAnimatedValue();
+                    invalidate();
+                });
+                favAnim.start();
+            }
+
+            @Override protected void onDetachedFromWindow() {
+                if (favAnim != null) favAnim.cancel();
+                super.onDetachedFromWindow();
             }
 
             @Override public void applyTheme(Theme t) {
@@ -1873,25 +2466,53 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             }
 
             @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-                float avail = Math.max(80f, w - 60f);
+                float avail = Math.max(80f, w - 102f);
                 String primary = !song.title.isEmpty() ? song.title : song.artist;
+                String stationInfo = song.stationLabel();
                 String secondary;
                 if (!song.artist.isEmpty() && !song.title.isEmpty()) {
-                    secondary = song.stationName.isEmpty() ? song.artist : (song.artist + " \u00b7 " + song.stationName);
+                    secondary = stationInfo.isEmpty() ? song.artist : (song.artist + " \u00b7 " + stationInfo);
                 } else {
-                    secondary = song.stationName;
+                    secondary = stationInfo;
                 }
                 mainText = Ui.fit(primary, mainP, avail);
                 subText = Ui.fit(secondary, subP, avail);
+                starPath(starPath, w - 64f, h / 2f, 11f);
             }
 
             @Override protected void onDraw(Canvas c) {
-                c.drawText(mainText, 4f, 30f, mainP);
-                if (!subText.isEmpty()) c.drawText(subText, 4f, 52f, subP);
-                if (showHairline) {
+                int w = getWidth(), h = getHeight();
+                if (favT > 0.01f) {
+                    rowRect.set(0f, 4f, w, h - 4f);
+                    rowPaint.setStyle(Paint.Style.FILL);
+                    int favBg = Theme.over(Theme.alpha(theme.amber, 0.13f), theme.surface);
+                    rowPaint.setColor(Theme.alpha(favBg, favT));
+                    c.drawRoundRect(rowRect, 14f, 14f, rowPaint);
+
+                    rowPaint.setStyle(Paint.Style.STROKE);
+                    rowPaint.setStrokeWidth(1f);
+                    rowPaint.setColor(Theme.alpha(theme.amber, 0.28f * favT));
+                    c.drawRoundRect(rowRect, 14f, 14f, rowPaint);
+                } else if (showHairline) {
                     rowPaint.setStyle(Paint.Style.FILL);
                     rowPaint.setColor(theme.hairline);
-                    c.drawRect(4f, getHeight() - 1f, getWidth() - 4f, getHeight(), rowPaint);
+                    c.drawRect(8f, h - 1f, w - 8f, h, rowPaint);
+                }
+
+                c.drawText(mainText, 12f, 32f, mainP);
+                if (!subText.isEmpty()) c.drawText(subText, 12f, 54f, subP);
+
+                if (favT > 0.01f) {
+                    rowPaint.setStyle(Paint.Style.FILL);
+                    rowPaint.setColor(Theme.alpha(theme.amber, favT));
+                    c.drawPath(starPath, rowPaint);
+                }
+                if (favT < 0.99f) {
+                    rowPaint.setStyle(Paint.Style.STROKE);
+                    rowPaint.setStrokeWidth(2f);
+                    rowPaint.setStrokeJoin(Paint.Join.ROUND);
+                    rowPaint.setColor(Theme.alpha(theme.ink3, 0.55f * (1f - favT)));
+                    c.drawPath(starPath, rowPaint);
                 }
             }
         }
@@ -1903,6 +2524,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         private static final float ROW_H_TOGGLE = 56f;
         private final String[] labels = {"Local stations only (LOC)", "Stereo reception", "RDS info & names"};
         private final boolean[] values = new boolean[ROW_COUNT];
+        private final float[] knobPos = new float[ROW_COUNT];
+        private final ValueAnimator[] knobAnims = new ValueAnimator[ROW_COUNT];
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint tp = Ui.text(Ui.MEDIUM, 17f);
         private final RectF r = new RectF();
@@ -1918,12 +2541,41 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             setHapticFeedbackEnabled(false);
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
         void set(boolean loc, boolean stereo, boolean rds) {
             if (values[0] == loc && values[1] == stereo && values[2] == rds) return;
-            values[0] = loc;
-            values[1] = stereo;
-            values[2] = rds;
+            setRow(0, loc);
+            setRow(1, stereo);
+            setRow(2, rds);
             invalidate();
+        }
+
+        private void setRow(int idx, boolean on) {
+            if (values[idx] == on) return;
+            values[idx] = on;
+            float target = on ? 1f : 0f;
+            if (knobAnims[idx] != null) knobAnims[idx].cancel();
+            if (!isShown()) {
+                knobPos[idx] = target;
+                return;
+            }
+            ValueAnimator a = ValueAnimator.ofFloat(knobPos[idx], target);
+            a.setDuration(200L);
+            a.setInterpolator(Ui.OUT);
+            a.addUpdateListener(anim -> {
+                knobPos[idx] = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            knobAnims[idx] = a;
+            a.start();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            for (int i = 0; i < ROW_COUNT; i++) {
+                if (knobAnims[i] != null) knobAnims[i].cancel();
+            }
+            super.onDetachedFromWindow();
         }
 
         @Override public void applyTheme(Theme t) {
@@ -1952,13 +2604,13 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                 tp.setColor(theme.ink);
                 c.drawText(labels[i], 18f, cy + dy, tp);
 
-                boolean on = values[i];
-                paint.setColor(on ? theme.accent : theme.fillActive);
+                float pos = knobPos[i];
+                paint.setColor(Ui.lerpColor(theme.fillActive, theme.accent, pos));
                 r.set(336f, cy - 14f, 386f, cy + 14f);
                 c.drawRoundRect(r, 14f, 14f, paint);
 
                 paint.setColor(0xFFFFFFFF);
-                c.drawCircle(on ? 372f : 350f, cy, 11f, paint);
+                c.drawCircle(350f + 22f * pos, cy, 11f, paint);
             }
         }
 
@@ -2012,6 +2664,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             setClickable(true);
             setSoundEffectsEnabled(false);
         }
+
+        @Override public boolean hasOverlappingRendering() { return false; }
 
         void setStation(boolean isAm, int f) {
             boolean bandChanged = am != isAm;
@@ -2174,6 +2828,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             super(c);
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
         void set(String t, float p, boolean cancel) {
             text = t == null ? "" : t;
             progress = p;
@@ -2236,6 +2892,8 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             applyTheme(theme);
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
         void set(boolean fav) {
             if (favorites == fav) return;
             favorites = fav;
@@ -2276,14 +2934,12 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         private final RectF thumbRect = new RectF(THUMB_X, THUMB_Y, THUMB_X + THUMB_SIZE, THUMB_Y + THUMB_SIZE);
         private final RectF borderRect = new RectF(THUMB_X + 0.5f, THUMB_Y + 0.5f,
                 THUMB_X + THUMB_SIZE - 0.5f, THUMB_Y + THUMB_SIZE - 0.5f);
-        private final Matrix thumbMatrix = new Matrix();
-        private final Path star = new Path();
         private final Runnable dismissConfirm = () -> setConfirm(false);
         int freq;
         boolean am, fav, active, confirm, showDivider;
         float downX;
-        private float confirmT;
-        private ValueAnimator confirmAnim;
+        private float confirmT, activeT;
+        private ValueAnimator confirmAnim, activeAnim;
         private String title = "", sub = "", stationName = "";
         private Bitmap boundBmp;
         private boolean logoDirty;
@@ -2299,13 +2955,17 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             borderPaint.setStrokeWidth(1f);
         }
 
+        @Override public boolean hasOverlappingRendering() { return false; }
+
         void set(RadioStationStore.Station s, boolean on, boolean divider) {
-            if (s.freq != freq || s.am() != am) setConfirmImmediate(false);
             String nextName = s.name != null ? s.name : "";
             boolean keyChanged = s.freq != freq || s.am() != am || !nextName.equals(stationName);
+            if (!keyChanged && fav == s.favorite && active == on && showDivider == divider) return;
+            if (s.freq != freq || s.am() != am) setConfirmImmediate(false);
             freq = s.freq;
             am = s.am();
             fav = s.favorite;
+            boolean activeChanged = active != on;
             active = on;
             showDivider = divider;
             stationName = nextName;
@@ -2314,34 +2974,45 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             title = Ui.fit(s.named() ? s.name : f, rowNameP, MAX_TEXT_W);
             sub = s.named() ? f : "";
             if (keyChanged) {
-                logoDirty = true;
+                if (activeAnim != null) activeAnim.cancel();
+                activeT = on ? 1f : 0f;
+                logoDirty = false;
                 boundBmp = null;
-                thumbPaint.setShader(null);
+                // Eagerly resolve RAM-cached logo / enqueue background prep ahead of frame 0 onDraw.
+                bindLogo();
+            } else if (activeChanged) {
+                animateActive(on);
             }
             invalidate();
         }
 
+        private void animateActive(boolean on) {
+            if (activeAnim != null) activeAnim.cancel();
+            if (!allowChildAnim()) {
+                activeT = on ? 1f : 0f;
+                return;
+            }
+            activeAnim = ValueAnimator.ofFloat(activeT, on ? 1f : 0f).setDuration(220L);
+            activeAnim.setInterpolator(Ui.OUT);
+            activeAnim.addUpdateListener(a -> {
+                activeT = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            activeAnim.start();
+        }
+
         void refreshLogo() {
             if (freq <= 0) return;
-            logoDirty = true;
-            invalidate();
+            logoDirty = false;
+            if (bindLogo()) invalidate();
         }
 
         private boolean bindLogo() {
             RadioLogoStore.LogoResult res = logos.resolveOrEnqueue(am, freq, stationName);
             Bitmap next = res != null ? res.bitmap : null;
             if (next == boundBmp) return false;
-            boundBmp = next;
-            if (next != null && next.getWidth() > 0 && next.getHeight() > 0) {
-                BitmapShader shader = new BitmapShader(next, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                float k = THUMB_SIZE / (float) next.getWidth();
-                thumbMatrix.setScale(k, k);
-                thumbMatrix.postTranslate(THUMB_X, THUMB_Y);
-                shader.setLocalMatrix(thumbMatrix);
-                thumbPaint.setShader(shader);
-            } else {
-                thumbPaint.setShader(null);
-            }
+            boundBmp = (next != null && !next.isRecycled() && next.getWidth() > 0 && next.getHeight() > 0)
+                    ? next : null;
             return true;
         }
 
@@ -2381,15 +3052,12 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         @Override protected void onDetachedFromWindow() {
             removeCallbacks(dismissConfirm);
             if (confirmAnim != null) confirmAnim.cancel();
+            if (activeAnim != null) activeAnim.cancel();
             super.onDetachedFromWindow();
         }
 
         @Override public void applyTheme(Theme t) {
             invalidate();
-        }
-
-        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            starPath(star, w - 34f, h / 2f, 12f);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
@@ -2417,26 +3085,27 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                         c.save();
                         c.translate(-10f * confirmT, 0f);
                     }
-                    if (active || isPressed()) {
+                    if (activeT > 0.01f || isPressed()) {
                         paint.setStyle(Paint.Style.FILL);
                         r.set(4f, 3f, w - 4f, h - 3f);
-                        if (active) {
-                            paint.setColor(Theme.alpha(Theme.over(theme.accentSoft, theme.surface), normA));
+                        if (activeT > 0.01f) {
+                            paint.setColor(Theme.alpha(Theme.over(theme.accentSoft, theme.surface), normA * activeT));
                             c.drawRoundRect(r, 16f, 16f, paint);
                         }
                         if (isPressed()) {
                             paint.setColor(Theme.alpha(theme.fill, normA));
                             c.drawRoundRect(r, 16f, 16f, paint);
                         }
-                    } else if (showDivider) {
+                    }
+                    if (showDivider && activeT < 0.5f) {
                         paint.setStyle(Paint.Style.FILL);
-                        paint.setColor(Theme.alpha(theme.hairline, normA));
+                        paint.setColor(Theme.alpha(theme.hairline, normA * (1f - activeT)));
                         c.drawRect(TEXT_X, h - 1f, w - 22f, h, paint);
                     }
 
-                    if (boundBmp != null) {
+                    if (boundBmp != null && !boundBmp.isRecycled()) {
                         thumbPaint.setAlpha(Math.round(255f * normA));
-                        c.drawRoundRect(thumbRect, THUMB_R, THUMB_R, thumbPaint);
+                        c.drawBitmap(boundBmp, null, thumbRect, thumbPaint);
                         borderPaint.setColor(Theme.alpha(theme.hairline, normA));
                         c.drawRoundRect(borderRect, THUMB_R - 0.5f, THUMB_R - 0.5f, borderPaint);
                     } else if (freq > 0) {
@@ -2445,7 +3114,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                         c.drawRoundRect(thumbRect, THUMB_R, THUMB_R, paint);
                     }
 
-                    rowNameP.setColor(Theme.alpha(active ? theme.accent : theme.ink, normA));
+                    rowNameP.setColor(Theme.alpha(Ui.lerpColor(theme.ink, theme.accent, activeT), normA));
                     rowSubP.setColor(Theme.alpha(theme.ink2, normA));
                     if (sub.isEmpty()) {
                         c.drawText(title, TEXT_X, 45f, rowNameP);
@@ -2454,15 +3123,16 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                         c.drawText(sub, TEXT_X, 55f, rowSubP);
                     }
 
-                    if (active) {
+                    if (active || activeT > 0.01f) {
                         paint.setStyle(Paint.Style.FILL);
-                        paint.setColor(Theme.alpha(theme.accent, normA));
+                        paint.setColor(Theme.alpha(theme.accent, normA * activeT));
                         float cy = h / 2f;
+                        long nowMs = (active && playing) ? SystemClock.uptimeMillis() : 0L;
                         for (int i = 0; i < 3; i++) {
                             float x = 310f + i * 7f;
                             float bh;
-                            if (playing) {
-                                float wave = 0.5f + 0.5f * (float) Math.sin(eqTick * EQ_SPEED[i] + EQ_PHASE[i]);
+                            if (active && playing) {
+                                float wave = 0.5f + 0.5f * (float) Math.sin(nowMs * EQ_SPEED_MS[i] + EQ_PHASE[i]);
                                 bh = EQ_MIN[i] + (EQ_MAX[i] - EQ_MIN[i]) * wave;
                             } else {
                                 bh = EQ_BARS[i] * 0.45f;
@@ -2470,18 +3140,18 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
                             r.set(x, cy - bh / 2f, x + 3.5f, cy + bh / 2f);
                             c.drawRoundRect(r, 1.75f, 1.75f, paint);
                         }
+                        if (active && playing && RadioPanelView.this.isShown()
+                                && !eqAnimScheduled && nowMs >= enterQuietUntilMs) {
+                            scheduleEqFrame();
+                        }
                     }
 
-                    if (fav) {
-                        paint.setStyle(Paint.Style.FILL);
-                        paint.setColor(Theme.alpha(theme.amber, normA));
-                    } else {
-                        paint.setStyle(Paint.Style.STROKE);
-                        paint.setStrokeWidth(2.0f);
-                        paint.setStrokeJoin(Paint.Join.ROUND);
-                        paint.setColor(Theme.alpha(theme.ink3, 0.55f * normA));
+                    Bitmap starBmp = fav ? rowStarFilledBmp : rowStarOutlineBmp;
+                    if (starBmp != null && !starBmp.isRecycled()) {
+                        thumbPaint.setAlpha(Math.round(255f * normA));
+                        c.drawBitmap(starBmp, (w - 34f) - starBmp.getWidth() * 0.5f,
+                                h * 0.5f - starBmp.getHeight() * 0.5f, thumbPaint);
                     }
-                    c.drawPath(star, paint);
                     if (sliding) c.restore();
                 }
             }

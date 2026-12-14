@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ResultReceiver;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.lang.reflect.Field;
@@ -21,6 +22,10 @@ import java.util.Enumeration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+
+import dev.hizpo.aa.AaPrefs;
 
 /**
  * Manages the Android 10 SoftAP hotspot on ap0/wlan1/wlan0 for wireless Android Auto.
@@ -53,10 +58,22 @@ public final class SoftApController {
     private final String defaultPassword;
     private volatile String activeSsid;
     private volatile String activePassword;
+    private final Object reservationLock = new Object();
     private volatile WifiManager.LocalOnlyHotspotReservation localOnlyReservation;
-    private final Runnable restoreWifiTask = this::restoreWifi;
+    private volatile CountDownLatch activeLatch;
+    private volatile boolean fiveGhzFailed;
+    private final AtomicLong startGen = new AtomicLong();
+    private volatile long restoreWifiGen = -1L;
+    private final Runnable restoreWifiTask = this::restoreWifiIfStillStopped;
+    private final Runnable restoreWifiRetryTask = this::restoreWifiIfStillStopped;
 
-    private void restoreWifi() {
+    private static long elapsedMs() {
+        long t = SystemClock.elapsedRealtime();
+        return t > 0L ? t : (System.nanoTime() / 1_000_000L);
+    }
+
+    private void restoreWifiIfStillStopped() {
+        if (startGen.get() != restoreWifiGen || isActive()) return;
         try {
             if (wifi != null && !wifi.isWifiEnabled()) wifi.setWifiEnabled(true);
         } catch (RuntimeException ignored) { }
@@ -66,9 +83,9 @@ public final class SoftApController {
         this.app = context.getApplicationContext();
         this.wifi = app.getSystemService(WifiManager.class);
         this.cm = app.getSystemService(ConnectivityManager.class);
-        android.content.SharedPreferences prefs = app.getSharedPreferences("aa_prefs", Context.MODE_PRIVATE);
-        String savedSsid = prefs.getString("ap_ssid", "");
-        String savedPass = prefs.getString("ap_pass", "");
+        android.content.SharedPreferences prefs = AaPrefs.get(app);
+        String savedSsid = prefs != null ? prefs.getString("ap_ssid", "") : "";
+        String savedPass = prefs != null ? prefs.getString("ap_pass", "") : "";
         if (savedSsid.isEmpty() || savedPass.length() < 8) {
             SecureRandom rng = new SecureRandom();
             savedSsid = String.format("206_AA_%04X", rng.nextInt(0x10000));
@@ -76,10 +93,18 @@ public final class SoftApController {
             StringBuilder pw = new StringBuilder(12);
             for (int i = 0; i < 12; i++) pw.append(chars.charAt(rng.nextInt(chars.length())));
             savedPass = pw.toString();
-            prefs.edit().putString("ap_ssid", savedSsid).putString("ap_pass", savedPass).apply();
+            if (prefs != null) {
+                prefs.edit().putString("ap_ssid", savedSsid).putString("ap_pass", savedPass).apply();
+            }
         }
         this.defaultSsid = savedSsid;
         this.defaultPassword = savedPass;
+    }
+
+    public void cancelStart() {
+        startGen.incrementAndGet();
+        CountDownLatch l = activeLatch;
+        if (l != null) l.countDown();
     }
 
     public boolean isActive() {
@@ -87,42 +112,68 @@ public final class SoftApController {
     }
 
     @SuppressWarnings("deprecation")
-    public ApInfo startBlocking(long timeoutMs) {
+    public ApInfo startBlocking(long timeoutMs, BooleanSupplier stillRequested) {
         if (wifi == null || cm == null) return null;
+        final long gen = startGen.incrementAndGet();
+        // A detach can cancel the attempt while RFCOMM negotiation is starting,
+        // before this controller has allocated a generation or installed its latch.
+        if (!stillRequested.getAsBoolean()) return null;
         main.removeCallbacks(restoreWifiTask);
+        main.removeCallbacks(restoreWifiRetryTask);
         closeLocalOnlyReservation();
+
+        if (isWifiApEnabled()) {
+            stopTetheringAndWait(1500L, gen);
+            if (startGen.get() != gen) return null;
+        }
 
         try {
             if (wifi.isWifiEnabled()) {
                 wifi.setWifiEnabled(false);
-                long offDeadline = System.currentTimeMillis() + 1500L;
-                while (wifi.isWifiEnabled() && System.currentTimeMillis() < offDeadline) {
-                    try { Thread.sleep(100); } catch (InterruptedException e) { break; }
+                long offDeadline = elapsedMs() + 1500L;
+                while (startGen.get() == gen && wifi.isWifiEnabled() && elapsedMs() < offDeadline) {
+                    try { Thread.sleep(50); } catch (InterruptedException e) { break; }
                 }
             }
         } catch (RuntimeException ignored) { }
+        if (startGen.get() != gen) return null;
 
-        // Try 5 GHz tethering first (AIC8800 preferred), then 2.4 GHz tethering if 5 GHz fails
-        ApInfo tetherAp = tryTetheringPath(true, Math.min(timeoutMs, 4500L));
+        boolean firstBand5Ghz = !fiveGhzFailed;
+        ApInfo tetherAp = tryTetheringPath(firstBand5Ghz, Math.min(timeoutMs, 3800L), gen);
         if (tetherAp != null) return tetherAp;
+        if (startGen.get() != gen) {
+            stopTetheringQuietly();
+            return null;
+        }
+        if (firstBand5Ghz) fiveGhzFailed = true;
 
-        stopTetheringQuietly();
-        tetherAp = tryTetheringPath(false, Math.min(timeoutMs, 4000L));
-        if (tetherAp != null) return tetherAp;
+        stopTetheringAndWait(1200L, gen);
+        if (startGen.get() != gen) return null;
 
-        stopTetheringQuietly();
+        tetherAp = tryTetheringPath(!firstBand5Ghz, Math.min(timeoutMs, 3500L), gen);
+        if (tetherAp != null) {
+            if (!firstBand5Ghz) fiveGhzFailed = false;
+            return tetherAp;
+        }
+        if (startGen.get() != gen) {
+            stopTetheringQuietly();
+            return null;
+        }
+
+        stopTetheringAndWait(1000L, gen);
+        if (startGen.get() != gen) return null;
         Log.w(TAG, "Tethering SoftAP did not become active, trying LocalOnlyHotspot");
-        return startLocalOnlyHotspotBlocking(timeoutMs);
+        return startLocalOnlyHotspotBlocking(timeoutMs, gen);
     }
 
-    private ApInfo tryTetheringPath(boolean prefer5Ghz, long waitMs) {
+    private ApInfo tryTetheringPath(boolean prefer5Ghz, long waitMs, long gen) {
         boolean haveCreds = configureOrReadAp(prefer5Ghz);
-        if (!haveCreds || !startTetheringDirect()) {
+        if (!haveCreds || startGen.get() != gen || !startTetheringDirect(gen)) {
             Log.w(TAG, "Tethering path unavailable (5GHz=" + prefer5Ghz + " haveCreds=" + haveCreds + ")");
             return null;
         }
-        long deadline = System.currentTimeMillis() + waitMs;
-        while (System.currentTimeMillis() < deadline) {
+        long deadline = elapsedMs() + waitMs;
+        while (startGen.get() == gen && elapsedMs() < deadline) {
             if (isWifiApEnabled() && !wifi.isWifiEnabled()) {
                 IfaceAddr addr = getSoftApAddr();
                 if (addr != null) {
@@ -131,23 +182,40 @@ public final class SoftApController {
                     return new ApInfo(activeSsid, activePassword, addr.ip, addr.mac, false);
                 }
             }
-            try { Thread.sleep(150); } catch (InterruptedException e) { break; }
+            try { Thread.sleep(75); } catch (InterruptedException e) { break; }
         }
         return null;
     }
 
     public void stop(boolean restoreWifi) {
+        long stopGen = startGen.incrementAndGet();
+        CountDownLatch l = activeLatch;
+        if (l != null) l.countDown();
         main.removeCallbacks(restoreWifiTask);
+        main.removeCallbacks(restoreWifiRetryTask);
         closeLocalOnlyReservation();
         stopTetheringQuietly();
         if (restoreWifi && wifi != null) {
+            restoreWifiGen = stopGen;
             main.postDelayed(restoreWifiTask, 700L);
+            main.postDelayed(restoreWifiRetryTask, 1600L);
+        }
+    }
+
+    private void stopTetheringAndWait(long waitMs, long gen) {
+        stopTetheringQuietly();
+        long deadline = elapsedMs() + waitMs;
+        while (startGen.get() == gen && isWifiApEnabled() && elapsedMs() < deadline) {
+            try { Thread.sleep(50); } catch (InterruptedException e) { break; }
         }
     }
 
     private void closeLocalOnlyReservation() {
-        WifiManager.LocalOnlyHotspotReservation res = localOnlyReservation;
-        localOnlyReservation = null;
+        WifiManager.LocalOnlyHotspotReservation res;
+        synchronized (reservationLock) {
+            res = localOnlyReservation;
+            localOnlyReservation = null;
+        }
         if (res != null) {
             try { res.close(); } catch (Exception ignored) { }
         }
@@ -208,7 +276,7 @@ public final class SoftApController {
         return false;
     }
 
-    private boolean startTetheringDirect() {
+    private boolean startTetheringDirect(long gen) {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean started = new AtomicBoolean(false);
         ResultReceiver rr = new ResultReceiver(main) {
@@ -219,7 +287,9 @@ public final class SoftApController {
                 latch.countDown();
             }
         };
+        activeLatch = latch;
         try {
+            if (startGen.get() != gen) return false;
             Field f = ConnectivityManager.class.getDeclaredField("mService");
             f.setAccessible(true);
             Object iCm = f.get(cm);
@@ -227,24 +297,39 @@ public final class SoftApController {
                     "startTethering", int.class, ResultReceiver.class, boolean.class, String.class);
             m.invoke(iCm, 0, rr, false, app.getOpPackageName());
             latch.await(3000L, TimeUnit.MILLISECONDS);
-            return started.get() || isWifiApEnabled();
+            return startGen.get() == gen && (started.get() || isWifiApEnabled());
         } catch (InvocationTargetException e) {
             Log.w(TAG, "IConnectivityManager.startTethering failed: " + e.getCause());
         } catch (Exception e) {
             Log.w(TAG, "IConnectivityManager.startTethering failed: " + e);
+        } finally {
+            if (activeLatch == latch) activeLatch = null;
         }
         return false;
     }
 
     @SuppressWarnings("deprecation")
-    private ApInfo startLocalOnlyHotspotBlocking(long timeoutMs) {
+    private ApInfo startLocalOnlyHotspotBlocking(long timeoutMs, long gen) {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicBoolean ok = new AtomicBoolean(false);
+        activeLatch = latch;
         try {
+            if (startGen.get() != gen) return null;
             wifi.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback() {
                 @Override
                 public void onStarted(WifiManager.LocalOnlyHotspotReservation reservation) {
-                    localOnlyReservation = reservation;
+                    boolean accepted;
+                    synchronized (reservationLock) {
+                        accepted = (startGen.get() == gen);
+                        if (accepted) {
+                            localOnlyReservation = reservation;
+                        }
+                    }
+                    if (!accepted) {
+                        try { reservation.close(); } catch (Exception ignored) { }
+                        latch.countDown();
+                        return;
+                    }
                     WifiConfiguration cfg = reservation.getWifiConfiguration();
                     if (cfg != null) {
                         activeSsid = stripQuotes(cfg.SSID);
@@ -267,11 +352,16 @@ public final class SoftApController {
         } catch (Exception e) {
             Log.w(TAG, "startLocalOnlyHotspot failed: " + e);
             return null;
+        } finally {
+            if (activeLatch == latch) activeLatch = null;
         }
-        if (!ok.get()) return null;
+        if (!ok.get() || startGen.get() != gen) {
+            closeLocalOnlyReservation();
+            return null;
+        }
 
-        long deadline = System.currentTimeMillis() + Math.min(timeoutMs, 5000L);
-        while (System.currentTimeMillis() < deadline) {
+        long deadline = elapsedMs() + Math.min(timeoutMs, 5000L);
+        while (startGen.get() == gen && elapsedMs() < deadline) {
             if (!wifi.isWifiEnabled()) {
                 IfaceAddr addr = getSoftApAddr();
                 if (addr != null) {
@@ -280,7 +370,7 @@ public final class SoftApController {
                     return new ApInfo(activeSsid, activePassword, addr.ip, addr.mac, true);
                 }
             }
-            try { Thread.sleep(150); } catch (InterruptedException e) { break; }
+            try { Thread.sleep(75); } catch (InterruptedException e) { break; }
         }
         Log.w(TAG, "LocalOnlyHotspot timed out waiting for SoftAP IPv4");
         closeLocalOnlyReservation();

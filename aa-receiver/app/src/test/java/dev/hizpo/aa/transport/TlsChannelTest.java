@@ -11,6 +11,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
+import java.util.Arrays;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
@@ -21,9 +22,6 @@ public class TlsChannelTest {
     @Test
     public void clientServerEncryptDecryptMultiple() throws Exception {
         KeyStore ks = KeyStore.getInstance("PKCS12");
-        try (InputStream is = getClass().getClassLoader().getResourceAsStream("aa_hu.p12")) {
-            // fallback to file path
-        } catch (Exception ignored) { }
         try (InputStream is = new java.io.FileInputStream("src/main/res/raw/aa_hu.p12")) {
             ks.load(is, "aa1234".toCharArray());
         }
@@ -37,28 +35,29 @@ public class TlsChannelTest {
         SSLContext ctx = SSLContext.getInstance("TLSv1.2");
         ctx.init(kmf.getKeyManagers(), trustAll, null);
 
-        SSLEngine client = ctx.createSSLEngine();
-        client.setUseClientMode(true);
-        client.beginHandshake();
+        TlsChannel client = new TlsChannel(ctx.createSSLEngine());
 
         SSLEngine server = ctx.createSSLEngine();
         server.setUseClientMode(false);
         server.setNeedClientAuth(true);
         server.beginHandshake();
 
-        byte[] c2s = step(client, new byte[0]);
-        while (!isDone(client) || !isDone(server)) {
+        byte[] c2s = client.stepHandshake(new byte[0]);
+        for (int i = 0; i < 10 && (!client.isHandshakeFinished() || !isDone(server)); i++) {
             byte[] s2c = step(server, c2s);
-            c2s = step(client, s2c);
+            c2s = client.stepHandshake(s2c);
         }
-        assertTrue(isDone(client) && isDone(server));
+        assertTrue(client.isHandshakeFinished() && isDone(server));
 
         for (int len : new int[]{284, 6, 4, 4, 4, 4, 4, 4, 4, 4}) {
             byte[] plain = new byte[len];
             for (int i = 0; i < len; i++) plain[i] = (byte) (i + len);
-            byte[] enc = wrap(client, plain);
+            byte[] enc = client.encrypt(plain);
             byte[] dec = unwrap(server, enc);
             assertArrayEquals(plain, dec);
+            byte[] reply = wrap(server, plain);
+            assertArrayEquals(new byte[0], client.decrypt(Arrays.copyOf(reply, 3)));
+            assertArrayEquals(plain, client.decrypt(Arrays.copyOfRange(reply, 3, reply.length)));
         }
     }
 
