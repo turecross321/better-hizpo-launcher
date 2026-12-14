@@ -1,5 +1,6 @@
 package dev.hizpo.launcher;
 
+import android.animation.ObjectAnimator;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -7,11 +8,14 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
+import android.graphics.DashPathEffect;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
@@ -81,6 +85,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             MAP_BTN_Y = 38 + ROW_H + 12 + 24 + 46, MAP_H = MAP_BTN_Y + 48 + 16,
             ROUTE_H = 226,
             VOLUME_H = 38 + 44 + 40,
+            THERMALS_H = 316,
             DEVICE_H = 38 + 2 * ROW_H + 6 + 48 + 10 + 48 + 10 + 48 + 10 + 48 + 16;
 
     private final Actions actions;
@@ -92,10 +97,12 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     private final MapTilesCard mapTilesCard;
     private volatile double lastLat = Double.NaN, lastLon = Double.NaN;
     private final HardwareSettingsCard hardwareCard;
+    private final ThermalsCard thermalsCard;
     private final DeviceCard deviceCard;
     private final SystemCard systemCard;
     private final AboutCard aboutCard;
     private final int hardwareY;
+    private ObjectAnimator scrollAnim;
     private Theme theme = Theme.DAY;
     private List<AppCatalog.App> apps = java.util.Collections.emptyList();
     private DriveCard driveCard;
@@ -144,6 +151,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         hardwareCard = new HardwareSettingsCard(c);
         hardwareCard.onHeightChanged(this::relayoutFromHardware);
         Ui.place(content, hardwareCard, 12, hardwareY, CARD_W, hardwareCard.cardHeight());
+        thermalsCard = Ui.place(content, new ThermalsCard(c), 12, thermalsY(), CARD_W, THERMALS_H);
         deviceCard = Ui.place(content, new DeviceCard(c), 12, deviceY(), CARD_W, DEVICE_H);
         systemCard = new SystemCard(c);
         Ui.place(content, systemCard, 12, systemY(), CARD_W, systemCard.height());
@@ -180,8 +188,69 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             int vis = (cb > top && ct < bottom) ? VISIBLE : INVISIBLE;
             if (child.getVisibility() != vis) {
                 child.setVisibility(vis);
+                if (vis == VISIBLE && child == thermalsCard) {
+                    thermalsCard.syncIfDirty();
+                }
             }
         }
+    }
+
+    /** Updates the Thermals & Performance card when a new background thermal sample arrives. */
+    void onThermalSample(ThermalMonitor monitor, ThermalMonitor.Sample latest, ThermalMonitor.Level level) {
+        if (thermalsCard != null) {
+            thermalsCard.onSample(monitor, latest, level);
+        }
+    }
+
+    /** Smoothly scrolls the Settings sheet to bring the Thermals & Performance card into view. */
+    void scrollToThermals() {
+        if (thermalsCard != null) thermalsCard.syncIfDirty();
+        Runnable perform = () -> {
+            if (scrollAnim != null) {
+                scrollAnim.cancel();
+                scrollAnim = null;
+            }
+            int vh = getHeight() > 0 ? getHeight() : 600;
+            int maxScroll = Math.max(0, contentHeight() - vh);
+            int targetY = Math.max(0, Math.min(maxScroll, thermalsY() - 12));
+            int curY = getScrollY();
+            if (Math.abs(targetY - curY) <= 1) {
+                scrollTo(0, targetY);
+                updateVisibleCards();
+                return;
+            }
+            if (!isShown()) {
+                scrollTo(0, targetY);
+                updateVisibleCards();
+                return;
+            }
+            ObjectAnimator a = ObjectAnimator.ofInt(this, "scrollY", curY, targetY);
+            a.setDuration(320L);
+            a.setInterpolator(Ui.OUT);
+            scrollAnim = a;
+            a.start();
+        };
+        if (getHeight() > 0 && isLaidOut()) {
+            perform.run();
+        } else {
+            post(perform);
+        }
+    }
+
+    @Override public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+        if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && scrollAnim != null) {
+            scrollAnim.cancel();
+            scrollAnim = null;
+        }
+        return super.onInterceptTouchEvent(ev);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (scrollAnim != null) {
+            scrollAnim.cancel();
+            scrollAnim = null;
+        }
+        super.onDetachedFromWindow();
     }
 
     @Override protected void onScrollChanged(int l, int t, int oldl, int oldt) {
@@ -224,9 +293,10 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         aaCard.refresh();
     }
 
-    /** Reads the live Wi-Fi, hardware, fuel, and map cache status again: called as the sheet opens. */
+    /** Reads the live Wi-Fi, hardware, thermal, fuel, and map cache status again: called as the sheet opens. */
     void refreshDevice() {
         deviceCard.refresh();
+        thermalsCard.syncIfDirty();
         mapTilesCard.refresh();
         hardwareCard.refresh();
         routeCard.ensureLoaded();
@@ -265,8 +335,12 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         Ui.theme(systemCard, theme);
     }
 
-    private int deviceY() {
+    private int thermalsY() {
         return hardwareY + hardwareCard.cardHeight() + CARD_GAP;
+    }
+
+    private int deviceY() {
+        return thermalsY() + THERMALS_H + CARD_GAP;
     }
 
     private int systemY() {
@@ -279,11 +353,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
     private void relayoutFromHardware() {
         Ui.move(hardwareCard, 12, hardwareY, CARD_W, hardwareCard.cardHeight());
+        Ui.move(thermalsCard, 12, thermalsY(), CARD_W, THERMALS_H);
         Ui.move(deviceCard, 12, deviceY(), CARD_W, DEVICE_H);
         Ui.move(systemCard, 12, systemY(), CARD_W, systemCard.height());
         Ui.move(aboutCard, 12, aboutY(), CARD_W, aboutCard.height());
         content.getLayoutParams().height = contentHeight();
         content.requestLayout();
+        updateVisibleCards();
     }
 
     /** Everything down to the About card, and 12 px under it. */
@@ -303,6 +379,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     @Override public void applyTheme(Theme t) {
         theme = t;
         if (hardwareCard != null) hardwareCard.applyTheme(t);
+        if (thermalsCard != null) thermalsCard.applyTheme(t);
     }
 
     void blur() {
@@ -1049,6 +1126,471 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             for (int i = 0; i < labels.length; i++) {
                 text.setColor(i == selected ? activeInk : idleInk);
                 c.drawText(labels[i], (i + 0.5f) * segW, base, text);
+            }
+        }
+    }
+
+    /** Live CPU/GPU/DDR temperatures, thermal state pill, history line/area graph, and CPU clock cap. */
+    private final class ThermalsCard extends FrameLayout implements Theme.Themed {
+        private static final int TILE_Y = 44, TILE_H = 64, TILE_W = 92, TILE_GAP = 9;
+        private static final int GRAPH_Y = 118, GRAPH_H = 118;
+        private static final int LEGEND_Y = 250;
+        private static final int DIVIDER_Y = 260;
+
+        private final CardDrawable card = new CardDrawable(22);
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f);
+        private final TextPaint pillText = Ui.text(Ui.BOLD, 11.5f);
+        private final TextPaint tileLabel = Ui.text(Ui.BOLD, 11.5f, .04f);
+        private final TextPaint tileValue = Ui.text(Ui.BOLD, 21f);
+        private final TextPaint legendText = Ui.text(Ui.MEDIUM, 11.5f);
+        private final TextPaint legendRight = Ui.text(Ui.REGULAR, 11.5f);
+        private final TextPaint clockLabel = Ui.text(Ui.MEDIUM, 17f);
+        private final TextPaint clockValue = Ui.text(Ui.MEDIUM, 15.5f);
+        private final ThermalGraphView graph;
+
+        private Theme t = Theme.DAY;
+        private ThermalMonitor monitor;
+        private ThermalMonitor.Sample latest = ThermalMonitor.Sample.EMPTY;
+        private ThermalMonitor.Level level = ThermalMonitor.Level.COOL;
+        private boolean dirty = true;
+
+        private String cpuText = "--\u00b0C", gpuText = "--\u00b0C", ddrText = "--\u00b0C";
+        private String clockText = "\u2013", fittedClockText = "\u2013";
+        private String pillLabel = ThermalMonitor.Level.COOL.badgeLabel;
+        private float pillW;
+        private int cpuColor, gpuColor, ddrColor, amberFg, redFg;
+        private int cpuValColor, gpuValColor, ddrValColor, clockValColor;
+        private int pillFillColor, pillBorderColor, pillInkColor;
+
+        ThermalsCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            tileValue.setFontFeatureSettings("tnum");
+            clockValue.setFontFeatureSettings("tnum");
+            clockValue.setTextAlign(Paint.Align.RIGHT);
+            legendRight.setTextAlign(Paint.Align.RIGHT);
+            graph = Ui.place(this, new ThermalGraphView(c), 19, GRAPH_Y, 294, GRAPH_H);
+            applyTheme(Theme.DAY);
+            updatePillMetrics();
+        }
+
+        void onSample(ThermalMonitor mon, ThermalMonitor.Sample sample, ThermalMonitor.Level lvl) {
+            monitor = mon;
+            latest = sample != null ? sample : ThermalMonitor.Sample.EMPTY;
+            level = lvl != null ? lvl : ThermalMonitor.Level.COOL;
+            dirty = true;
+            if (getVisibility() == VISIBLE && isAttachedToWindow() && isShown()) {
+                syncFromMonitor();
+            }
+        }
+
+        void syncIfDirty() {
+            if (!dirty) return;
+            if (getVisibility() == VISIBLE && isAttachedToWindow()) {
+                syncFromMonitor();
+            }
+        }
+
+        @Override protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, visibility);
+            if (visibility == VISIBLE && getVisibility() == VISIBLE) {
+                syncIfDirty();
+            }
+        }
+
+        private void syncFromMonitor() {
+            dirty = false;
+            ThermalMonitor.Sample s = latest;
+            cpuText = formatTemp(s.cpuC);
+            gpuText = formatTemp(s.gpuC);
+            ddrText = formatTemp(s.ddrC);
+            String nextClock = ThermalMonitor.formatClockSummary(s.curFreqKhz, s.scalingMaxKhz, s.cpuinfoMaxKhz);
+            if (!nextClock.equals(clockText)) {
+                clockText = nextClock;
+                fittedClockText = Ui.fit(clockText, clockValue, 198f);
+            }
+            if (!level.badgeLabel.equals(pillLabel)) {
+                pillLabel = level.badgeLabel;
+                updatePillMetrics();
+            }
+            updateDynamicColors();
+            if (monitor != null) {
+                graph.syncFromMonitor(monitor);
+            }
+            invalidate();
+        }
+
+        private String formatTemp(float c) {
+            if (Float.isNaN(c)) return "--\u00b0C";
+            return Math.round(c) + "\u00b0C";
+        }
+
+        private void updatePillMetrics() {
+            pillW = Math.max(54f, 22f + pillText.measureText(pillLabel) + 10f);
+        }
+
+        private int tempColor(float c) {
+            if (Float.isNaN(c)) return t.ink3;
+            if (c >= ThermalMonitor.THRESH_HOT_UP) return redFg;
+            if (c >= ThermalMonitor.THRESH_THROTTLE_UP) return amberFg;
+            return t.ink;
+        }
+
+        private void updateDynamicColors() {
+            cpuValColor = tempColor(latest.cpuC);
+            gpuValColor = tempColor(latest.gpuC);
+            ddrValColor = tempColor(latest.ddrC);
+            if (latest.throttlePct >= 25) clockValColor = redFg;
+            else if (latest.throttlePct > 0) clockValColor = amberFg;
+            else clockValColor = t.ink2;
+
+            int accent;
+            switch (level) {
+                case HOT: accent = redFg; break;
+                case THROTTLING:
+                case WARM: accent = amberFg; break;
+                default: accent = t.green; break;
+            }
+            pillInkColor = accent;
+            pillFillColor = Theme.alpha(accent, t.night ? 0.22f : 0.14f);
+            pillBorderColor = Theme.alpha(accent, t.night ? 0.50f : 0.34f);
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            card.theme(t);
+            eyebrow.setColor(t.ink3);
+            tileLabel.setColor(t.ink3);
+            legendText.setColor(t.ink3);
+            legendRight.setColor(t.ink3);
+            clockLabel.setColor(t.ink);
+            cpuColor = t.accent;
+            gpuColor = t.night ? 0xFFBF5AF2 : 0xFFAF52DE;
+            ddrColor = t.night ? 0xFF64D2FF : 0xFF0099B8;
+            amberFg = t.night ? t.amber : 0xFFC86D00;
+            redFg = t.night ? t.red : 0xFFD92B2B;
+            updateDynamicColors();
+            graph.applyTheme(t);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("THERMALS & PERFORMANCE", 19, 27, eyebrow);
+
+            // Top-right status pill
+            float pillL = 313f - pillW;
+            float pillT = 11f, pillB = 33f;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(pillFillColor);
+            rect.set(pillL, pillT, 313f, pillB);
+            c.drawRoundRect(rect, 11f, 11f, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1f);
+            paint.setColor(pillBorderColor);
+            rect.set(pillL + 0.5f, pillT + 0.5f, 312.5f, pillB - 0.5f);
+            c.drawRoundRect(rect, 10.5f, 10.5f, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(pillInkColor);
+            c.drawCircle(pillL + 10f, 22f, 3f, paint);
+            pillText.setColor(pillInkColor);
+            c.drawText(pillLabel, pillL + 17.5f, 26f, pillText);
+
+            // Three live temperature tiles (CPU, GPU, DDR)
+            drawTile(c, 19f, "CPU", cpuText, cpuColor, cpuValColor);
+            drawTile(c, 19f + TILE_W + TILE_GAP, "GPU", gpuText, gpuColor, gpuValColor);
+            drawTile(c, 19f + 2 * (TILE_W + TILE_GAP), "DDR", ddrText, ddrColor, ddrValColor);
+
+            // Compact graph legend strip
+            drawLegendItem(c, 22f, LEGEND_Y, cpuColor, "CPU");
+            drawLegendItem(c, 74f, LEGEND_Y, gpuColor, "GPU");
+            drawLegendItem(c, 126f, LEGEND_Y, ddrColor, "DDR");
+            c.drawText("Last 3 min", 311f, LEGEND_Y + 3.5f, legendRight);
+
+            // CPU clock cap row
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(t.hairline);
+            c.drawRect(19, DIVIDER_Y, 313, DIVIDER_Y + 1, paint);
+            float base = DIVIDER_Y + ROW_H / 2f + 6.5f;
+            c.drawText("CPU clock", 19, base, clockLabel);
+            clockValue.setColor(clockValColor);
+            c.drawText(fittedClockText, 313, base, clockValue);
+        }
+
+        private void drawTile(Canvas c, float x, String name, String val, int dotColor, int valColor) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(t.surface2);
+            rect.set(x, TILE_Y, x + TILE_W, TILE_Y + TILE_H);
+            c.drawRoundRect(rect, 14f, 14f, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1f);
+            paint.setColor(t.hairline);
+            rect.set(x + 0.5f, TILE_Y + 0.5f, x + TILE_W - 0.5f, TILE_Y + TILE_H - 0.5f);
+            c.drawRoundRect(rect, 13.5f, 13.5f, paint);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(dotColor);
+            c.drawCircle(x + 13f, TILE_Y + 18f, 3.2f, paint);
+            c.drawText(name, x + 21f, TILE_Y + 22f, tileLabel);
+            tileValue.setColor(valColor);
+            c.drawText(val, x + 11f, TILE_Y + 51f, tileValue);
+        }
+
+        private void drawLegendItem(Canvas c, float x, float cy, int color, String label) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            c.drawCircle(x + 3f, cy, 3f, paint);
+            c.drawText(label, x + 10f, cy + 3.5f, legendText);
+        }
+    }
+
+    /** Zero-allocation custom-drawn CPU/GPU/DDR temperature history line & area graph. */
+    private static final class ThermalGraphView extends View implements Theme.Themed {
+        private static final float BASE_MIN_C = 30f;
+        private static final float BASE_MAX_C = 105f;
+        private static final float PLOT_L = 10f, PLOT_T = 11f, PLOT_R_PAD = 32f, PLOT_B_PAD = 10f;
+
+        private final float[] cpuHist = new float[ThermalMonitor.HISTORY_CAPACITY];
+        private final float[] gpuHist = new float[ThermalMonitor.HISTORY_CAPACITY];
+        private final float[] ddrHist = new float[ThermalMonitor.HISTORY_CAPACITY];
+        private final Path cpuPath = new Path();
+        private final Path cpuAreaPath = new Path();
+        private final Path gpuPath = new Path();
+        private final Path ddrPath = new Path();
+        private final Path ref70Path = new Path();
+        private final Path ref90Path = new Path();
+        private final RectF bgRect = new RectF();
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dashPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint areaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final TextPaint axisText = Ui.text(Ui.MEDIUM, 10f);
+        private final TextPaint emptyText = Ui.text(Ui.REGULAR, 12.5f);
+
+        private Theme t = Theme.DAY;
+        private int sampleCount;
+        private float maxC = BASE_MAX_C;
+        private int cpuColor, gpuColor, ddrColor, ref70Color, ref90Color, label70Color, label90Color;
+        private boolean hasCpuCurve, hasGpuCurve, hasDdrCurve, hasLastCpu;
+        private float lastCpuX, lastCpuY;
+        private float y50, y70, y90;
+
+        ThermalGraphView(Context c) {
+            super(c);
+            gridPaint.setStyle(Paint.Style.STROKE);
+            gridPaint.setStrokeWidth(1f);
+            dashPaint.setStyle(Paint.Style.STROKE);
+            dashPaint.setStrokeWidth(1.1f);
+            dashPaint.setPathEffect(new DashPathEffect(new float[]{4f, 4f}, 0f));
+            areaPaint.setStyle(Paint.Style.FILL);
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeCap(Paint.Cap.ROUND);
+            linePaint.setStrokeJoin(Paint.Join.ROUND);
+            dotPaint.setStyle(Paint.Style.FILL);
+            axisText.setTextAlign(Paint.Align.RIGHT);
+            axisText.setFontFeatureSettings("tnum");
+            emptyText.setTextAlign(Paint.Align.CENTER);
+            applyTheme(Theme.DAY);
+        }
+
+        void syncFromMonitor(ThermalMonitor monitor) {
+            if (monitor == null) return;
+            sampleCount = monitor.copyHistory(cpuHist, gpuHist, ddrHist);
+            float peak = BASE_MAX_C;
+            for (int i = 0; i < sampleCount; i++) {
+                if (!Float.isNaN(cpuHist[i]) && cpuHist[i] > peak - 3f) peak = Math.max(peak, cpuHist[i] + 5f);
+                if (!Float.isNaN(gpuHist[i]) && gpuHist[i] > peak - 3f) peak = Math.max(peak, gpuHist[i] + 5f);
+                if (!Float.isNaN(ddrHist[i]) && ddrHist[i] > peak - 3f) peak = Math.max(peak, ddrHist[i] + 5f);
+            }
+            maxC = Math.min(120f, peak);
+            rebuildPaths();
+            invalidate();
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            cpuColor = t.accent;
+            gpuColor = t.night ? 0xFFBF5AF2 : 0xFFAF52DE;
+            ddrColor = t.night ? 0xFF64D2FF : 0xFF0099B8;
+            ref70Color = Theme.alpha(t.amber, t.night ? 0.42f : 0.48f);
+            ref90Color = Theme.alpha(t.red, t.night ? 0.50f : 0.48f);
+            label70Color = Theme.alpha(t.night ? t.amber : 0xFFB86200, 0.85f);
+            label90Color = Theme.alpha(t.night ? t.red : 0xFFC82828, 0.88f);
+            emptyText.setColor(t.ink3);
+            rebuildAreaShader();
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            rebuildAreaShader();
+            rebuildPaths();
+        }
+
+        private void rebuildAreaShader() {
+            int h = getHeight();
+            if (h <= 0) return;
+            float plotB = h - PLOT_B_PAD;
+            areaPaint.setShader(new LinearGradient(
+                    0f, PLOT_T, 0f, plotB,
+                    Theme.alpha(cpuColor, t.night ? 0.24f : 0.16f),
+                    0x00000000,
+                    Shader.TileMode.CLAMP));
+        }
+
+        private float tempToY(float tempC, float plotT, float plotH) {
+            float norm = Ui.clamp((tempC - BASE_MIN_C) / (maxC - BASE_MIN_C), 0f, 1f);
+            return plotT + plotH * (1f - norm);
+        }
+
+        private void rebuildPaths() {
+            cpuPath.reset();
+            cpuAreaPath.reset();
+            gpuPath.reset();
+            ddrPath.reset();
+            ref70Path.reset();
+            ref90Path.reset();
+            hasCpuCurve = hasGpuCurve = hasDdrCurve = hasLastCpu = false;
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float plotR = w - PLOT_R_PAD;
+            float plotW = Math.max(1f, plotR - PLOT_L);
+            float plotH = Math.max(1f, h - PLOT_T - PLOT_B_PAD);
+            y50 = tempToY(50f, PLOT_T, plotH);
+            y70 = tempToY(70f, PLOT_T, plotH);
+            y90 = tempToY(90f, PLOT_T, plotH);
+            ref70Path.moveTo(PLOT_L, y70);
+            ref70Path.lineTo(plotR, y70);
+            ref90Path.moveTo(PLOT_L, y90);
+            ref90Path.lineTo(plotR, y90);
+            if (sampleCount < 2) return;
+            hasDdrCurve = buildSmoothCurve(ddrPath, null, ddrHist, sampleCount, PLOT_L, PLOT_T, plotW, plotH, false);
+            hasGpuCurve = buildSmoothCurve(gpuPath, null, gpuHist, sampleCount, PLOT_L, PLOT_T, plotW, plotH, false);
+            hasCpuCurve = buildSmoothCurve(cpuPath, cpuAreaPath, cpuHist, sampleCount, PLOT_L, PLOT_T, plotW, plotH, true);
+        }
+
+        private boolean buildSmoothCurve(Path line, Path area, float[] vals, int n,
+                                         float plotL, float plotT, float plotW, float plotH, boolean trackLast) {
+            float plotB = plotT + plotH;
+            float stepX = plotW / Math.max(1, n - 1);
+            boolean started = false;
+            float firstX = 0f, prevX = 0f, prevY = 0f;
+            int validPoints = 0;
+            for (int i = 0; i < n; i++) {
+                float v = vals[i];
+                if (Float.isNaN(v)) continue;
+                float x = plotL + i * stepX;
+                float y = tempToY(v, plotT, plotH);
+                if (!started) {
+                    line.moveTo(x, y);
+                    if (area != null) {
+                        area.moveTo(x, plotB);
+                        area.lineTo(x, y);
+                    }
+                    firstX = x;
+                    started = true;
+                } else {
+                    float midX = (prevX + x) * 0.5f;
+                    float midY = (prevY + y) * 0.5f;
+                    line.quadTo(prevX, prevY, midX, midY);
+                    if (area != null) area.quadTo(prevX, prevY, midX, midY);
+                }
+                prevX = x;
+                prevY = y;
+                validPoints++;
+            }
+            if (!started || validPoints < 2) {
+                line.reset();
+                if (area != null) area.reset();
+                return false;
+            }
+            line.lineTo(prevX, prevY);
+            if (area != null) {
+                area.lineTo(prevX, prevY);
+                area.lineTo(prevX, plotB);
+                area.lineTo(firstX, plotB);
+                area.close();
+            }
+            if (trackLast) {
+                hasLastCpu = true;
+                lastCpuX = prevX;
+                lastCpuY = prevY;
+            }
+            return true;
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            bgPaint.setStyle(Paint.Style.FILL);
+            bgPaint.setColor(t.surface2);
+            bgRect.set(0f, 0f, w, h);
+            c.drawRoundRect(bgRect, 14f, 14f, bgPaint);
+
+            bgPaint.setStyle(Paint.Style.STROKE);
+            bgPaint.setStrokeWidth(1f);
+            bgPaint.setColor(t.hairline);
+            bgRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+            c.drawRoundRect(bgRect, 13.5f, 13.5f, bgPaint);
+
+            float plotR = w - PLOT_R_PAD;
+            float labelX = w - 6f;
+
+            // Subtle 50°C baseline grid
+            gridPaint.setColor(t.hairline);
+            c.drawLine(PLOT_L, y50, plotR, y50, gridPaint);
+            axisText.setColor(t.ink3);
+            c.drawText("50\u00b0", labelX, y50 + 3.5f, axisText);
+
+            // Dashed 70°C reference line (Path so DashPathEffect renders reliably on SkiaGL)
+            dashPaint.setColor(ref70Color);
+            c.drawPath(ref70Path, dashPaint);
+            axisText.setColor(label70Color);
+            c.drawText("70\u00b0", labelX, y70 + 3.5f, axisText);
+
+            // Dashed 90°C reference line
+            dashPaint.setColor(ref90Color);
+            c.drawPath(ref90Path, dashPaint);
+            axisText.setColor(label90Color);
+            c.drawText("90\u00b0", labelX, y90 + 3.5f, axisText);
+
+            if (!hasCpuCurve && !hasGpuCurve && !hasDdrCurve) {
+                c.drawText("Collecting thermal samples\u2026", (PLOT_L + plotR) * 0.5f, h * 0.5f + 4f, emptyText);
+                return;
+            }
+
+            if (hasCpuCurve) {
+                c.drawPath(cpuAreaPath, areaPaint);
+            }
+            if (hasDdrCurve) {
+                linePaint.setStrokeWidth(1.6f);
+                linePaint.setColor(ddrColor);
+                c.drawPath(ddrPath, linePaint);
+            }
+            if (hasGpuCurve) {
+                linePaint.setStrokeWidth(1.75f);
+                linePaint.setColor(gpuColor);
+                c.drawPath(gpuPath, linePaint);
+            }
+            if (hasCpuCurve) {
+                linePaint.setStrokeWidth(2.2f);
+                linePaint.setColor(cpuColor);
+                c.drawPath(cpuPath, linePaint);
+            }
+            if (hasLastCpu) {
+                dotPaint.setColor(Theme.alpha(cpuColor, 0.28f));
+                c.drawCircle(lastCpuX, lastCpuY, 5.5f, dotPaint);
+                dotPaint.setColor(cpuColor);
+                c.drawCircle(lastCpuX, lastCpuY, 3f, dotPaint);
             }
         }
     }

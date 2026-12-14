@@ -14,18 +14,19 @@ import android.widget.FrameLayout;
 
 import java.util.function.Consumer;
 
-/** The 88 px column on the left: clock, temperature, Wi-Fi, ADB dot, the four views and settings/apps. */
+/** The 88 px column on the left: clock, temperature, Wi-Fi, ADB dot, the four views and settings/apps/power. */
 final class RailView extends FrameLayout implements Theme.Themed {
-    // 72 px wide and 62-68 tall: a thumb's width on this 6 inch screen. Up to 4 center tabs + AUX sit
-    // above SEPARATOR (444), followed by Settings (456) and Apps (524).
-    private static final int CENTER_TOP_4 = 92, CENTER_STEP_4 = 74, CENTER_H_4 = 68;
-    private static final int CENTER_TOP_5 = 82, CENTER_STEP_5 = 61, CENTER_H_5 = 56;
-    static final int SEPARATOR = 444;
-    static final int AUX_HEIGHT = 48;
+    // 72 px wide in the 600 px rail: up to 4 center tabs + AUX sit cleanly above SEPARATOR (408),
+    // followed by Settings (418), Apps (478), and Power (538..592).
+    private static final int CENTER_TOP_4 = 80, CENTER_STEP_4 = 68, CENTER_H_4 = 62;
+    private static final int CENTER_TOP_5 = 78, CENTER_STEP_5 = 55, CENTER_H_5 = 50;
+    static final int SEPARATOR = 408;
+    static final int AUX_HEIGHT = 46;
+    static final int POWER_TOP = 538, POWER_HEIGHT = 54;
     private static final int CENTER_COUNT = 4;
     private static final int IDX_RADIO = 1, IDX_MUSIC = 2, IDX_VIDEO = 3;
-    private static final int[] TOPS = {92, 166, 240, 314, 456, 524};
-    private static final int[] HEIGHTS = {68, 68, 68, 68, 62, 62};
+    private static final int[] TOPS = {80, 148, 216, 284, 418, 478};
+    private static final int[] HEIGHTS = {62, 62, 62, 62, 54, 54};
     private static final int[] ICONS = {
             R.drawable.ic_car, R.drawable.ic_radio, R.drawable.ic_music, R.drawable.ic_video,
             R.drawable.ic_sliders, R.drawable.ic_apps
@@ -39,6 +40,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
     private final RectF pillRect = new RectF();
     private final Status status;
     private final Btn[] buttons = new Btn[SCREENS.length];
+    private final Btn powerBtn;
     private final int[] btnTops = new int[SCREENS.length];
     private final int[] btnHeights = new int[SCREENS.length];
     private final float[] selectWeight = new float[SCREENS.length];
@@ -53,12 +55,16 @@ final class RailView extends FrameLayout implements Theme.Themed {
     private ValueAnimator tabAnim;
 
     RailView(Context c, Consumer<Screen> onPick) {
+        this(c, onPick, null);
+    }
+
+    RailView(Context c, Consumer<Screen> onPick, Runnable onPower) {
         super(c);
         setWillNotDraw(false);
         status = Ui.place(this, new Status(c), 0, 0, 88, 76);
         for (int i = 0; i < SCREENS.length; i++) {
             boolean util = i >= CENTER_COUNT;
-            Btn b = new Btn(c).icon(ICONS[i], util ? 30 : 36).radius(18);
+            Btn b = new Btn(c).icon(ICONS[i], util ? 28 : 34).radius(18);
             final Screen s = SCREENS[i];
             b.setOnClickListener(v -> onPick.accept(s));
             b.setContentDescription(s.name());
@@ -67,6 +73,12 @@ final class RailView extends FrameLayout implements Theme.Themed {
             selectWeight[i] = s == active ? 1f : 0f;
             buttons[i] = Ui.place(this, b, 8, TOPS[i], 72, HEIGHTS[i]);
         }
+        Btn p = new Btn(c).icon(R.drawable.ic_power, 26).radius(18);
+        p.setContentDescription("Restart head unit");
+        p.setOnClickListener(v -> {
+            if (onPower != null) onPower.run();
+        });
+        powerBtn = Ui.place(this, p, 8, POWER_TOP, 72, POWER_HEIGHT);
         applyTheme(theme);
     }
 
@@ -170,6 +182,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
             buttons[i].badgeColor(t.accent);
         }
         applyButtonColors();
+        powerBtn.colors(0, Theme.alpha(t.red, t.night ? 0.24f : 0.16f), t.ink2);
         status.theme(t);
         invalidate();
     }

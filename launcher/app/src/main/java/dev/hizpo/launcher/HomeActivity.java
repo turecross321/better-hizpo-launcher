@@ -98,6 +98,9 @@ public class HomeActivity extends Activity {
     private StageGhostView ghost;
     private CompassView compass;
     private ReversePill reversePill;
+    private ThermalPillView thermalPill;
+    private ThermalMonitor thermalMonitor;
+    private RestartConfirmOverlay restartOverlay;
     private SpeedHudView speedHud;
     private BentoView bento;
     private SettingsSheetView settings;
@@ -129,6 +132,7 @@ public class HomeActivity extends Activity {
     }
     private final List<RecentApp> recentApps = new ArrayList<>(MAX_QUICK_APPS);
     private boolean auxCdOpen, quickBarShown, cameraOverridden, resetCamShown;
+    private boolean thermalWarningActive, thermalPillShown;
     private boolean carActive, bentoTransitioning, homeOccluded;
     private Runnable deferredLoadList;
     private final Runnable deferredCarResume = () -> {
@@ -365,6 +369,9 @@ public class HomeActivity extends Activity {
         }));
         source.start();
         radio.start();
+        thermalMonitor = new ThermalMonitor();
+        thermalMonitor.addListener(this::onThermalUpdate);
+        thermalMonitor.start();
         VolumeOverlay.start(this); // bind volume & stalk keys immediately so volume works during the start animation
         offlineSpeedLookup = new OfflineSpeedLimitLookup(new java.io.File(getFilesDir(), "speedpacks"));
         speedLimitLookup = new SpeedLimitLookup.Debug(offlineSpeedLookup);
@@ -481,6 +488,9 @@ public class HomeActivity extends Activity {
         compass = Ui.place(hud, new CompassView(this), RAIL, 0, 576, 40);
         reversePill = new ReversePill(this);
         Ui.place(hud, reversePill, 142 - reversePill.width() / 2, 540, reversePill.width(), ReversePill.HEIGHT);
+        thermalPill = Ui.place(hud, new ThermalPillView(this),
+                ThermalPillView.RIGHT_X - 180, ThermalPillView.TOP_Y, 180, ThermalPillView.HEIGHT);
+        thermalPill.setOnClickListener(v -> openThermalsSettings());
         speedHud = Ui.place(hud, new SpeedHudView(this), SpeedHudView.X, SpeedHudView.Y, SpeedHudView.WIDTH, SpeedHudView.HEIGHT);
         bento = Ui.place(hud, new BentoView(this, new BentoView.Actions() {
             @Override public void openAuto() { onAutoCardTap(); }
@@ -563,7 +573,7 @@ public class HomeActivity extends Activity {
         panelHost = Ui.place(hud, new FrameLayout(this), RAIL, 0, W - RAIL, H);
         panelHost.setClipChildren(false);
         panelHost.forceHasOverlappingRendering(false);
-        rail = Ui.place(hud, new RailView(this, this::go), 0, 0, RAIL, H);
+        rail = Ui.place(hud, new RailView(this, this::go, this::showRestartConfirm), 0, 0, RAIL, H);
         auxRailBtn = new Btn(this)
                 .label("AUX", Ui.text(Ui.BOLD, 13f, 0.04f))
                 .radius(18f)
@@ -1157,6 +1167,61 @@ public class HomeActivity extends Activity {
         }
         if (routeAsset != null) settings.setSelectedRoute(routeAsset);
         settings.setRouteSpeed(routeMultiplier);
+        if (thermalMonitor != null) {
+            settings.onThermalSample(thermalMonitor, thermalMonitor.latest(), thermalMonitor.level());
+        }
+    }
+
+    private void onThermalUpdate(ThermalMonitor.Sample latest, ThermalMonitor.Level level) {
+        if (destroyed) return;
+        if (settings != null) {
+            settings.onThermalSample(thermalMonitor, latest, level);
+        }
+        boolean warn = level != null && level.isWarning() && latest != null && latest.hasAnyTemp();
+        if (warn && thermalPill != null) {
+            int rounded = Math.round(latest.peakC);
+            if (thermalPill.update(rounded, level)) {
+                int w = thermalPill.desiredWidth();
+                Ui.move(thermalPill, ThermalPillView.RIGHT_X - w, ThermalPillView.TOP_Y, w, ThermalPillView.HEIGHT);
+            }
+        }
+        if (warn != thermalWarningActive) {
+            thermalWarningActive = warn;
+            updateThermalPillVisibility(false);
+        }
+    }
+
+    private void openThermalsSettings() {
+        if (state.reverse || destroyed) return;
+        if (screen != Screen.SETTINGS) {
+            go(Screen.SETTINGS, true);
+        } else {
+            ensureSettings();
+        }
+        if (settings != null) {
+            if (thermalMonitor != null) {
+                settings.onThermalSample(thermalMonitor, thermalMonitor.latest(), thermalMonitor.level());
+            }
+            settings.scrollToThermals();
+        }
+    }
+
+    private void showRestartConfirm() {
+        if (destroyed || state.reverse) return;
+        if (restartOverlay == null) {
+            restartOverlay = new RestartConfirmOverlay(this, () -> {
+                toast("Restarting head unit\u2026");
+                DeviceControl.rebootHeadUnit(HomeActivity.this, () -> toast("Couldn\u2019t restart: no root access"));
+            });
+            int toastIdx = hud.indexOfChild(toast);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(W, H);
+            if (toastIdx >= 0) hud.addView(restartOverlay, toastIdx, lp);
+            else hud.addView(restartOverlay, lp);
+            Ui.theme(restartOverlay, theme);
+        }
+        restartOverlay.bringToFront();
+        if (toast != null) toast.bringToFront();
+        restartOverlay.show();
     }
 
     // ---- what the car tells ---------------------------------------------------------------------
@@ -1649,12 +1714,14 @@ public class HomeActivity extends Activity {
         if (rev && aaPreviewOpen()) closeAaPreview();
         if (rev && offlineMapOpen()) offlineMapView.close();
         if (rev && searchOpen()) searchOverlay.close();
+        if (rev && restartOverlay != null && restartOverlay.isOpen()) restartOverlay.dismiss(true);
         boolean holdOverlayBehindPanel = activePanel != null && !snapHide && !homeOccluded;
         if (holdOverlayBehindPanel) {
             if (quickBar != null) quickBar.stopListeningPulse();
         } else {
             updateQuickBarVisibility(snapHide || cin || wasHomeOccluded);
             updateResetCamVisibility(snapHide || cin || wasHomeOccluded);
+            updateThermalPillVisibility(snapHide || cin || wasHomeOccluded);
         }
         boolean hideHomeBackdrop = cin || offlineMapOpen() || homeOccluded;
         stageView.setVisibility(hideHomeBackdrop ? View.INVISIBLE : View.VISIBLE);
@@ -1741,6 +1808,29 @@ public class HomeActivity extends Activity {
             Ui.popIn(resetCamBtn, Ui.DUR_MEDIUM);
         } else {
             Ui.popOut(resetCamBtn, Ui.DUR_EXIT);
+        }
+    }
+
+    private void updateThermalPillVisibility(boolean immediate) {
+        if (thermalPill == null) return;
+        boolean rev = state.reverse, cin = cinemaOn && !rev;
+        boolean routeBarVisible = routeTestRunning && !routeHudHidden;
+        boolean show = thermalWarningActive && screen == Screen.HOME && !auxCdOpen
+                && !rev && !cin && !homeOccluded && !aaPreviewOpen()
+                && !offlineMapOpen() && !searchOpen() && !routeBarVisible;
+        if (!immediate && show == thermalPillShown) return;
+        thermalPillShown = show;
+        if (immediate || !shown) {
+            Ui.cancelAnim(thermalPill);
+            thermalPill.setAlpha(1f);
+            thermalPill.setTranslationY(0f);
+            thermalPill.setScaleX(1f);
+            thermalPill.setScaleY(1f);
+            thermalPill.setVisibility(show ? View.VISIBLE : View.GONE);
+        } else if (show) {
+            Ui.popIn(thermalPill, Ui.DUR_MEDIUM);
+        } else {
+            Ui.popOut(thermalPill, Ui.DUR_EXIT);
         }
     }
 
@@ -1832,6 +1922,10 @@ public class HomeActivity extends Activity {
         if (resetCamBtn != null && resetCamBtn.getVisibility() == View.VISIBLE) {
             resetCamShown = false;
             Ui.hideNow(resetCamBtn);
+        }
+        if (thermalPill != null && thermalPill.getVisibility() == View.VISIBLE) {
+            thermalPillShown = false;
+            Ui.hideNow(thermalPill);
         }
     }
 
@@ -2493,6 +2587,7 @@ public class HomeActivity extends Activity {
         ui.removeCallbacks(clearOpeningAuto);
         if (!waitingForAuto) bento.setLaunching(false);
         source.setVisible(true);
+        if (thermalMonitor != null) thermalMonitor.setSamplingEnabled(true);
         updateEq();
         VolumeOverlay.follow();
         CallOverlay.follow();
@@ -2509,6 +2604,8 @@ public class HomeActivity extends Activity {
         shown = visible = false;
         ui.removeCallbacks(clearOpeningAuto);
         if (quickBar != null) quickBar.stopListeningPulse();
+        if (restartOverlay != null && restartOverlay.isOpen()) restartOverlay.dismiss(true);
+        if (thermalMonitor != null) thermalMonitor.setSamplingEnabled(false);
         source.setVisible(false);
         if (!state.reverse) go(Screen.HOME, false);
         updateEq();
@@ -2588,6 +2685,7 @@ public class HomeActivity extends Activity {
         if (localMedia != null) localMedia.release();
         if (aaClient != null) aaClient.unbind();
         if (navFeed != null) navFeed.stop();
+        if (thermalMonitor != null) thermalMonitor.stop();
         if (source != null) source.stop(); // null if startup was cut short (recovery)
         if (carStage != null) carStage.destroy();
         if (reverseCamera != null) reverseCamera.destroy();
@@ -2605,6 +2703,10 @@ public class HomeActivity extends Activity {
 
     @Override public void onBackPressed() {
         reverseReturn = false;
+        if (restartOverlay != null && restartOverlay.isOpen()) {
+            restartOverlay.dismiss(false);
+            return;
+        }
         if (aaPreviewOpen()) {
             closeAaPreview();
             return;
@@ -2903,6 +3005,7 @@ public class HomeActivity extends Activity {
                 Ui.popOut(routeHudShowBtn, Ui.DUR_FAST);
             }
         }
+        updateThermalPillVisibility(false);
     }
 
     private void toggleCorpusPause() {
@@ -3196,10 +3299,11 @@ public class HomeActivity extends Activity {
                 callSpec = intent.getStringExtra("call"), volume = intent.getStringExtra("volume"),
                 nav = intent.getStringExtra("nav"), panX = intent.getStringExtra("panX"),
                 gps = intent.getStringExtra("gps"), map = intent.getStringExtra("map"), sim = intent.getStringExtra("sim"),
-                buildingsExtra = intent.getStringExtra("buildings"), limit = intent.getStringExtra("limit");
+                buildingsExtra = intent.getStringExtra("buildings"), limit = intent.getStringExtra("limit"),
+                thermalExtra = intent.getStringExtra("thermal");
         if (view == null && event == null && callSpec == null && volume == null && nav == null
                 && panX == null && gps == null && map == null && sim == null && buildingsExtra == null
-                && limit == null) return;
+                && limit == null && thermalExtra == null) return;
         ui.postDelayed(() -> {
             if (destroyed) return;
             if (event != null) {
@@ -3265,6 +3369,15 @@ public class HomeActivity extends Activity {
                 carStage.setDebugMap("1".equals(map) || "true".equalsIgnoreCase(map));
             }
             if (buildingsExtra != null && carStage != null) carStage.setDebugBuildings("1".equals(buildingsExtra));
+            if (thermalExtra != null && thermalMonitor != null) {
+                if ("off".equalsIgnoreCase(thermalExtra)) {
+                    thermalMonitor.setDebugTempC(Float.NaN);
+                } else {
+                    try {
+                        thermalMonitor.setDebugTempC(Float.parseFloat(thermalExtra));
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
             if (sim != null) startSim(sim);
             if (callSpec != null) CallOverlay.debug(callSpec);
             if (volume != null) {
@@ -3957,6 +4070,158 @@ public class HomeActivity extends Activity {
             }
             fallbackIcons.clear();
             super.onDetachedFromWindow();
+        }
+    }
+
+    /**
+     * Smooth Apple-styled confirmation sheet for restarting the head unit from the left rail power button.
+     * The card is 376x168 px (63,168 px^2 <= Ui.MAX_LAYER_AREA) so Ui.popIn/popOut animate with a GPU
+     * hardware layer (withLayer()) aligned cleanly on the first pre-draw frame.
+     */
+    private static final class RestartConfirmOverlay extends FrameLayout implements Theme.Themed {
+        private static final int CARD_W = 376, CARD_H = 168;
+
+        private final View scrim;
+        private final ConfirmCard card;
+        private final Runnable onConfirm;
+        private boolean open;
+        private int hideGen;
+        private Runnable pendingHide;
+
+        RestartConfirmOverlay(Context c, Runnable onConfirm) {
+            super(c);
+            this.onConfirm = onConfirm;
+            setVisibility(GONE);
+            setClipChildren(false);
+
+            scrim = new View(c);
+            scrim.setClickable(true);
+            scrim.setSoundEffectsEnabled(false);
+            scrim.setVisibility(GONE);
+            scrim.setOnClickListener(v -> dismiss(false));
+            addView(scrim, new FrameLayout.LayoutParams(W, H));
+
+            card = new ConfirmCard(c, () -> dismiss(false), () -> {
+                dismiss(false);
+                if (this.onConfirm != null) this.onConfirm.run();
+            });
+            card.setVisibility(GONE);
+            Ui.place(this, card, (W - CARD_W) / 2, (H - CARD_H) / 2, CARD_W, CARD_H);
+            applyTheme(Theme.DAY);
+        }
+
+        boolean isOpen() {
+            return open;
+        }
+
+        void show() {
+            if (open) return;
+            open = true;
+            hideGen++;
+            cancelPendingHide();
+            setVisibility(VISIBLE);
+            Ui.fade(scrim, true, Ui.DUR_FAST);
+            Ui.popIn(card, Ui.DUR_MEDIUM);
+        }
+
+        void dismiss(boolean immediate) {
+            if (!open && getVisibility() != VISIBLE) return;
+            open = false;
+            cancelPendingHide();
+            if (immediate || !isShown()) {
+                Ui.hideNow(scrim);
+                Ui.hideNow(card);
+                setVisibility(GONE);
+                return;
+            }
+            final int gen = ++hideGen;
+            Ui.fade(scrim, false, Ui.DUR_FAST);
+            Ui.popOut(card, Ui.DUR_FAST);
+            pendingHide = () -> {
+                pendingHide = null;
+                if (gen == hideGen && !open) setVisibility(GONE);
+            };
+            postDelayed(pendingHide, Ui.DUR_FAST + 24L);
+        }
+
+        private void cancelPendingHide() {
+            if (pendingHide != null) {
+                removeCallbacks(pendingHide);
+                pendingHide = null;
+            }
+        }
+
+        @Override public void applyTheme(Theme t) {
+            scrim.setBackgroundColor(t.night ? 0x80000000 : 0x52000000);
+            card.applyTheme(t);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            cancelPendingHide();
+            Ui.cancelAnim(scrim);
+            Ui.cancelAnim(card);
+            open = false;
+            super.onDetachedFromWindow();
+        }
+
+        private static final class ConfirmCard extends FrameLayout implements Theme.Themed {
+            private final CardDrawable bg = new CardDrawable(24f);
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final android.text.TextPaint title = Ui.text(Ui.BOLD, 19.5f);
+            private final android.text.TextPaint body = Ui.text(Ui.REGULAR, 13.5f);
+            private final android.text.TextPaint note = Ui.text(Ui.REGULAR, 13f);
+            private final Drawable powerIcon;
+            private final Btn cancelBtn, restartBtn;
+            private int badgeFill;
+
+            ConfirmCard(Context c, Runnable onCancel, Runnable onRestart) {
+                super(c);
+                setWillNotDraw(false);
+                setClipChildren(false);
+                setClickable(true);
+                powerIcon = c.getDrawable(R.drawable.ic_power).mutate();
+
+                cancelBtn = Ui.place(this, new Btn(c).label("Cancel", Ui.text(Ui.BOLD, 15.5f)).radius(14f),
+                        22, 102, 161, 46);
+                cancelBtn.setContentDescription("Cancel restart");
+                cancelBtn.setOnClickListener(v -> onCancel.run());
+
+                restartBtn = Ui.place(this, new Btn(c).label("Restart", Ui.text(Ui.BOLD, 15.5f)).radius(14f),
+                        193, 102, 161, 46);
+                restartBtn.setContentDescription("Confirm restart head unit");
+                restartBtn.setOnClickListener(v -> onRestart.run());
+
+                applyTheme(Theme.DAY);
+            }
+
+            @Override public void applyTheme(Theme t) {
+                bg.theme(t);
+                title.setColor(t.ink);
+                body.setColor(t.ink2);
+                note.setColor(t.ink3);
+                badgeFill = Theme.alpha(t.red, t.night ? 0.22f : 0.14f);
+                powerIcon.setTint(t.red);
+                cancelBtn.colors(t.fill, t.fillActive, t.ink);
+                restartBtn.colors(t.red, Theme.over(0x33000000, t.red), 0xFFFFFFFF);
+                invalidate();
+            }
+
+            @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                bg.setBounds(0, 0, w, h);
+            }
+
+            @Override protected void onDraw(Canvas c) {
+                bg.draw(c);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(badgeFill);
+                c.drawCircle(42f, 44f, 20f, paint);
+                powerIcon.setBounds(31, 33, 53, 55);
+                powerIcon.draw(c);
+
+                c.drawText("Restart head unit?", 74f, 40f, title);
+                c.drawText("The unit reboots and drops the phone link.", 74f, 61f, body);
+                c.drawText("Back online in about a minute.", 74f, 79f, note);
+            }
         }
     }
 }
