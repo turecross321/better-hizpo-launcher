@@ -55,6 +55,12 @@ final class HeadUnitSettings {
     static final int TONE_MIN = 0;
     static final int TONE_MAX = 14;
     static final int TONE_CENTER = 7;
+    static final int BALANCE_MIN = 0;
+    static final int BALANCE_MAX = 14;
+    static final int BALANCE_CENTER = 7;
+    static final int FADER_MIN = 0;
+    static final int FADER_MAX = 14;
+    static final int FADER_CENTER = 7;
     static final int VOLUME_CAP_MIN = 0;
     static final int VOLUME_CAP_MAX = 40;
 
@@ -106,7 +112,10 @@ final class HeadUnitSettings {
     private static final int AUDIO_MID = 1;
     private static final int AUDIO_BASS = 2;
     private static final int AUDIO_EQ = 5;
+    private static final int AUDIO_FADER = 12;
+    private static final int AUDIO_BALANCE = 13;
     private static final int AUDIO_SYSTEM_VOLUME = 14;
+    private static final int AUDIO_LOUDNESS = 17;
 
     // System feature IDs and mcu_System_setting_state bit masks
     private static final int FEATURE_LIGHT_DETECTION = 19;
@@ -144,6 +153,9 @@ final class HeadUnitSettings {
     private static final String KEY_MID = "mcu_tenor";
     private static final String KEY_BASS = "mcu_bass";
     private static final String KEY_EQ = "mcu_eq";
+    private static final String KEY_FADER = "mcu_fader";
+    private static final String KEY_BALANCE = "mcu_balance";
+    private static final String KEY_LOUDNESS = "mcu_state_equal";
     private static final String KEY_DEFAULT_VOLUME = "mcu_other_setting_default_volume";
     private static final String KEY_SYSTEM_VOLUME = "mcu_system_volume";
 
@@ -156,6 +168,7 @@ final class HeadUnitSettings {
     private static final String PREF_EQ_USER_BASS = "eq_user_bass";
     private static final String PREF_EQ_USER_MID = "eq_user_mid";
     private static final String PREF_EQ_USER_TREBLE = "eq_user_treble";
+    private static final String PREF_KNOB_STABILIZER = "volume_knob_stabilizer";
     private static final int MAX_PENDING_OPS = 16;
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
@@ -165,6 +178,7 @@ final class HeadUnitSettings {
     });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicInteger SNAPSHOT_GEN = new AtomicInteger(0);
+    private static final AtomicInteger SOUND_SNAPSHOT_GEN = new AtomicInteger(0);
     private static final AtomicInteger PENDING_DAY_RAW = new AtomicInteger(Integer.MIN_VALUE);
     private static final AtomicInteger PENDING_NIGHT_PCT = new AtomicInteger(Integer.MIN_VALUE);
 
@@ -224,6 +238,43 @@ final class HeadUnitSettings {
         });
     }
 
+    static final class SoundSnapshot {
+        final int eqPreset, balance, fader;
+        final int[] eqBands;
+        final boolean loudness, knobStabilizer;
+
+        SoundSnapshot(int eqPreset, int[] eqBands, boolean loudness, boolean knobStabilizer,
+                      int balance, int fader) {
+            this.eqPreset = eqPreset;
+            this.eqBands = eqBands;
+            this.loudness = loudness;
+            this.knobStabilizer = knobStabilizer;
+            this.balance = balance;
+            this.fader = fader;
+        }
+    }
+
+    /** Reads all sound & mixer card settings once off the main thread and posts the snapshot to UI. */
+    static void readSoundSnapshotAsync(Context c, Consumer<SoundSnapshot> onResult) {
+        if (c == null || onResult == null) return;
+        final Context app = c.getApplicationContext();
+        final int gen = SOUND_SNAPSHOT_GEN.incrementAndGet();
+        IO.execute(() -> {
+            if (gen != SOUND_SNAPSHOT_GEN.get()) return;
+            int preset = eqPreset(app);
+            int[] bands = presetBands(app, preset);
+            boolean loud = loudness(app);
+            boolean stab = knobStabilizer(app);
+            int bal = balance(app);
+            int fad = fader(app);
+            if (gen != SOUND_SNAPSHOT_GEN.get()) return;
+            SoundSnapshot snap = new SoundSnapshot(preset, bands, loud, stab, bal, fad);
+            MAIN.post(() -> {
+                if (gen == SOUND_SNAPSHOT_GEN.get()) onResult.accept(snap);
+            });
+        });
+    }
+
     private static final Object LOCK = new Object();
     private static final List<Consumer<IBinder>> PENDING = new ArrayList<>();
     private static IBinder service;
@@ -261,6 +312,36 @@ final class HeadUnitSettings {
 
     static int clampTone(int value) {
         return Math.max(TONE_MIN, Math.min(TONE_MAX, value));
+    }
+
+    static int clampBalance(int value) {
+        return Math.max(BALANCE_MIN, Math.min(BALANCE_MAX, value));
+    }
+
+    static int clampFader(int value) {
+        return Math.max(FADER_MIN, Math.min(FADER_MAX, value));
+    }
+
+    static String formatBalance(int value) {
+        int v = clampBalance(value);
+        if (v == BALANCE_CENTER) return "Center";
+        return v < BALANCE_CENTER ? "Left " + (BALANCE_CENTER - v) : "Right " + (v - BALANCE_CENTER);
+    }
+
+    static String formatFader(int value) {
+        int v = clampFader(value);
+        if (v == FADER_CENTER) return "Center";
+        return v < FADER_CENTER ? "Front " + (FADER_CENTER - v) : "Rear " + (v - FADER_CENTER);
+    }
+
+    static String formatStageSummary(int balance, int fader) {
+        int b = clampBalance(balance);
+        int f = clampFader(fader);
+        if (b == BALANCE_CENTER && f == FADER_CENTER) return "Center";
+        if (f != FADER_CENTER && b != BALANCE_CENTER) {
+            return formatFader(f) + " \u00b7 " + formatBalance(b);
+        }
+        return f != FADER_CENTER ? formatFader(f) : formatBalance(b);
     }
 
     static int clampLedColor(int color) {
@@ -449,24 +530,41 @@ final class HeadUnitSettings {
         return clampTone(readInt(c, KEY_BASS, TONE_CENTER));
     }
 
-    /** Returns {bass, mid, treble} for the preset, reading persisted custom bands for {@link #EQ_USER}. */
-    static int[] presetBands(Context c, int preset) {
-        int clamped = clampEqPreset(preset);
-        return clamped == EQ_USER ? getUserBands(c) : presetBands(clamped);
+    static int balance(Context c) {
+        return clampBalance(readInt(c, KEY_BALANCE, BALANCE_CENTER));
     }
 
-    /** Reads persisted custom {bass, mid, treble} bands in 0..14 (default 7 = 0 dB). */
+    static int fader(Context c) {
+        return clampFader(readInt(c, KEY_FADER, FADER_CENTER));
+    }
+
+    static boolean loudness(Context c) {
+        return readInt(c, KEY_LOUDNESS, 0) != 0;
+    }
+
+    /** Returns {bass, mid, treble} for the preset, reading live hardware or persisted custom bands for {@link #EQ_USER}. */
+    static int[] presetBands(Context c, int preset) {
+        int clamped = clampEqPreset(preset);
+        if (clamped == EQ_USER) {
+            if (c != null && eqPreset(c) == EQ_USER) {
+                return new int[]{bass(c), mid(c), treble(c)};
+            }
+            return getUserBands(c);
+        }
+        return presetBands(clamped);
+    }
+
+    /** Reads persisted custom {bass, mid, treble} bands in 0..14, falling back per-band to live hardware. */
     static int[] getUserBands(Context c) {
         if (c == null) return new int[]{TONE_CENTER, TONE_CENTER, TONE_CENTER};
         try {
             SharedPreferences prefs = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            return new int[]{
-                    clampTone(prefs.getInt(PREF_EQ_USER_BASS, TONE_CENTER)),
-                    clampTone(prefs.getInt(PREF_EQ_USER_MID, TONE_CENTER)),
-                    clampTone(prefs.getInt(PREF_EQ_USER_TREBLE, TONE_CENTER))
-            };
-        } catch (Throwable t) {
-            return new int[]{TONE_CENTER, TONE_CENTER, TONE_CENTER};
+            int b = prefs.contains(PREF_EQ_USER_BASS) ? clampTone(prefs.getInt(PREF_EQ_USER_BASS, TONE_CENTER)) : bass(c);
+            int m = prefs.contains(PREF_EQ_USER_MID) ? clampTone(prefs.getInt(PREF_EQ_USER_MID, TONE_CENTER)) : mid(c);
+            int t = prefs.contains(PREF_EQ_USER_TREBLE) ? clampTone(prefs.getInt(PREF_EQ_USER_TREBLE, TONE_CENTER)) : treble(c);
+            return new int[]{b, m, t};
+        } catch (Throwable err) {
+            return new int[]{bass(c), mid(c), treble(c)};
         }
     }
 
@@ -564,6 +662,28 @@ final class HeadUnitSettings {
         }
         frame[frame.length - 1] = (byte) sum;
         return frame;
+    }
+
+    static boolean knobStabilizer(Context c) {
+        if (c == null) return true;
+        try {
+            return c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_KNOB_STABILIZER, true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    static void setKnobStabilizer(Context c, boolean on) {
+        if (c == null) return;
+        try {
+            c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_KNOB_STABILIZER, on)
+                    .apply();
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to persist volume knob stabilizer", t);
+        }
     }
 
     static int ledCycleMs(Context c) {
@@ -694,12 +814,7 @@ final class HeadUnitSettings {
     }
 
     static void setEqPreset(Context c, int preset) {
-        if (c == null) return;
-        int clamped = clampEqPreset(preset);
-        runWithService(c.getApplicationContext(), binder -> transact(binder, TX_SET_AUDIO_PARAM, data -> {
-            data.writeInt(AUDIO_EQ);
-            data.writeInt(clamped);
-        }));
+        setAudioParam(c, AUDIO_EQ, clampEqPreset(preset));
     }
 
     static void setTreble(Context c, int value) {
@@ -714,18 +829,58 @@ final class HeadUnitSettings {
         setTone(c, AUDIO_BASS, value);
     }
 
+    static void setBalance(Context c, int value) {
+        setAudioParam(c, AUDIO_BALANCE, clampBalance(value));
+    }
+
+    static void setFader(Context c, int value) {
+        setAudioParam(c, AUDIO_FADER, clampFader(value));
+    }
+
+    static void setBalanceFader(Context c, int balance, int fader) {
+        if (c == null) return;
+        int b = clampBalance(balance);
+        int f = clampFader(fader);
+        runWithService(c.getApplicationContext(), binder -> {
+            transact(binder, TX_SET_AUDIO_PARAM, data -> {
+                data.writeInt(AUDIO_BALANCE);
+                data.writeInt(b);
+            });
+            transact(binder, TX_SET_AUDIO_PARAM, data -> {
+                data.writeInt(AUDIO_FADER);
+                data.writeInt(f);
+            });
+        });
+    }
+
+    static void setLoudness(Context c, boolean on) {
+        setAudioParam(c, AUDIO_LOUDNESS, on ? 1 : 0);
+    }
+
     /** Persists one custom EQ band (0=Bass, 1=Mid, 2=Treble), switches to User preset, and updates the DSP. */
     static void setUserBand(Context c, int bandIndex, int value) {
         if (c == null || bandIndex < BAND_BASS || bandIndex > BAND_TREBLE) return;
         Context app = c.getApplicationContext();
         int clamped = clampTone(value);
-        String key = bandIndex == BAND_BASS ? PREF_EQ_USER_BASS
-                : (bandIndex == BAND_MID ? PREF_EQ_USER_MID : PREF_EQ_USER_TREBLE);
         try {
-            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit()
-                    .putInt(key, clamped)
-                    .apply();
+            SharedPreferences prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            SharedPreferences.Editor ed = prefs.edit();
+            if (bandIndex == BAND_BASS) {
+                ed.putInt(PREF_EQ_USER_BASS, clamped);
+            } else if (!prefs.contains(PREF_EQ_USER_BASS)) {
+                ed.putInt(PREF_EQ_USER_BASS, bass(app));
+            }
+            if (bandIndex == BAND_MID) {
+                ed.putInt(PREF_EQ_USER_MID, clamped);
+            } else if (!prefs.contains(PREF_EQ_USER_MID)) {
+                ed.putInt(PREF_EQ_USER_MID, mid(app));
+            }
+            if (bandIndex == BAND_TREBLE) {
+                ed.putInt(PREF_EQ_USER_TREBLE, clamped);
+            } else if (!prefs.contains(PREF_EQ_USER_TREBLE)) {
+                ed.putInt(PREF_EQ_USER_TREBLE, treble(app));
+            }
+            ed.apply();
         } catch (Throwable t) {
             Log.w(TAG, "Failed to persist custom EQ band", t);
         }
@@ -766,11 +921,14 @@ final class HeadUnitSettings {
     }
 
     private static void setTone(Context c, int audioType, int value) {
+        setAudioParam(c, audioType, clampTone(value));
+    }
+
+    private static void setAudioParam(Context c, int audioType, int value) {
         if (c == null) return;
-        int clamped = clampTone(value);
         runWithService(c.getApplicationContext(), binder -> transact(binder, TX_SET_AUDIO_PARAM, data -> {
             data.writeInt(audioType);
-            data.writeInt(clamped);
+            data.writeInt(value);
         }));
     }
 
@@ -1105,8 +1263,15 @@ final class HeadUnitSettings {
         return readInt(c, KEY_SYSTEM_STATE, 0);
     }
 
+    interface SystemIntOverride {
+        int getSystemInt(String key, int fallback);
+    }
+
     private static int readInt(Context c, String key, int fallback) {
         if (c == null) return fallback;
+        if (c instanceof SystemIntOverride) {
+            return ((SystemIntOverride) c).getSystemInt(key, fallback);
+        }
         try {
             ContentResolver cr = c.getApplicationContext().getContentResolver();
             return Settings.System.getInt(cr, key, fallback);

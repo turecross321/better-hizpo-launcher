@@ -2,12 +2,14 @@ package dev.hizpo.aa.protocol;
 
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.concurrent.ArrayBlockingQueue;
 
 /**
  * Hardware-accelerated H.264 decoder (OMX.allwinner.video.decoder.avc with platform fallback)
@@ -17,8 +19,35 @@ public final class VideoDecoder {
     private static final String TAG = "206VideoDec";
     private static final long KEYFRAME_WAIT_BEFORE_REQ_MS = 300L;
     private static final long KEYFRAME_REQ_COOLDOWN_MS = 1500L;
+    private static final int INPUT_QUEUE_CAPACITY = 32;
+
+    private static final class VideoPacket {
+        final boolean isConfig;
+        final byte[] data;
+        final int w;
+        final int h;
+        final long ptsUs;
+
+        private VideoPacket(boolean isConfig, byte[] data, int w, int h, long ptsUs) {
+            this.isConfig = isConfig;
+            this.data = data;
+            this.w = w;
+            this.h = h;
+            this.ptsUs = ptsUs;
+        }
+
+        static VideoPacket config(byte[] csd, int w, int h) {
+            return new VideoPacket(true, csd, w, h, 0L);
+        }
+
+        static VideoPacket frame(byte[] data, long ptsUs) {
+            return new VideoPacket(false, data, 0, 0, ptsUs);
+        }
+    }
 
     private final Object codecLock = new Object();
+    private final Object feedThreadLock = new Object();
+    private final ArrayBlockingQueue<VideoPacket> inputQueue = new ArrayBlockingQueue<>(INPUT_QUEUE_CAPACITY);
     private MediaCodec codec;
     private volatile Surface surface;
     private boolean ownedSurface;
@@ -28,11 +57,13 @@ public final class VideoDecoder {
     private int width = 1280;
     private int height = 720;
     private volatile boolean running;
+    private volatile boolean released;
     private volatile boolean waitingForKeyframe = true;
     private volatile long waitingKeyframeSinceMs;
     private volatile long lastKeyframeReqMs;
     private volatile boolean firstFrameLogged;
     private Thread drainThread;
+    private volatile Thread feedThread;
     private volatile Runnable onKeyframeNeeded;
 
     public void setOnKeyframeNeeded(Runnable cb) {
@@ -60,6 +91,7 @@ public final class VideoDecoder {
         this.surface = s;
         this.ownedSurface = takeOwnership;
         if (s == null) {
+            inputQueue.clear();
             stopCodecLocked();
             releaseOwnedSurface(prevSurface, prevOwned);
             return;
@@ -96,13 +128,83 @@ public final class VideoDecoder {
         }
     }
 
-    public synchronized void onStreamStopped() {
+    public void onStreamStopped() {
+        inputQueue.clear();
         waitingForKeyframe = true;
         waitingKeyframeSinceMs = 0L;
     }
 
-    public synchronized void onConfig(byte[] csd, int w, int h) {
-        if (csd == null || csd.length == 0) return;
+    public void onConfig(byte[] csd, int w, int h) {
+        if (released || csd == null || csd.length == 0) return;
+        ensureFeederStarted();
+        VideoPacket pkt = VideoPacket.config(Arrays.copyOf(csd, csd.length), w, h);
+        if (!inputQueue.offer(pkt)) {
+            // Drop stale non-config frames so config always enters
+            while (!inputQueue.offer(pkt)) {
+                VideoPacket head = inputQueue.peek();
+                if (head == null) break;
+                if (!head.isConfig) {
+                    inputQueue.poll();
+                } else {
+                    inputQueue.clear();
+                }
+            }
+        }
+    }
+
+    public void onFrame(byte[] nal, long ptsUs) {
+        if (nal == null) return;
+        onFrame(nal, 0, nal.length, ptsUs);
+    }
+
+    public void onFrame(byte[] nal, int off, int len, long ptsUs) {
+        if (released || nal == null || off < 0 || len <= 0 || off + len > nal.length) return;
+        Surface s = this.surface;
+        if (s == null || !s.isValid()) return;
+        ensureFeederStarted();
+        byte[] copy = Arrays.copyOfRange(nal, off, off + len);
+        if (!inputQueue.offer(VideoPacket.frame(copy, ptsUs))) {
+            waitingForKeyframe = true;
+            if (this.surface != null) {
+                maybeRequestKeyframe();
+            }
+        }
+    }
+
+    private void ensureFeederStarted() {
+        if (feedThread != null || released) return;
+        synchronized (feedThreadLock) {
+            if (feedThread == null && !released) {
+                feedThread = new Thread(this::feedLoop, "206VideoFeed");
+                feedThread.start();
+            }
+        }
+    }
+
+    private void feedLoop() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+        } catch (Throwable ignored) { }
+        while (!released) {
+            try {
+                VideoPacket pkt = inputQueue.take();
+                if (released) break;
+                if (pkt.isConfig) {
+                    synchronized (this) {
+                        if (!released) {
+                            applyConfigLocked(pkt.data, pkt.w, pkt.h);
+                        }
+                    }
+                } else {
+                    applyFrame(pkt.data, pkt.ptsUs);
+                }
+            } catch (InterruptedException e) {
+                if (released) break;
+            }
+        }
+    }
+
+    private void applyConfigLocked(byte[] csd, int w, int h) {
         int nextW = w > 0 ? w : 1280;
         int nextH = h > 0 ? h : 720;
         boolean dimsChanged = (nextW != this.width || nextH != this.height);
@@ -129,23 +231,21 @@ public final class VideoDecoder {
         }
     }
 
-    public void onFrame(byte[] nal, long ptsUs) {
-        if (nal == null) return;
-        onFrame(nal, 0, nal.length, ptsUs);
-    }
-
-    public void onFrame(byte[] nal, int off, int len, long ptsUs) {
-        if (nal == null || off < 0 || len <= 0 || off + len > nal.length) return;
+    private void applyFrame(byte[] nal, long ptsUs) {
         if (codec == null) {
             Surface s = this.surface;
             if (s != null && s.isValid()) {
-                byte[] inlineSps = extractNalUnit(nal, off, len, 7);
-                byte[] inlinePps = extractNalUnit(nal, off, len, 8);
+                byte[] inlineSps = extractNalUnit(nal, 0, nal.length, 7);
+                byte[] inlinePps = extractNalUnit(nal, 0, nal.length, 8);
                 if (inlineSps != null && inlinePps != null) {
-                    onConfig(concat(inlineSps, inlinePps), width, height);
+                    synchronized (this) {
+                        if (!released) {
+                            applyConfigLocked(concat(inlineSps, inlinePps), width, height);
+                        }
+                    }
                 } else if (lastConfig != null) {
                     synchronized (this) {
-                        if (codec == null && this.surface != null && this.surface.isValid() && lastConfig != null) {
+                        if (!released && codec == null && this.surface != null && this.surface.isValid() && lastConfig != null) {
                             startCodecLocked(this.surface, lastConfig);
                         }
                     }
@@ -153,15 +253,16 @@ public final class VideoDecoder {
             }
             if (codec == null) return;
         }
+        if (this.surface == null) return;
         if (waitingForKeyframe) {
-            if (!containsIdr(nal, off, len)) {
+            if (!containsIdr(nal, 0, nal.length)) {
                 maybeRequestKeyframe();
                 return;
             }
             waitingForKeyframe = false;
             waitingKeyframeSinceMs = 0L;
         }
-        feedBuffer(nal, off, len, ptsUs, 0);
+        feedBuffer(nal, 0, nal.length, ptsUs, 0);
     }
 
     private void maybeRequestKeyframe() {
@@ -245,6 +346,7 @@ public final class VideoDecoder {
     }
 
     public synchronized void resetSession() {
+        inputQueue.clear();
         stopCodecLocked();
         lastConfig = null;
         lastSps = null;
@@ -256,6 +358,17 @@ public final class VideoDecoder {
     }
 
     public synchronized void release() {
+        released = true;
+        Thread ft;
+        synchronized (feedThreadLock) {
+            ft = feedThread;
+            feedThread = null;
+        }
+        if (ft != null) {
+            ft.interrupt();
+            try { ft.join(250L); } catch (InterruptedException ignored) { }
+        }
+        inputQueue.clear();
         Surface prev = surface;
         boolean prevOwned = ownedSurface;
         surface = null;

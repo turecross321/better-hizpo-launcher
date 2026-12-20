@@ -41,15 +41,17 @@ import java.util.regex.Pattern;
 final class StalkKeys {
     /** The buttons, in the order of the settings card. */
     static final String[] LABELS = {"Source button", "Scroll wheel up", "Scroll wheel down", "Volume up", "Volume down",
-            "Trip button"};
+            "Trip button", "Right knob press", "Right knob turn right", "Right knob turn left"};
     private static final int SOURCE = 0, TRIP = 5;
-    /** The code in the frame (type 0x20), and the one the vendor broadcasts (none for the trip button). */
-    private static final int[] FRAME_CODES = {0x05, 0x04, 0x03, 0x01, 0x02, 0x80};
-    private static final int[] BROADCAST_CODES = {23, 5, 6, 14, 15, -1};
+    static final int KNOB_PRESS = 6, KNOB_CW = 7, KNOB_CCW = 8;
+    /** The code in the frame (type 0x20), and the one the vendor broadcasts (-1 when unused). */
+    private static final int[] FRAME_CODES = {0x05, 0x04, 0x03, 0x01, 0x02, 0x80, -1, -1, -1};
+    private static final int[] BROADCAST_CODES = {23, 5, 6, 14, 15, -1, -1, -1, -1};
     /** What the stored "default" does once the launcher owns the button (and what the car did before). */
-    private static final String[] DEFAULTS = {"cycle", "next", "previous", "volup", "voldown", "none"};
+    private static final String[] DEFAULTS = {"cycle", "next", "previous", "volup", "voldown", "none",
+            "settings", "next", "previous"};
     private static final String[] PREF = {"stalk_source", "stalk_up", "stalk_down", "stalk_volup", "stalk_voldown",
-            "stalk_trip"};
+            "stalk_trip", "stalk_knob_press", "stalk_knob_cw", "stalk_knob_ccw"};
     private static final String TAKEOVER = "hizpo_stalk", LABEL_PREF = "stalk_label_";
     private static final Pattern LOG_FRAME =
             Pattern.compile("DataHandler\\.java--distribution--\\d+------(2E20[0-9A-F]+)\\s*$");
@@ -175,8 +177,16 @@ final class StalkKeys {
     private static Process logcat;
     /** A held volume button steps once at the press, waits this long, then repeats at this pace. */
     private static final long HOLD_DELAY = 400, REPEAT_EVERY = 130;
-    private static final long[] downAt = new long[6], repeatAt = new long[6];
+    private static final long[] downAt = new long[LABELS.length], repeatAt = new long[LABELS.length];
     private static final Handler main = new Handler(Looper.getMainLooper());
+
+    /** Maps a panel right-knob key code (McuKeyValue) to its configurable slot, or -1 if not a right-knob key. */
+    static int panelKeySlot(int code, boolean stalkTakenOver) {
+        if (code == 30 || code == 1) return KNOB_PRESS;
+        if (code == 16 || code == 60 || code == 93 || (stalkTakenOver && code == 5)) return KNOB_CW;
+        if (code == 17 || code == 59 || code == 92 || (stalkTakenOver && code == 6)) return KNOB_CCW;
+        return -1;
+    }
 
     private StalkKeys() { }
 
@@ -259,13 +269,18 @@ final class StalkKeys {
                 });
         app.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent intent) {
-                if (takenOver(c)) return; // the frames tell us, and nothing else got this far
                 Bundle extras = intent.getExtras();
                 Object value = extras == null ? null : extras.get("extra_key_value");
                 if (!(value instanceof Number)) return;
                 int code = ((Number) value).intValue();
+                int knobSlot = panelKeySlot(code, takenOver(c));
+                if (knobSlot >= 0) {
+                    firePanelKnob(c, knobSlot);
+                    return;
+                }
+                if (takenOver(c)) return; // the frames tell us, and nothing else got this far
                 for (int slot = 0; slot < BROADCAST_CODES.length; slot++) {
-                    if (BROADCAST_CODES[slot] == code) fire(c, slot, 1, false);
+                    if (BROADCAST_CODES[slot] >= 0 && BROADCAST_CODES[slot] == code) fire(c, slot, 1, false);
                 }
             }
         }, new IntentFilter("com.nwd.action.ACTION_KEY_VALUE"));
@@ -312,11 +327,21 @@ final class StalkKeys {
         if (hex.length() < 12 || !hex.startsWith("2E2002")) return;
         int code = Integer.parseInt(hex.substring(6, 8), 16), state = Integer.parseInt(hex.substring(8, 10), 16);
         for (int slot = 0; slot < FRAME_CODES.length; slot++) {
-            if (FRAME_CODES[slot] != code) continue;
+            if (FRAME_CODES[slot] < 0 || FRAME_CODES[slot] != code) continue;
             if (slot != TRIP && !takenOver(c)) return; // the car acts on it, and the broadcast tells us
             int s = slot;
             main.post(() -> fire(c, s, state, true));
         }
+    }
+
+    private static void firePanelKnob(Context c, int slot) {
+        String action = actionId(c, slot);
+        if ("default".equals(action)) action = DEFAULTS[slot];
+        long now = SystemClock.uptimeMillis();
+        long debounceMs = (slot == KNOB_CW || slot == KNOB_CCW) ? 80L : 250L;
+        if (now - downAt[slot] < debounceMs) return;
+        downAt[slot] = now;
+        run(c, action);
     }
 
     /** A button was pressed (state 1), held (2) or let go (0). */

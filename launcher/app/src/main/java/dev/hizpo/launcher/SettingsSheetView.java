@@ -79,7 +79,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             CAR_H = 354 + ROW_H,
             FUEL_H = 268,
             LINK_H = 38 + 8 * ROW_H + 6 + 48 + 16,
-            STALK_H = 38 + 6 * ROW_H + 6 + 44 + 40,
+            STALK_H = 38 + StalkKeys.LABELS.length * ROW_H + 6 + 44 + 40,
             DRIVE_H = 38 + ROW_H + 34,
             TABS_H = 38 + 4 * ROW_H + 8,
             MAP_BTN_Y = 38 + ROW_H + 12 + 24 + 46, MAP_H = MAP_BTN_Y + 48 + 16,
@@ -96,12 +96,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     private final RouteCard routeCard;
     private final MapTilesCard mapTilesCard;
     private volatile double lastLat = Double.NaN, lastLon = Double.NaN;
+    private final SoundSettingsCard soundCard;
     private final HardwareSettingsCard hardwareCard;
     private final ThermalsCard thermalsCard;
     private final DeviceCard deviceCard;
     private final SystemCard systemCard;
     private final AboutCard aboutCard;
-    private final int hardwareY;
+    private final int soundY;
     private ObjectAnimator scrollAnim;
     private Theme theme = Theme.DAY;
     private List<AppCatalog.App> apps = java.util.Collections.emptyList();
@@ -147,10 +148,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         y += ROUTE_H + CARD_GAP;
         Ui.place(content, new VolumeCard(c), 12, y, CARD_W, VOLUME_H);
         y += VOLUME_H + CARD_GAP;
-        hardwareY = y;
+        soundY = y;
+        soundCard = new SoundSettingsCard(c);
+        soundCard.onHeightChanged(this::relayoutFromSound);
+        Ui.place(content, soundCard, 12, soundY, CARD_W, soundCard.cardHeight());
         hardwareCard = new HardwareSettingsCard(c);
         hardwareCard.onHeightChanged(this::relayoutFromHardware);
-        Ui.place(content, hardwareCard, 12, hardwareY, CARD_W, hardwareCard.cardHeight());
+        Ui.place(content, hardwareCard, 12, hardwareY(), CARD_W, hardwareCard.cardHeight());
         thermalsCard = Ui.place(content, new ThermalsCard(c), 12, thermalsY(), CARD_W, THERMALS_H);
         deviceCard = Ui.place(content, new DeviceCard(c), 12, deviceY(), CARD_W, DEVICE_H);
         systemCard = new SystemCard(c);
@@ -298,6 +302,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         deviceCard.refresh();
         thermalsCard.syncIfDirty();
         mapTilesCard.refresh();
+        soundCard.refresh();
         hardwareCard.refresh();
         routeCard.ensureLoaded();
         fuelCard.refresh();
@@ -335,8 +340,12 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         Ui.theme(systemCard, theme);
     }
 
+    private int hardwareY() {
+        return soundY + soundCard.cardHeight() + CARD_GAP;
+    }
+
     private int thermalsY() {
-        return hardwareY + hardwareCard.cardHeight() + CARD_GAP;
+        return hardwareY() + hardwareCard.cardHeight() + CARD_GAP;
     }
 
     private int deviceY() {
@@ -351,8 +360,13 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         return systemY() + systemCard.height() + CARD_GAP;
     }
 
+    private void relayoutFromSound() {
+        Ui.move(soundCard, 12, soundY, CARD_W, soundCard.cardHeight());
+        relayoutFromHardware();
+    }
+
     private void relayoutFromHardware() {
-        Ui.move(hardwareCard, 12, hardwareY, CARD_W, hardwareCard.cardHeight());
+        Ui.move(hardwareCard, 12, hardwareY(), CARD_W, hardwareCard.cardHeight());
         Ui.move(thermalsCard, 12, thermalsY(), CARD_W, THERMALS_H);
         Ui.move(deviceCard, 12, deviceY(), CARD_W, DEVICE_H);
         Ui.move(systemCard, 12, systemY(), CARD_W, systemCard.height());
@@ -378,6 +392,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
     @Override public void applyTheme(Theme t) {
         theme = t;
+        if (soundCard != null) soundCard.applyTheme(t);
         if (hardwareCard != null) hardwareCard.applyTheme(t);
         if (thermalsCard != null) thermalsCard.applyTheme(t);
     }
@@ -3501,7 +3516,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
         @Override protected void onDraw(Canvas c) {
             card.draw(c);
-            c.drawText("STEERING STALK", 19, 27, eyebrow);
+            c.drawText("STALK & RIGHT KNOB", 19, 27, eyebrow);
             c.drawText(StalkKeys.takenOver(getContext()) ? "Car default is what the buttons did before."
                     : "The car still does its own thing as well.", 19, STALK_H - 17, note);
         }

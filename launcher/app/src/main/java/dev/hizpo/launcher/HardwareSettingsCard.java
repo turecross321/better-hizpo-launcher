@@ -4,14 +4,9 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.database.ContentObserver;
 import android.graphics.Canvas;
-import android.graphics.DashPathEffect;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.SweepGradient;
-import android.os.SystemClock;
 import android.text.TextPaint;
 import android.view.MotionEvent;
 import android.view.View;
@@ -21,14 +16,12 @@ import java.util.Locale;
 
 /**
  * Native head-unit hardware controls card for {@link SettingsSheetView}: day/night display
- * brightness, screen off, key beep, reverse camera mirror/mute, EQ preset cycler, and button
- * LED colour swatches. Width is fixed to 332 px to match every other card in Settings.
+ * brightness, screen off, key beep, reverse camera mirror/mute, antenna power, and button LED
+ * colour swatches. Width is fixed to 332 px to match every other card in Settings.
  */
 final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     private static final int CARD_W = 332;
     private static final int ROW_H = 54;
-    private static final int EQ_CURVE_W = 308;
-    private static final int EQ_CURVE_H = 118;
     private static final int LED_ROW_H = 86;
     private static final int CYCLE_EXTRA_H = 148;
     private static final int DAY_SLIDER_Y = 66;
@@ -38,9 +31,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     private static final int MUTE_REV_Y = MIRROR_Y + ROW_H;
     private static final int ANTENNA_Y = MUTE_REV_Y + ROW_H;
     private static final int ANTENNA_ROW_H = 66;
-    private static final int EQ_Y = ANTENNA_Y + ANTENNA_ROW_H;
-    private static final int EQ_CURVE_Y = EQ_Y + ROW_H;
-    private static final int LED_Y = EQ_CURVE_Y + EQ_CURVE_H + 12;
+    private static final int LED_Y = ANTENNA_Y + ANTENNA_ROW_H;
     private static final int CYCLE_Y = LED_Y + LED_ROW_H;
     private static final int BASE_SCREEN_OFF_Y = CYCLE_Y + 6;
     private static final int BASE_CARD_H = BASE_SCREEN_OFF_Y + 44 + 16;
@@ -56,8 +47,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     private final ToggleRow reverseMirrorRow;
     private final ToggleRow reverseMuteRow;
     private final ToggleRow antennaPowerRow;
-    private final EqRow eqRow;
-    private final EqCurveView eqCurve;
     private final LedSwatchesRow ledRow;
     private final LedCyclePanel cyclePanel;
     private final Btn screenOffBtn;
@@ -67,7 +56,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     private String dayPctText = "100%", nightPctText = HeadUnitSettings.DEFAULT_NIGHT_PERCENT + "%";
     private boolean binding;
     private boolean cycleExpanded;
-    private long lastEqInteractionMs;
     private Runnable heightListener;
     private ContentObserver settingsObserver;
     private final Runnable observerRefresh = () -> {
@@ -133,31 +121,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         antennaPowerRow = Ui.place(this, new ToggleRow(c, "Antenna power", "Turning off may require reboot",
                 on -> HeadUnitSettings.setAntennaPower(getContext(), on)), 0, ANTENNA_Y, CARD_W, ANTENNA_ROW_H);
 
-        eqRow = Ui.place(this, new EqRow(c, preset -> {
-            lastEqInteractionMs = SystemClock.uptimeMillis();
-            Context ctx = getContext();
-            HeadUnitSettings.setEqPreset(ctx, preset);
-            int[] bands = HeadUnitSettings.presetBands(ctx, preset);
-            if (preset == HeadUnitSettings.EQ_USER) {
-                HeadUnitSettings.setBass(ctx, bands[HeadUnitSettings.BAND_BASS]);
-                HeadUnitSettings.setMid(ctx, bands[HeadUnitSettings.BAND_MID]);
-                HeadUnitSettings.setTreble(ctx, bands[HeadUnitSettings.BAND_TREBLE]);
-            }
-            updateEqCurve(bands[0], bands[1], bands[2], true);
-        }), 0, EQ_Y, CARD_W, ROW_H);
-
-        eqCurve = Ui.place(this, new EqCurveView(c, (bandIndex, value, allBands) -> {
-            if (binding) return;
-            lastEqInteractionMs = SystemClock.uptimeMillis();
-            Context ctx = getContext();
-            if (eqRow.preset() != HeadUnitSettings.EQ_USER) {
-                eqRow.setPreset(HeadUnitSettings.EQ_USER);
-                HeadUnitSettings.setUserBands(ctx, allBands[0], allBands[1], allBands[2]);
-            } else {
-                HeadUnitSettings.setUserBand(ctx, bandIndex, value);
-            }
-        }), (CARD_W - EQ_CURVE_W) / 2, EQ_CURVE_Y, EQ_CURVE_W, EQ_CURVE_H);
-
         ledRow = Ui.place(this, new LedSwatchesRow(c, color -> {
             HeadUnitSettings.setLedColor(getContext(), color);
             syncCycleExpanded(color == HeadUnitSettings.LED_CYCLE, true);
@@ -183,10 +146,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     private void setNightPct(int pct) {
         nightPct = pct;
         nightPctText = pct + "%";
-    }
-
-    private void updateEqCurve(int bass, int mid, int treble, boolean animate) {
-        if (eqCurve != null) eqCurve.setBands(bass, mid, treble, animate);
     }
 
     void onHeightChanged(Runnable listener) {
@@ -241,12 +200,8 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         HeadUnitSettings.readSnapshotAsync(getContext(), this::applySnapshot);
     }
 
-    private boolean snapshotApplied;
-
     private void applySnapshot(HeadUnitSettings.Snapshot snap) {
         if (snap == null) return;
-        boolean animateEq = snapshotApplied && isAttachedToWindow() && isShown();
-        snapshotApplied = true;
         binding = true;
         try {
             if (!daySlider.isSettling()) {
@@ -261,12 +216,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
             reverseMirrorRow.set(snap.reverseMirror);
             reverseMuteRow.set(snap.reverseMute);
             antennaPowerRow.set(snap.antennaPower);
-            boolean eqBusy = eqCurve.dragging()
-                    || (lastEqInteractionMs != 0 && SystemClock.uptimeMillis() - lastEqInteractionMs < 600L);
-            if (!eqBusy) {
-                eqRow.setPreset(snap.eqPreset);
-                eqCurve.setBands(snap.eqBands[0], snap.eqBands[1], snap.eqBands[2], animateEq);
-            }
             ledRow.setSelectedColor(snap.ledColor);
             cyclePanel.applySnapshot(snap.ledCycleMs, snap.ledCycleRandom, snap.ledCycleMask);
             syncCycleExpanded(snap.ledColor == HeadUnitSettings.LED_CYCLE, false);
@@ -293,7 +242,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         settingsObserver = null;
         Ui.cancelAnim(cyclePanel);
         screenOffBtn.animate().cancel();
-        eqCurve.cancelAnimation();
         super.onDetachedFromWindow();
     }
 
@@ -308,8 +256,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         reverseMirrorRow.applyTheme(t);
         reverseMuteRow.applyTheme(t);
         antennaPowerRow.applyTheme(t);
-        eqRow.applyTheme(t);
-        eqCurve.applyTheme(t);
         ledRow.applyTheme(t);
         cyclePanel.applyTheme(t);
         screenOffBtn.applyTheme(t);
@@ -430,391 +376,6 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
                     c.drawText(on ? "On" : "Off", 313, base + dir * 8f * (1f - animT), value);
                 }
             }
-        }
-    }
-
-    private static final class EqRow extends View implements Theme.Themed {
-        interface Listener { void onSelect(int preset); }
-
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint label = Ui.text(Ui.MEDIUM, 18);
-        private final TextPaint pillText = Ui.text(Ui.BOLD, 14.5f);
-        private final RectF pillRect = new RectF();
-        private int preset = 1;
-        private int hairline, pillFill, pillStroke, pillInk;
-
-        EqRow(Context c, Listener listener) {
-            super(c);
-            pillText.setTextAlign(Paint.Align.CENTER);
-            Ui.press(this);
-            setClickable(true);
-            setContentDescription("EQ preset");
-            setOnClickListener(v -> {
-                preset = HeadUnitSettings.nextEqPreset(preset);
-                invalidate();
-                listener.onSelect(preset);
-            });
-        }
-
-        int preset() {
-            return preset;
-        }
-
-        void setPreset(int preset) {
-            int clamped = HeadUnitSettings.clampEqPreset(preset);
-            if (this.preset == clamped) return;
-            this.preset = clamped;
-            invalidate();
-        }
-
-        @Override public void applyTheme(Theme t) {
-            hairline = t.hairline;
-            label.setColor(t.ink);
-            pillFill = t.accentSoft;
-            pillStroke = Theme.alpha(t.accent, t.night ? 0.55f : 0.40f);
-            pillInk = t.accent;
-            pillText.setColor(pillInk);
-            invalidate();
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(hairline);
-            c.drawRect(19, 0, 313, 1, paint);
-
-            float base = ROW_H / 2f + 6.5f;
-            c.drawText("EQ preset", 19, base, label);
-
-            float pillW = 104f, pillH = 34f;
-            float pillL = 313f - pillW;
-            float pillT = (ROW_H - pillH) / 2f;
-            pillRect.set(pillL, pillT, 313f, pillT + pillH);
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(pillFill);
-            c.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, paint);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1f);
-            paint.setColor(pillStroke);
-            pillRect.set(pillL + 0.5f, pillT + 0.5f, 312.5f, pillT + pillH - 0.5f);
-            c.drawRoundRect(pillRect, (pillH - 1f) / 2f, (pillH - 1f) / 2f, paint);
-
-            Paint.FontMetrics fm = pillText.getFontMetrics();
-            float textBase = ROW_H / 2f - (fm.ascent + fm.descent) / 2f;
-            c.drawText(HeadUnitSettings.eqPresetLabel(preset), pillL + pillW / 2f, textBase, pillText);
-        }
-    }
-
-    private static final class EqCurveView extends View implements Theme.Themed {
-        interface Listener { void onBandChanged(int bandIndex, int value, int[] allBands); }
-
-        private static final float RADIUS = 14f;
-        private static final float PLOT_TOP = 16f;
-        private static final float PLOT_BOTTOM = 70f;
-        private static final float PLOT_MID = (PLOT_TOP + PLOT_BOTTOM) * 0.5f;
-        private static final float KNOB_R = 11f;
-        private static final float HALO_R = 16f;
-        private static final float DB_BASE_Y = 95.5f;
-        private static final float LABEL_BASE_Y = 109.5f;
-        private static final long ANIM_DURATION_MS = 220L;
-        private static final float[] BAND_X_FRAC = {0.20f, 0.50f, 0.80f};
-        private static final String[] BAND_NAMES = {"Bass", "Mid", "Treble"};
-
-        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint guidePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint zeroPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint curvePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint knobPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint knobRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint dbText = Ui.text(Ui.BOLD, 12f);
-        private final TextPaint bandText = Ui.text(Ui.MEDIUM, 11f);
-
-        private final RectF cardRect = new RectF();
-        private final RectF borderRect = new RectF();
-        private final Path clipPath = new Path();
-        private final Path zeroPath = new Path();
-        private final Path curvePath = new Path();
-        private final Path fillPath = new Path();
-
-        private final Listener listener;
-        private final int[] bands = {7, 7, 7};
-        private final float[] displayBands = {7f, 7f, 7f};
-        private final float[] animStart = {7f, 7f, 7f};
-        private final float[] animTarget = {7f, 7f, 7f};
-
-        private boolean dragging;
-        private int activeBand = -1;
-        private boolean animating;
-        private long animStartMs;
-
-        private int accentColor, inkColor, ink2Color, ink3Color;
-        private int fillTopColor, fillBottomColor;
-
-        private final Runnable animTick = new Runnable() {
-            @Override public void run() {
-                if (!animating) return;
-                long elapsed = SystemClock.uptimeMillis() - animStartMs;
-                float t = Ui.clamp(elapsed / (float) ANIM_DURATION_MS, 0f, 1f);
-                float inv = 1f - t;
-                float ease = 1f - inv * inv * inv;
-                for (int i = 0; i < 3; i++) {
-                    displayBands[i] = animStart[i] + (animTarget[i] - animStart[i]) * ease;
-                }
-                invalidate();
-                if (t < 1f) {
-                    postOnAnimation(this);
-                } else {
-                    animating = false;
-                    for (int i = 0; i < 3; i++) {
-                        displayBands[i] = animTarget[i];
-                    }
-                }
-            }
-        };
-
-        EqCurveView(Context c, Listener listener) {
-            super(c);
-            this.listener = listener;
-            bgPaint.setStyle(Paint.Style.FILL);
-            borderPaint.setStyle(Paint.Style.STROKE);
-            borderPaint.setStrokeWidth(1f);
-            guidePaint.setStyle(Paint.Style.STROKE);
-            guidePaint.setStrokeWidth(1f);
-            zeroPaint.setStyle(Paint.Style.STROKE);
-            zeroPaint.setStrokeWidth(1f);
-            zeroPaint.setPathEffect(new DashPathEffect(new float[]{5f, 5f}, 0f));
-            fillPaint.setStyle(Paint.Style.FILL);
-            curvePaint.setStyle(Paint.Style.STROKE);
-            curvePaint.setStrokeWidth(3f);
-            curvePaint.setStrokeCap(Paint.Cap.ROUND);
-            curvePaint.setStrokeJoin(Paint.Join.ROUND);
-            knobPaint.setStyle(Paint.Style.FILL);
-            knobRingPaint.setStyle(Paint.Style.STROKE);
-            knobRingPaint.setStrokeWidth(2f);
-            haloPaint.setStyle(Paint.Style.FILL);
-            dbText.setTextAlign(Paint.Align.CENTER);
-            bandText.setTextAlign(Paint.Align.CENTER);
-            setClickable(true);
-            setSoundEffectsEnabled(false);
-            setContentDescription("EQ graphic curve");
-        }
-
-        boolean dragging() {
-            return dragging;
-        }
-
-        void cancelAnimation() {
-            animating = false;
-            removeCallbacks(animTick);
-        }
-
-        void setBands(int bass, int mid, int treble, boolean animate) {
-            int b = HeadUnitSettings.clampTone(bass);
-            int m = HeadUnitSettings.clampTone(mid);
-            int tr = HeadUnitSettings.clampTone(treble);
-            if (bands[0] == b && bands[1] == m && bands[2] == tr
-                    && (animating || (displayBands[0] == b && displayBands[1] == m && displayBands[2] == tr))) {
-                return;
-            }
-            bands[0] = b;
-            bands[1] = m;
-            bands[2] = tr;
-            if (!animate) {
-                cancelAnimation();
-                displayBands[0] = b;
-                displayBands[1] = m;
-                displayBands[2] = tr;
-                invalidate();
-                return;
-            }
-            animStart[0] = displayBands[0];
-            animStart[1] = displayBands[1];
-            animStart[2] = displayBands[2];
-            animTarget[0] = b;
-            animTarget[1] = m;
-            animTarget[2] = tr;
-            animStartMs = SystemClock.uptimeMillis();
-            animating = true;
-            removeCallbacks(animTick);
-            postOnAnimation(animTick);
-        }
-
-        @Override public void applyTheme(Theme t) {
-            bgPaint.setColor(t.surface2);
-            borderPaint.setColor(t.hairline);
-            guidePaint.setColor(Theme.alpha(t.hairline, t.night ? 0.7f : 0.85f));
-            zeroPaint.setColor(Theme.alpha(t.ink3, t.night ? 0.45f : 0.38f));
-            accentColor = t.accent;
-            curvePaint.setColor(t.accent);
-            knobPaint.setColor(t.accent);
-            knobRingPaint.setColor(t.surface);
-            haloPaint.setColor((t.accent & 0x00FFFFFF) | 0x28000000);
-            fillTopColor = (t.accent & 0x00FFFFFF) | 0x36000000;
-            fillBottomColor = (t.accent & 0x00FFFFFF) | 0x04000000;
-            inkColor = t.ink;
-            ink2Color = t.ink2;
-            ink3Color = t.ink3;
-            updateFillShader();
-            invalidate();
-        }
-
-        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            cardRect.set(0f, 0f, w, h);
-            borderRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
-            clipPath.reset();
-            clipPath.addRoundRect(cardRect, RADIUS, RADIUS, Path.Direction.CW);
-            zeroPath.reset();
-            zeroPath.moveTo(12f, PLOT_MID);
-            zeroPath.lineTo(w - 12f, PLOT_MID);
-            updateFillShader();
-        }
-
-        @Override protected void onDetachedFromWindow() {
-            cancelAnimation();
-            super.onDetachedFromWindow();
-        }
-
-        @Override public boolean onTouchEvent(MotionEvent e) {
-            if (!isEnabled()) return false;
-            int w = getWidth();
-            if (w <= 0) return false;
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN: {
-                    float x = e.getX();
-                    activeBand = x < w / 3f ? 0 : (x < (2f * w) / 3f ? 1 : 2);
-                    dragging = true;
-                    cancelAnimation();
-                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                    follow(e);
-                    invalidate();
-                    return true;
-                }
-                case MotionEvent.ACTION_MOVE:
-                    if (dragging) follow(e);
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    if (dragging) {
-                        follow(e);
-                        dragging = false;
-                        activeBand = -1;
-                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
-                        invalidate();
-                        performClick();
-                    }
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    if (dragging) {
-                        dragging = false;
-                        activeBand = -1;
-                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
-                        invalidate();
-                    }
-                    return true;
-            }
-            return super.onTouchEvent(e);
-        }
-
-        @Override public boolean performClick() {
-            return super.performClick();
-        }
-
-        private void follow(MotionEvent e) {
-            if (activeBand < 0 || activeBand > 2) return;
-            int val = yToBand(e.getY());
-            if (bands[activeBand] != val || displayBands[activeBand] != val) {
-                boolean changed = bands[activeBand] != val;
-                bands[activeBand] = val;
-                displayBands[activeBand] = val;
-                invalidate();
-                if (changed && listener != null) {
-                    listener.onBandChanged(activeBand, val, bands);
-                }
-            }
-        }
-
-        private void updateFillShader() {
-            fillPaint.setShader(new LinearGradient(
-                    0f, PLOT_TOP, 0f, PLOT_BOTTOM, fillTopColor, fillBottomColor, Shader.TileMode.CLAMP));
-        }
-
-        private static float bandToY(float val) {
-            float norm = Ui.clamp(val / (float) HeadUnitSettings.TONE_MAX, 0f, 1f);
-            return PLOT_BOTTOM - norm * (PLOT_BOTTOM - PLOT_TOP);
-        }
-
-        private static int yToBand(float y) {
-            float norm = Ui.clamp((PLOT_BOTTOM - y) / (PLOT_BOTTOM - PLOT_TOP), 0f, 1f);
-            return Math.round(norm * HeadUnitSettings.TONE_MAX);
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            float w = getWidth();
-            c.drawRoundRect(cardRect, RADIUS, RADIUS, bgPaint);
-
-            // Plot lies strictly within y=[PLOT_TOP..PLOT_BOTTOM] (inside straight vertical sides),
-            // so clipRect gives identical visual clipping without triggering a GPU stencil buffer.
-            c.save();
-            c.clipRect(0f, 0f, w, getHeight());
-
-            // +7 / -7 guide lines and 0 dB dashed centerline
-            c.drawLine(12f, PLOT_TOP, w - 12f, PLOT_TOP, guidePaint);
-            c.drawLine(12f, PLOT_BOTTOM, w - 12f, PLOT_BOTTOM, guidePaint);
-            c.drawPath(zeroPath, zeroPaint);
-
-            float x0 = w * BAND_X_FRAC[0];
-            float x1 = w * BAND_X_FRAC[1];
-            float x2 = w * BAND_X_FRAC[2];
-            float y0 = bandToY(displayBands[0]);
-            float y1 = bandToY(displayBands[1]);
-            float y2 = bandToY(displayBands[2]);
-
-            float dx = (x1 - x0) * 0.45f;
-            float d01 = y1 - y0;
-            float d12 = y2 - y1;
-            float dyMid = 0f;
-            if (d01 * d12 > 0f) {
-                float maxDy = Math.min(Math.abs(d01), Math.abs(d12)) * 0.45f;
-                dyMid = Ui.clamp((y2 - y0) * 0.225f, -maxDy, maxDy);
-            }
-
-            curvePath.reset();
-            curvePath.moveTo(0f, y0);
-            curvePath.lineTo(x0, y0);
-            curvePath.cubicTo(x0 + dx, y0, x1 - dx, y1 - dyMid, x1, y1);
-            curvePath.cubicTo(x1 + dx, y1 + dyMid, x2 - dx, y2, x2, y2);
-            curvePath.lineTo(w, y2);
-
-            fillPath.set(curvePath);
-            fillPath.lineTo(w, PLOT_BOTTOM);
-            fillPath.lineTo(0f, PLOT_BOTTOM);
-            fillPath.close();
-
-            c.drawPath(fillPath, fillPaint);
-            c.drawPath(curvePath, curvePaint);
-
-            for (int i = 0; i < 3; i++) {
-                float cx = w * BAND_X_FRAC[i];
-                float cy = bandToY(displayBands[i]);
-                if (activeBand == i) {
-                    c.drawCircle(cx, cy, HALO_R, haloPaint);
-                }
-                c.drawCircle(cx, cy, KNOB_R, knobPaint);
-                c.drawCircle(cx, cy, KNOB_R, knobRingPaint);
-
-                int shownVal = Math.round(displayBands[i]);
-                dbText.setColor(activeBand == i || shownVal != HeadUnitSettings.TONE_CENTER
-                        ? accentColor : ink2Color);
-                c.drawText(HeadUnitSettings.formatBandDb(shownVal), cx, DB_BASE_Y, dbText);
-
-                bandText.setColor(activeBand == i ? inkColor : ink3Color);
-                c.drawText(BAND_NAMES[i], cx, LABEL_BASE_Y, bandText);
-            }
-
-            c.restore();
-            c.drawRoundRect(borderRect, RADIUS - 0.5f, RADIUS - 0.5f, borderPaint);
         }
     }
 

@@ -1,6 +1,7 @@
 package dev.hizpo.aa.protocol;
 
 import android.content.Context;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -9,6 +10,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -63,6 +65,10 @@ public final class AaSession {
     private static final int MSG_MEDIA_METADATA = 0x8003;
     private static final int MSG_PHONE_STATUS = 0x8001;
 
+    private static final long VOICE_LEASE_START_MS = 12_000L;
+    private static final long VOICE_LEASE_ACTIVE_MS = 45_000L;
+    private static final long VOICE_LEASE_POST_MIC_MS = 15_000L;
+
     public interface Callbacks {
         void onSessionReady();
         void onSessionEnded(String reason);
@@ -104,6 +110,9 @@ public final class AaSession {
     private volatile boolean sensorStarted;
     private volatile boolean videoSetupDone;
     private volatile boolean videoProjected;
+    private boolean voiceVideoLease;
+    private ScheduledFuture<?> voiceLeaseTimeout;
+    private long voiceLeaseGen;
     private boolean focusSentOnce;
     private boolean lastSentProjected;
     private volatile long lastRxElapsedMs = elapsedMs();
@@ -180,6 +189,10 @@ public final class AaSession {
     }
 
     public void run() {
+        Thread.currentThread().setName("206AaRx");
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+        } catch (Throwable ignored) { }
         lastRxElapsedMs = elapsedMs();
         try {
             tls = new TlsChannel(context);
@@ -192,6 +205,14 @@ public final class AaSession {
                 lastRxElapsedMs = elapsedMs();
                 if (f.payload.length < 2) continue;
                 int msgType = ((f.payload[0] & 0xff) << 8) | (f.payload[1] & 0xff);
+                if ((msgType == 0x0000 || msgType == 0x0001)
+                        && (f.channel == ServiceDiscovery.CH_VIDEO
+                        || f.channel == ServiceDiscovery.CH_AUDIO_MEDIA
+                        || f.channel == ServiceDiscovery.CH_AUDIO_GUIDANCE
+                        || f.channel == ServiceDiscovery.CH_AUDIO_SYSTEM)) {
+                    handleMediaPacket(f.channel, msgType, f.payload, 2, f.payload.length - 2);
+                    continue;
+                }
                 byte[] body = Arrays.copyOfRange(f.payload, 2, f.payload.length);
                 if (f.channel == 0 || msgType != 0x0000) {
                     Log.i(TAG, "RX ch" + f.channel + " flags=0x" + Integer.toHexString(f.flags) + " msg=0x" + Integer.toHexString(msgType) + " len=" + body.length);
@@ -219,6 +240,19 @@ public final class AaSession {
         } catch (Exception ignored) { }
     }
 
+    static boolean shouldGrantVideoFocus(boolean videoProjected, boolean voiceVideoLease) {
+        return videoProjected || voiceVideoLease;
+    }
+
+    static boolean shouldArmVoiceLease(int keyCode, boolean videoProjected) {
+        return keyCode == android.view.KeyEvent.KEYCODE_SEARCH && !videoProjected;
+    }
+
+    static boolean shouldEmitVideoFocus(boolean unsolicited, boolean focusSentOnce,
+                                        boolean lastSentProjected, boolean effectiveProjected) {
+        return !unsolicited || !focusSentOnce || lastSentProjected != effectiveProjected;
+    }
+
     public void setVideoFocus(boolean projected) {
         setVideoFocus(projected, true);
     }
@@ -226,9 +260,51 @@ public final class AaSession {
     public void setVideoFocus(boolean projected, boolean unsolicited) {
         synchronized (videoFocusLock) {
             this.videoProjected = projected;
+            if (projected) {
+                voiceVideoLease = false;
+                cancelVoiceLeaseTimeoutLocked();
+            }
+            boolean effective = shouldGrantVideoFocus(projected, voiceVideoLease);
             if (!encrypted || closed || !videoSetupDone) return;
-            if (unsolicited && focusSentOnce && lastSentProjected == projected) return;
-            sendVideoFocusLocked(projected, unsolicited);
+            if (!shouldEmitVideoFocus(unsolicited, focusSentOnce, lastSentProjected, effective)) return;
+            sendVideoFocusLocked(effective, unsolicited);
+        }
+    }
+
+    private void cancelVoiceLeaseTimeoutLocked() {
+        voiceLeaseGen++;
+        if (voiceLeaseTimeout != null) {
+            voiceLeaseTimeout.cancel(false);
+            voiceLeaseTimeout = null;
+        }
+    }
+
+    private void scheduleVoiceLeaseTimeoutLocked(long delayMs, String reason) {
+        cancelVoiceLeaseTimeoutLocked();
+        final long gen = voiceLeaseGen;
+        try {
+            voiceLeaseTimeout = pingExec.schedule(() -> {
+                synchronized (videoFocusLock) {
+                    if (gen != voiceLeaseGen) return;
+                    releaseVoiceVideoLeaseLocked(reason);
+                }
+            }, delayMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) { }
+    }
+
+    private void releaseVoiceVideoLease(String reason) {
+        synchronized (videoFocusLock) {
+            releaseVoiceVideoLeaseLocked(reason);
+        }
+    }
+
+    private void releaseVoiceVideoLeaseLocked(String reason) {
+        cancelVoiceLeaseTimeoutLocked();
+        if (!voiceVideoLease) return;
+        voiceVideoLease = false;
+        Log.i(TAG, "Released headless voice video focus lease (" + reason + ")");
+        if (!videoProjected && encrypted && !closed && videoSetupDone && lastSentProjected) {
+            sendVideoFocusLocked(false, true);
         }
     }
 
@@ -296,6 +372,13 @@ public final class AaSession {
     public void sendMediaKey(int keyCode) {
         if (!encrypted || closed) return;
         Log.i(TAG, "sendMediaKey keyCode=" + keyCode);
+        synchronized (videoFocusLock) {
+            if (shouldArmVoiceLease(keyCode, videoProjected)) {
+                voiceVideoLease = true;
+                scheduleVoiceLeaseTimeoutLocked(VOICE_LEASE_START_MS, "start timeout");
+                Log.i(TAG, "Armed headless voice video focus lease");
+            }
+        }
         try {
             long downTsUs = System.currentTimeMillis() * 1000L;
             byte[] down = buildKeyEvent(keyCode, true, downTsUs);
@@ -327,6 +410,10 @@ public final class AaSession {
     public void close() {
         if (!closedFlag.compareAndSet(false, true)) return;
         closed = true;
+        synchronized (videoFocusLock) {
+            cancelVoiceLeaseTimeoutLocked();
+            voiceVideoLease = false;
+        }
         pingExec.shutdownNow();
         transport.close();
         synchronized (micSource) {
@@ -338,6 +425,46 @@ public final class AaSession {
         }
         audioSink.release();
         metadata.clearSessionState();
+    }
+
+    private void handleMediaPacket(int ch, int msgType, byte[] payload, int off, int len) throws Exception {
+        if (ch == ServiceDiscovery.CH_VIDEO) {
+            if (msgType == 0x0001) {
+                Log.i(TAG, "CH_VIDEO config len=" + len);
+                byte[] config = Arrays.copyOfRange(payload, off, off + len);
+                callbacks.onVideoConfig(config);
+                if (VideoDecoder.containsIdr(payload, off, len)) {
+                    callbacks.onVideoFrame(payload, off, len, System.nanoTime() / 1000L);
+                }
+                sendMediaAck(ServiceDiscovery.CH_VIDEO);
+            } else if (msgType == 0x0000) {
+                if (len > 8) {
+                    long ptsUs = 0L;
+                    for (int i = 0; i < 8; i++) ptsUs = (ptsUs << 8) | (payload[off + i] & 0xffL);
+                    if (!firstVideoFrameLogged) {
+                        firstVideoFrameLogged = true;
+                        Log.i(TAG, "CH_VIDEO first frame len=" + (len - 8) + " ptsUs=" + ptsUs);
+                    }
+                    callbacks.onVideoFrame(payload, off + 8, len - 8, ptsUs);
+                }
+                sendMediaAck(ServiceDiscovery.CH_VIDEO);
+            }
+            return;
+        }
+        int pcmOff = off + ((msgType == 0x0000) ? 8 : 0);
+        int pcmLen = (off + len) - pcmOff;
+        if (pcmLen > 0) {
+            audioSink.writePcm(ch, payload, pcmOff, pcmLen);
+        }
+        sendMediaAck(ch);
+    }
+
+    private void sendMediaAck(int ch) throws Exception {
+        byte[] ack = new ProtoWire.Writer(16)
+                .varintField(1, channelSessions[ch & 0x0f])
+                .varintField(2, 1)
+                .toByteArray();
+        transport.sendMessage(ch, 0x8004, ack, true, false);
     }
 
     private void handleMessage(int ch, int msgType, byte[] body) throws Exception {
@@ -437,6 +564,13 @@ public final class AaSession {
                     .toByteArray();
             transport.sendMessage(ServiceDiscovery.CH_MIC, 0x8006, resp, true, false);
             setMicOpen(open);
+            synchronized (videoFocusLock) {
+                if (voiceVideoLease) {
+                    scheduleVoiceLeaseTimeoutLocked(
+                            open ? VOICE_LEASE_ACTIVE_MS : VOICE_LEASE_POST_MIC_MS,
+                            open ? "mic active timeout" : "post-mic timeout");
+                }
+            }
         } else if (msgType == 0x8004) {
             // MediaAckIndication - ignore cleanly
         }
@@ -574,9 +708,15 @@ public final class AaSession {
                 }
                 Log.i(TAG, "VoiceSessionNotification status=" + status);
                 if (status == 1) {
+                    synchronized (videoFocusLock) {
+                        if (voiceVideoLease) {
+                            scheduleVoiceLeaseTimeoutLocked(VOICE_LEASE_ACTIVE_MS, "voice active timeout");
+                        }
+                    }
                     if (callbacks != null && !micActive) callbacks.onMicState(true, 0f);
                 } else if (status == 2) {
                     setMicOpen(false);
+                    releaseVoiceVideoLease("voice session ended");
                 }
                 break;
             }
@@ -623,12 +763,15 @@ public final class AaSession {
             if (mode == 2 || mode == 3 || reason == 3) {
                 synchronized (videoFocusLock) {
                     videoProjected = false;
+                    voiceVideoLease = false;
+                    cancelVoiceLeaseTimeoutLocked();
                     sendVideoFocusLocked(false, false);
                 }
                 callbacks.onExitToHome();
             } else {
                 synchronized (videoFocusLock) {
-                    sendVideoFocusLocked(videoProjected, false);
+                    boolean grant = shouldGrantVideoFocus(videoProjected, voiceVideoLease);
+                    sendVideoFocusLocked(grant, false);
                 }
             }
         } else if (msgType == 0x0001) {

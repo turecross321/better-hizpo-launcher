@@ -295,7 +295,112 @@ public class HeadUnitSettingsTest {
         assertEquals(HeadUnitSettings.LED_RED, HeadUnitSettings.ledColor(ctx));
     }
 
+    @Test public void balanceAndFaderClampToHardwareRange() {
+        assertEquals(0, HeadUnitSettings.clampBalance(Integer.MIN_VALUE));
+        assertEquals(0, HeadUnitSettings.clampBalance(-1));
+        assertEquals(0, HeadUnitSettings.clampBalance(0));
+        assertEquals(7, HeadUnitSettings.clampBalance(7));
+        assertEquals(14, HeadUnitSettings.clampBalance(14));
+        assertEquals(14, HeadUnitSettings.clampBalance(15));
+        assertEquals(14, HeadUnitSettings.clampBalance(Integer.MAX_VALUE));
+
+        assertEquals(0, HeadUnitSettings.clampFader(Integer.MIN_VALUE));
+        assertEquals(0, HeadUnitSettings.clampFader(-3));
+        assertEquals(0, HeadUnitSettings.clampFader(0));
+        assertEquals(7, HeadUnitSettings.clampFader(7));
+        assertEquals(14, HeadUnitSettings.clampFader(14));
+        assertEquals(14, HeadUnitSettings.clampFader(22));
+        assertEquals(14, HeadUnitSettings.clampFader(Integer.MAX_VALUE));
+    }
+
+    @Test public void balanceFaderAndStageSummaryFormatCorrectly() {
+        assertEquals("Left 7", HeadUnitSettings.formatBalance(-5));
+        assertEquals("Left 7", HeadUnitSettings.formatBalance(0));
+        assertEquals("Left 4", HeadUnitSettings.formatBalance(3));
+        assertEquals("Center", HeadUnitSettings.formatBalance(7));
+        assertEquals("Right 2", HeadUnitSettings.formatBalance(9));
+        assertEquals("Right 7", HeadUnitSettings.formatBalance(14));
+        assertEquals("Right 7", HeadUnitSettings.formatBalance(99));
+
+        assertEquals("Front 7", HeadUnitSettings.formatFader(-5));
+        assertEquals("Front 7", HeadUnitSettings.formatFader(0));
+        assertEquals("Front 3", HeadUnitSettings.formatFader(4));
+        assertEquals("Center", HeadUnitSettings.formatFader(7));
+        assertEquals("Rear 2", HeadUnitSettings.formatFader(9));
+        assertEquals("Rear 7", HeadUnitSettings.formatFader(14));
+        assertEquals("Rear 7", HeadUnitSettings.formatFader(99));
+
+        assertEquals("Center", HeadUnitSettings.formatStageSummary(7, 7));
+        assertEquals("Front 3", HeadUnitSettings.formatStageSummary(7, 4));
+        assertEquals("Rear 5", HeadUnitSettings.formatStageSummary(7, 12));
+        assertEquals("Left 4", HeadUnitSettings.formatStageSummary(3, 7));
+        assertEquals("Right 2", HeadUnitSettings.formatStageSummary(9, 7));
+        assertEquals("Rear 2 · Left 4", HeadUnitSettings.formatStageSummary(3, 9));
+        assertEquals("Front 7 · Right 7", HeadUnitSettings.formatStageSummary(20, -4));
+    }
+
+    @Test public void userEqBandsFallbackToLiveHardwareAndPreserveUntouchedSiblings() {
+        Map<String, Integer> sys = new HashMap<>();
+        sys.put("mcu_eq", HeadUnitSettings.EQ_USER);
+        sys.put("mcu_bass", 12);
+        sys.put("mcu_tenor", 8);
+        sys.put("mcu_treble", 5);
+        Context ctx = fakePrefsContext(sys);
+
+        // Missing SharedPreferences keys fall back per-band to live hardware (not flat 7,7,7)
+        assertArrayEquals(new int[]{12, 8, 5}, HeadUnitSettings.getUserBands(ctx));
+        assertArrayEquals(new int[]{12, 8, 5}, HeadUnitSettings.presetBands(ctx, HeadUnitSettings.EQ_USER));
+
+        // Adjusting one band persists untouched sibling bands from live hardware too
+        HeadUnitSettings.setUserBand(ctx, HeadUnitSettings.BAND_TREBLE, 10);
+        assertArrayEquals(new int[]{12, 8, 10}, HeadUnitSettings.getUserBands(ctx));
+
+        // Cycling away to Pop (hardware mcu_eq=2, bands=5,11,5) and reading EQ_USER still keeps {12, 8, 10}
+        sys.put("mcu_eq", 2);
+        sys.put("mcu_bass", 5);
+        sys.put("mcu_tenor", 11);
+        sys.put("mcu_treble", 5);
+        assertArrayEquals(new int[]{5, 11, 5}, HeadUnitSettings.presetBands(ctx, 2));
+        assertArrayEquals(new int[]{12, 8, 10}, HeadUnitSettings.presetBands(ctx, HeadUnitSettings.EQ_USER));
+
+        // While hardware is on EQ_USER, presetBands(ctx, EQ_USER) returns live hardware as ground truth
+        sys.put("mcu_eq", HeadUnitSettings.EQ_USER);
+        sys.put("mcu_bass", 14);
+        sys.put("mcu_tenor", 6);
+        sys.put("mcu_treble", 9);
+        assertArrayEquals(new int[]{14, 6, 9}, HeadUnitSettings.presetBands(ctx, HeadUnitSettings.EQ_USER));
+    }
+
+    @Test public void getUserBandsSupportsPartialSavedPreferences() {
+        Map<String, Integer> sys = new HashMap<>();
+        sys.put("mcu_eq", 1); // Flat
+        sys.put("mcu_bass", 4);
+        sys.put("mcu_tenor", 9);
+        sys.put("mcu_treble", 11);
+        Context ctx = fakePrefsContext(sys);
+
+        ctx.getSharedPreferences("home", Context.MODE_PRIVATE)
+                .edit()
+                .putInt("eq_user_bass", 13)
+                .apply();
+        assertArrayEquals(new int[]{13, 9, 11}, HeadUnitSettings.getUserBands(ctx));
+    }
+
+    @Test public void knobStabilizerDefaultsToTrueAndPersists() {
+        assertTrue(HeadUnitSettings.knobStabilizer(null));
+        Context ctx = fakePrefsContext();
+        assertTrue(HeadUnitSettings.knobStabilizer(ctx));
+        HeadUnitSettings.setKnobStabilizer(ctx, false);
+        assertFalse(HeadUnitSettings.knobStabilizer(ctx));
+        HeadUnitSettings.setKnobStabilizer(ctx, true);
+        assertTrue(HeadUnitSettings.knobStabilizer(ctx));
+    }
+
     private static Context fakePrefsContext() {
+        return fakePrefsContext(null);
+    }
+
+    private static Context fakePrefsContext(Map<String, Integer> systemInts) {
         Map<String, Object> store = new HashMap<>();
         SharedPreferences.Editor editor = (SharedPreferences.Editor) Proxy.newProxyInstance(
                 SharedPreferences.Editor.class.getClassLoader(),
@@ -348,7 +453,11 @@ public class HeadUnitSettingsTest {
                             return null;
                     }
                 });
-        return new ContextWrapper(null) {
+        class FakeContext extends ContextWrapper implements HeadUnitSettings.SystemIntOverride {
+            FakeContext() {
+                super(null);
+            }
+
             @Override public Context getApplicationContext() {
                 return this;
             }
@@ -356,6 +465,15 @@ public class HeadUnitSettingsTest {
             @Override public SharedPreferences getSharedPreferences(String name, int mode) {
                 return prefs;
             }
-        };
+
+            @Override public int getSystemInt(String key, int fallback) {
+                if (systemInts != null) {
+                    Integer val = systemInts.get(key);
+                    if (val != null) return val;
+                }
+                return fallback;
+            }
+        }
+        return new FakeContext();
     }
 }

@@ -18,6 +18,7 @@ final class VolumeView extends View {
     interface Listener {
         void set(int value);
         void hold(boolean down);
+        void toggleMute();
     }
 
     static final int MEDIA = 14, GUIDE = 15, CALL = 16;
@@ -33,7 +34,7 @@ final class VolumeView extends View {
     private Theme theme = Theme.DAY;
     private int kind = MEDIA, current, max = 40;
     private String currentText = "0";
-    private boolean dragging, shown, drawn;
+    private boolean dragging, shown, drawn, centerTap;
     private float ring = -1f; // the level as drawn, 0..1: it glides to the real one
     private long ringAt;
     private boolean gliding;
@@ -214,17 +215,37 @@ final class VolumeView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
+        float dist = (float) Math.hypot(e.getX() - CX, e.getY() - CY);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                dragging = true;
-                listener.hold(true);
-                slide(e);
+                if (dist < 28f) {
+                    centerTap = true;
+                    dragging = false;
+                    listener.hold(true);
+                } else {
+                    centerTap = false;
+                    dragging = true;
+                    listener.hold(true);
+                    slide(e);
+                }
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (dragging) slide(e);
+                if (centerTap) {
+                    if (dist >= 32f) centerTap = false;
+                } else if (dragging) {
+                    slide(e);
+                }
                 return true;
-            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_UP: {
+                boolean tap = centerTap && dist < 32f;
+                centerTap = false;
+                dragging = false;
+                listener.hold(false);
+                if (tap) listener.toggleMute();
+                return true;
+            }
             case MotionEvent.ACTION_CANCEL:
+                centerTap = false;
                 dragging = false;
                 listener.hold(false);
                 return true;

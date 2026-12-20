@@ -61,7 +61,8 @@ public class StalkKeysTest {
     }
 
     @Test public void theDefaultSaysWhatItActuallyDoes() {
-        String[] expected = {"Next screen", "Next track", "Previous track", "Volume up", "Volume down", "Nothing"};
+        String[] expected = {"Next screen", "Next track", "Previous track", "Volume up", "Volume down", "Nothing",
+                "Settings", "Next track", "Previous track"};
         assertEquals(StalkKeys.LABELS.length, expected.length);
         StalkKeys.ActionSpec def = StalkKeys.spec("default");
         for (int slot = 0; slot < expected.length; slot++) {
@@ -70,6 +71,30 @@ public class StalkKeysTest {
             assertEquals(expected[slot], StalkKeys.specLabel(slot, def));
             assertNotEquals("Car default", StalkKeys.defaultLabel(slot));
         }
+    }
+
+    @Test public void panelKeySlotMapsRightKnobPressAndTurns() {
+        assertEquals(StalkKeys.KNOB_PRESS, StalkKeys.panelKeySlot(30, false));
+        assertEquals(StalkKeys.KNOB_PRESS, StalkKeys.panelKeySlot(30, true));
+        assertEquals(StalkKeys.KNOB_PRESS, StalkKeys.panelKeySlot(1, false));
+        assertEquals(StalkKeys.KNOB_PRESS, StalkKeys.panelKeySlot(1, true));
+
+        assertEquals(StalkKeys.KNOB_CW, StalkKeys.panelKeySlot(16, false));
+        assertEquals(StalkKeys.KNOB_CW, StalkKeys.panelKeySlot(60, false));
+        assertEquals(StalkKeys.KNOB_CW, StalkKeys.panelKeySlot(93, false));
+        assertEquals(StalkKeys.KNOB_CCW, StalkKeys.panelKeySlot(17, false));
+        assertEquals(StalkKeys.KNOB_CCW, StalkKeys.panelKeySlot(59, false));
+        assertEquals(StalkKeys.KNOB_CCW, StalkKeys.panelKeySlot(92, false));
+
+        // Panel NEXT/PREVIOUS (5/6) only map to right knob when stalk takeover is active
+        assertEquals(-1, StalkKeys.panelKeySlot(5, false));
+        assertEquals(-1, StalkKeys.panelKeySlot(6, false));
+        assertEquals(StalkKeys.KNOB_CW, StalkKeys.panelKeySlot(5, true));
+        assertEquals(StalkKeys.KNOB_CCW, StalkKeys.panelKeySlot(6, true));
+
+        assertEquals(-1, StalkKeys.panelKeySlot(23, false));
+        assertEquals(-1, StalkKeys.panelKeySlot(14, true));
+        assertEquals(-1, StalkKeys.panelKeySlot(15, true));
     }
 
     @Test public void otherActionsKeepTheirOwnLabelOnAnyButton() {

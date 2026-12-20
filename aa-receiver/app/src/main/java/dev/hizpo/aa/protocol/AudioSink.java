@@ -7,16 +7,26 @@ import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.os.Process;
+import android.os.SystemClock;
+import android.util.Log;
 
 import java.util.Arrays;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Buffered PCM AudioTrack sinks for AA Media (48 kHz stereo), Guidance (16 kHz mono),
- * and System (16 kHz mono) on a dedicated writer thread, plus CARPLAY_NAVI_STATUS ducking over FM radio.
+ * and System (16 kHz mono) on dedicated writer threads, plus CARPLAY_NAVI_STATUS ducking over FM radio.
  */
 public final class AudioSink {
+    private static final String TAG = "206AaAudio";
+    private static final int MEDIA_PREBUF_BYTES = 28800; // ~150 ms at 48 kHz stereo 16-bit
+    private static final int MEDIA_REBUF_BYTES = 23040;  // ~120 ms at 48 kHz stereo 16-bit
+    private static final long MEDIA_PREBUF_TIMEOUT_MS = 200L;
     private static final class PcmChunk {
         final int ch;
         final byte[] data;
@@ -37,84 +47,200 @@ public final class AudioSink {
     private final Context app;
     private final AudioManager am;
     private final FocusLossListener focusLossListener;
-    private final BlockingQueue<PcmChunk> queue = new LinkedBlockingQueue<>(256);
-    private final Thread writerThread;
+    private final BlockingQueue<PcmChunk> mediaQueue = new LinkedBlockingQueue<>(256);
+    private final BlockingQueue<PcmChunk> auxQueue = new LinkedBlockingQueue<>(128);
+    private final Object mediaLock = new Object();
+    private final Object auxLock = new Object();
+    private final Thread mediaThread;
+    private final Thread auxThread;
+    private final ExecutorService spectrumExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "206AaSpectrum");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean spectrumPending = new AtomicBoolean(false);
+
     private AudioTrack mediaTrack;
     private AudioTrack guidanceTrack;
     private AudioTrack systemTrack;
     private AudioFocusRequest mediaFocus;
     private AudioFocusRequest guidanceFocus;
+    private volatile boolean hasMediaFocus;
     private boolean guidanceActive;
     private final float[] spectrumBands = new float[8];
     private long lastSpectrumMs;
     private volatile boolean released;
 
+    // Media pre-buffering & underrun recovery state (guarded by mediaLock)
+    private boolean mediaPrebuffering = true;
+    private int mediaPrebufBytes;
+    private int mediaPrebufTargetBytes = MEDIA_PREBUF_BYTES;
+    private long mediaPrebufStartMs;
+    private long lastPlayStartMs;
+    private int lastUnderrunCount;
+    private long lastRebufferMs;
+
     public AudioSink(Context context, FocusLossListener focusLossListener) {
         this.app = context.getApplicationContext();
         this.am = app.getSystemService(AudioManager.class);
         this.focusLossListener = focusLossListener;
-        this.writerThread = new Thread(this::drainLoop, "206AaAudio");
-        this.writerThread.start();
+        this.mediaThread = new Thread(this::drainMediaLoop, "206AaAudioMedia");
+        this.auxThread = new Thread(this::drainAuxLoop, "206AaAudioAux");
+        this.mediaThread.start();
+        this.auxThread.start();
     }
 
     public void writePcm(int ch, byte[] data, int off, int len) {
         if (released || data == null || len <= 0) return;
         byte[] copy = Arrays.copyOfRange(data, off, off + len);
-        if (!queue.offer(new PcmChunk(ch, copy, false))) {
-            queue.poll();
-            queue.offer(new PcmChunk(ch, copy, false));
+        BlockingQueue<PcmChunk> q = (ch == ServiceDiscovery.CH_AUDIO_MEDIA) ? mediaQueue : auxQueue;
+        PcmChunk chunk = new PcmChunk(ch, copy, false);
+        if (!q.offer(chunk)) {
+            q.poll();
+            q.offer(chunk);
         }
     }
 
     public void onAudioFocusRelease() {
-        offerControlChunk(new PcmChunk(ServiceDiscovery.CH_AUDIO_GUIDANCE, null, true));
+        if (released) return;
+        offerControlChunk(auxQueue, new PcmChunk(ServiceDiscovery.CH_AUDIO_GUIDANCE, null, true));
     }
 
-    private void offerControlChunk(PcmChunk chunk) {
-        if (queue.offer(chunk)) return;
-        while (!queue.offer(chunk)) {
-            if (queue.poll() == null) break;
+    private static void offerControlChunk(BlockingQueue<PcmChunk> q, PcmChunk chunk) {
+        if (q.offer(chunk)) return;
+        while (!q.offer(chunk)) {
+            if (q.poll() == null) break;
         }
     }
 
     public void release() {
         released = true;
-        writerThread.interrupt();
-        queue.clear();
-        synchronized (this) {
-            setGuidanceActive(false);
+        mediaThread.interrupt();
+        auxThread.interrupt();
+        mediaQueue.clear();
+        auxQueue.clear();
+        spectrumExec.shutdownNow();
+        synchronized (mediaLock) {
             abandonMediaFocus();
-            releaseTrack(mediaTrack); mediaTrack = null;
-            releaseTrack(guidanceTrack); guidanceTrack = null;
-            releaseTrack(systemTrack); systemTrack = null;
+            releaseTrack(mediaTrack);
+            mediaTrack = null;
+        }
+        synchronized (auxLock) {
+            setGuidanceActive(false);
+            releaseTrack(guidanceTrack);
+            guidanceTrack = null;
+            releaseTrack(systemTrack);
+            systemTrack = null;
         }
     }
 
-    private void drainLoop() {
+    private static void setThreadPriorityQuiet(int priority) {
+        try {
+            Process.setThreadPriority(priority);
+        } catch (Throwable ignored) { }
+    }
+
+    private static long elapsedMs() {
+        long t = SystemClock.uptimeMillis();
+        return t > 0L ? t : (System.nanoTime() / 1_000_000L);
+    }
+
+    private void drainMediaLoop() {
+        setThreadPriorityQuiet(Process.THREAD_PRIORITY_URGENT_AUDIO);
         while (!released) {
             try {
-                PcmChunk c = queue.take();
+                PcmChunk c = mediaQueue.take();
                 if (released) break;
-                synchronized (this) {
+                synchronized (mediaLock) {
                     if (released) break;
                     if (c.stop) {
                         stopChannelLocked(c.ch);
                     } else {
                         AudioTrack t = ensureTrack(c.ch);
                         if (t != null) {
-                            if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                                if (c.ch == ServiceDiscovery.CH_AUDIO_MEDIA) requestMediaFocus();
-                                else if (c.ch == ServiceDiscovery.CH_AUDIO_GUIDANCE) setGuidanceActive(true);
-                                t.play();
-                            }
-                            t.write(c.data, 0, c.data.length);
-                            if (c.ch == ServiceDiscovery.CH_AUDIO_MEDIA && focusLossListener != null) {
-                                long now = android.os.SystemClock.uptimeMillis();
-                                if (now - lastSpectrumMs >= 33L) {
-                                    lastSpectrumMs = now;
-                                    computeBands(c.data, spectrumBands);
-                                    focusLossListener.onAudioSpectrum(spectrumBands);
+                            long now = elapsedMs();
+                            if (mediaPrebuffering) {
+                                if (mediaPrebufBytes == 0) {
+                                    requestMediaFocus();
+                                    mediaPrebufStartMs = now;
                                 }
+                                t.write(c.data, 0, c.data.length);
+                                mediaPrebufBytes += c.data.length;
+                                if (mediaPrebufBytes >= mediaPrebufTargetBytes
+                                        || (now - mediaPrebufStartMs >= MEDIA_PREBUF_TIMEOUT_MS)) {
+                                    t.play();
+                                    mediaPrebuffering = false;
+                                    lastPlayStartMs = now;
+                                    lastUnderrunCount = t.getUnderrunCount();
+                                }
+                            } else {
+                                if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                                    requestMediaFocus();
+                                    t.play();
+                                }
+                                t.write(c.data, 0, c.data.length);
+                                int ur = t.getUnderrunCount();
+                                if (ur > lastUnderrunCount) {
+                                    lastUnderrunCount = ur;
+                                    Log.w(TAG, "Media AudioTrack underrun count=" + ur + " queue=" + mediaQueue.size());
+                                    if (now - lastPlayStartMs > 1000L
+                                            && now - lastRebufferMs > 5000L
+                                            && mediaQueue.isEmpty()) {
+                                        try { t.pause(); } catch (IllegalStateException ignored) { }
+                                        mediaPrebuffering = true;
+                                        mediaPrebufBytes = 0;
+                                        mediaPrebufTargetBytes = MEDIA_REBUF_BYTES;
+                                        mediaPrebufStartMs = 0L;
+                                        lastRebufferMs = now;
+                                    }
+                                }
+                            }
+                            if (focusLossListener != null) {
+                                if (now - lastSpectrumMs >= 33L && spectrumPending.compareAndSet(false, true)) {
+                                    lastSpectrumMs = now;
+                                    final byte[] pcm = c.data;
+                                    try {
+                                        spectrumExec.execute(() -> {
+                                            try {
+                                                if (!released) {
+                                                    computeBands(pcm, spectrumBands);
+                                                    focusLossListener.onAudioSpectrum(spectrumBands);
+                                                }
+                                            } finally {
+                                                spectrumPending.set(false);
+                                            }
+                                        });
+                                    } catch (Exception e) {
+                                        spectrumPending.set(false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+    }
+
+    private void drainAuxLoop() {
+        setThreadPriorityQuiet(Process.THREAD_PRIORITY_AUDIO);
+        while (!released) {
+            try {
+                PcmChunk c = auxQueue.take();
+                if (released) break;
+                synchronized (auxLock) {
+                    if (released) break;
+                    if (c.stop) {
+                        stopChannelLocked(c.ch);
+                    } else {
+                        AudioTrack t = ensureTrack(c.ch);
+                        if (t != null) {
+                            t.write(c.data, 0, c.data.length);
+                            if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                                if (c.ch == ServiceDiscovery.CH_AUDIO_GUIDANCE) setGuidanceActive(true);
+                                t.play();
                             }
                         }
                     }
@@ -162,9 +288,15 @@ public final class AudioSink {
     }
 
     private void stopChannelLocked(int ch) {
-        if (ch == ServiceDiscovery.CH_AUDIO_MEDIA && mediaTrack != null) {
-            try { mediaTrack.pause(); mediaTrack.flush(); } catch (IllegalStateException ignored) { }
-            abandonMediaFocus();
+        if (ch == ServiceDiscovery.CH_AUDIO_MEDIA) {
+            if (mediaTrack != null) {
+                try { mediaTrack.pause(); mediaTrack.flush(); } catch (IllegalStateException ignored) { }
+                abandonMediaFocus();
+            }
+            mediaPrebuffering = true;
+            mediaPrebufBytes = 0;
+            mediaPrebufTargetBytes = MEDIA_PREBUF_BYTES;
+            mediaPrebufStartMs = 0L;
         } else if (ch == ServiceDiscovery.CH_AUDIO_GUIDANCE && guidanceTrack != null) {
             try { guidanceTrack.pause(); guidanceTrack.flush(); } catch (IllegalStateException ignored) { }
             setGuidanceActive(false);
@@ -210,17 +342,20 @@ public final class AudioSink {
                         .setChannelMask(channelMask)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .build())
-                .setBufferSizeInBytes(Math.max(minBuf * 4, rateHz >= 44100 ? 32768 : 8192))
+                .setBufferSizeInBytes(rateHz >= 44100 ? Math.max(minBuf * 8, 96000) : Math.max(minBuf * 4, 16384))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
     }
 
     public void onChannelStop(int ch) {
         if (released) return;
-        offerControlChunk(new PcmChunk(ch, null, true));
+        BlockingQueue<PcmChunk> q = (ch == ServiceDiscovery.CH_AUDIO_MEDIA) ? mediaQueue : auxQueue;
+        offerControlChunk(q, new PcmChunk(ch, null, true));
     }
 
     private void requestMediaFocus() {
+        if (hasMediaFocus) return;
+        hasMediaFocus = true;
         app.sendBroadcast(new Intent("com.nwd.action.ACTION_REQUEST_CHANGE_SOURCE")
                 .putExtra("extra_source_id", (byte) 0));
         if (am == null) return;
@@ -231,8 +366,11 @@ public final class AudioSink {
                             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                             .build())
                     .setOnAudioFocusChangeListener(focusChange -> {
-                        if (focusChange == AudioManager.AUDIOFOCUS_LOSS && focusLossListener != null) {
-                            focusLossListener.onMediaFocusLost();
+                        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                            hasMediaFocus = false;
+                            if (focusLossListener != null) {
+                                focusLossListener.onMediaFocusLost();
+                            }
                         }
                     })
                     .build();
@@ -241,6 +379,7 @@ public final class AudioSink {
     }
 
     private void abandonMediaFocus() {
+        hasMediaFocus = false;
         if (am != null && mediaFocus != null) {
             am.abandonAudioFocusRequest(mediaFocus);
         }

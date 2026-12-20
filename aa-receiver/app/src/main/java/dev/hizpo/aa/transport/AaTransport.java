@@ -1,5 +1,7 @@
 package dev.hizpo.aa.transport;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -38,6 +40,9 @@ public final class AaTransport {
     private final InputStream in;
     private final OutputStream out;
     private final Object txLock = new Object();
+    private final byte[] hdr4 = new byte[4];
+    private final byte[] len4 = new byte[4];
+    private final byte[] txHdr4 = new byte[4];
     private volatile TlsChannel tls;
 
     @SuppressWarnings("unchecked")
@@ -48,8 +53,10 @@ public final class AaTransport {
         this.socket.setTcpNoDelay(true);
         this.socket.setKeepAlive(true);
         this.socket.setSoTimeout(10_000);
-        this.in = socket.getInputStream();
-        this.out = socket.getOutputStream();
+        this.socket.setReceiveBufferSize(256 * 1024);
+        this.socket.setSendBufferSize(64 * 1024);
+        this.in = new BufferedInputStream(socket.getInputStream(), 65536);
+        this.out = new BufferedOutputStream(socket.getOutputStream(), 16384);
     }
 
     public void setReadTimeout(int timeoutMs) {
@@ -63,8 +70,6 @@ public final class AaTransport {
     }
 
     public Frame readMessage() throws Exception {
-        byte[] hdr4 = new byte[4];
-        byte[] len4 = new byte[4];
         while (true) {
             readFully(in, hdr4, 4);
             int ch = hdr4[0] & 0xff;
@@ -113,12 +118,11 @@ public final class AaTransport {
         synchronized (txLock) {
             byte[] wire = (encrypted && tls != null) ? tls.encrypt(plain) : plain;
             if (wire.length <= MAX_CHUNK) {
-                byte[] hdr = new byte[4];
-                hdr[0] = (byte) channel;
-                hdr[1] = (byte) flags;
-                hdr[2] = (byte) ((wire.length >>> 8) & 0xff);
-                hdr[3] = (byte) (wire.length & 0xff);
-                out.write(hdr);
+                txHdr4[0] = (byte) channel;
+                txHdr4[1] = (byte) flags;
+                txHdr4[2] = (byte) ((wire.length >>> 8) & 0xff);
+                txHdr4[3] = (byte) (wire.length & 0xff);
+                out.write(txHdr4);
                 out.write(wire);
             } else {
                 int off = 0;

@@ -13,6 +13,8 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Localhost TCP metadata server on 127.0.0.1:1555 (wire-compatible with NavFeed.java).
@@ -27,10 +29,16 @@ public final class MetadataServer {
     private volatile boolean stopped;
     private ServerSocket server;
     private Thread acceptThread;
+    private volatile ExecutorService writeExec;
 
     public synchronized void start() {
         if (acceptThread != null) return;
         stopped = false;
+        writeExec = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "206MetaWrite");
+            t.setDaemon(true);
+            return t;
+        });
         acceptThread = new Thread(this::acceptLoop, "206MetaServer");
         acceptThread.start();
     }
@@ -49,23 +57,35 @@ public final class MetadataServer {
             acceptThread.interrupt();
             acceptThread = null;
         }
+        if (writeExec != null) {
+            writeExec.shutdownNow();
+            writeExec = null;
+        }
     }
 
     public void publish(int type, byte[] payload) {
         if (payload == null) payload = new byte[0];
-        byte[] packet = frame(type, payload);
-        Iterator<Socket> it;
+        final byte[] packet = frame(type, payload);
+        final Iterator<Socket> it;
         synchronized (latestByType) {
             latestByType.put(type, packet);
+            if (stopped || clients.isEmpty()) return;
             it = clients.iterator();
         }
-        while (it.hasNext()) {
-            Socket s = it.next();
-            if (!writePacket(s, packet)) {
-                clients.remove(s);
-                try { s.close(); } catch (IOException ignored) { }
-            }
-        }
+        ExecutorService exec = writeExec;
+        if (exec == null || exec.isShutdown()) return;
+        try {
+            exec.execute(() -> {
+                if (stopped) return;
+                while (it.hasNext()) {
+                    Socket s = it.next();
+                    if (!writePacket(s, packet)) {
+                        clients.remove(s);
+                        try { s.close(); } catch (IOException ignored) { }
+                    }
+                }
+            });
+        } catch (Exception ignored) { }
     }
 
     public void clearSessionState() {

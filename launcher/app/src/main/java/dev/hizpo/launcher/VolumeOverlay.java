@@ -1,12 +1,16 @@
 package dev.hizpo.launcher;
 
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.database.ContentObserver;
 import android.graphics.PixelFormat;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -29,8 +33,11 @@ class VolumeOverlay {
     private static final ComponentName STOCK = new ComponentName("com.android.launcher", "com.launcher.FloatBar");
     private static final String SERVICE = "com.nwd.setting.service.SettingFeature";
     private static final String CALLBACK = "com.nwd.setting.service.AudioSettingCallback";
-    private static final int SET_AUDIO = 6, REGISTER_CALLBACK = 24;
+    private static final int SET_AUDIO = 6, SET_MUTE = 10, REGISTER_CALLBACK = 24;
     private static final int MEDIA = 14, CALL = 16; // 15, in between, is navigation
+    private static final String ACTION_MUTE_STATE_CHANGE = "com.nwd.action.ACTION_MUTE_STATE_CHANGE";
+    private static final String EXTRA_MUTE_STATE = "extra_mute_state";
+    private static final String KEY_MUTE_STATE = "mcu_mute_state";
 
     private static final int STAY = 1800; // ms after the last change, before it starts to leave
 
@@ -41,6 +48,8 @@ class VolumeOverlay {
 
     private volatile int mediaLevel = -1; // the vendor reports the levels when we register, and on every change
     private volatile int savedLevel; // the level before the radio was muted (kept over restarts)
+    private volatile boolean hwMuted;
+    private volatile long reMuteUntilMs;
 
     // Our own silent steps (speed-compensated volume): the vendor echoes each one back, and the echo must not
     // pop up the dial or count as the driver turning the volume. Each is expected once, within a short while.
@@ -56,6 +65,7 @@ class VolumeOverlay {
         t.setDaemon(true);
         return t;
     });
+    private final VolumeKnobFilter knobFilter = new VolumeKnobFilter();
     private VolumeView view;
     private volatile IBinder service;
     private long connected;
@@ -143,38 +153,56 @@ class VolumeOverlay {
         if (r != null) r.run();
     }
 
-    /** The radio has no pause: it is muted (media volume 0) and given back its level. */
+    /** The radio has no pause: it is muted (hardware mute or media volume 0) and given back its level. */
     static boolean muted() {
         VolumeOverlay o = instance;
-        return o != null && o.savedLevel > 0 && o.mediaLevel == 0;
+        return o != null && (o.hwMuted || (o.savedLevel > 0 && o.mediaLevel == 0));
     }
 
     /**
-     * Mutes the media volume, or restores it. The level is asked for if the vendor has not told it yet.
-     * False only if the volume service cannot be reached (then nothing is changed).
+     * Mutes the media volume via hardware mute (or restores it). The level is asked for if the
+     * vendor has not told it yet. False only if the volume service cannot be reached.
      */
     static boolean toggleMute() {
         VolumeOverlay o = instance;
-        if (o == null) return false;
+        if (o == null || o.service == null) return false;
         if (o.mediaLevel < 0) o.mediaLevel = o.query(MEDIA);
-        if (o.mediaLevel < 0) return false;
+        if (o.mediaLevel < 0 && !o.hwMuted) return false;
         int max = Settings.System.getInt(o.context.getContentResolver(), "mcu_max_volume", 40);
-        int level;
-        if (o.mediaLevel == 0) { // muted by us, or turned right down: back to what it was, or a fair level
-            level = o.savedLevel > 0 ? o.savedLevel : Math.min(DEFAULT_LEVEL, max);
-        } else {
-            o.savedLevel = o.mediaLevel;
-            o.context.getSharedPreferences("home", Context.MODE_PRIVATE).edit().putInt("mutedFrom", o.savedLevel).apply();
-            level = 0;
-        }
-        o.mediaLevel = level; // the callback confirms it
-        SpeedVolume.onUserVolumeChanged(level);
-        o.call(SET_AUDIO, data -> {
-            data.writeInt(MEDIA);
-            data.writeInt(level);
-        });
         boolean night = "1".equals(Settings.System.getString(o.context.getContentResolver(), "high_beam_state"));
-        o.show(MEDIA, level, max, night);
+        o.reMuteUntilMs = 0;
+        if (o.hwMuted) {
+            int level = Math.max(0, o.mediaLevel);
+            o.hwMuted = false;
+            o.knobFilter.reset(level);
+            SpeedVolume.onUserVolumeChanged(level);
+            o.ipc.execute(() -> o.call(SET_MUTE, data -> data.writeInt(0)));
+            o.handler.post(VolumeOverlay::muteChanged);
+            o.show(MEDIA, level, max, night);
+            return true;
+        }
+        if (o.mediaLevel == 0) { // turned right down: back to what it was, or a fair level
+            int level = o.savedLevel > 0 ? o.savedLevel : Math.min(DEFAULT_LEVEL, max);
+            o.mediaLevel = level;
+            o.knobFilter.reset(level);
+            SpeedVolume.onUserVolumeChanged(level);
+            o.ipc.execute(() -> o.call(SET_AUDIO, data -> {
+                data.writeInt(MEDIA);
+                data.writeInt(level);
+            }));
+            o.handler.post(VolumeOverlay::muteChanged);
+            o.show(MEDIA, level, max, night);
+            return true;
+        }
+        int level = o.mediaLevel;
+        o.savedLevel = level;
+        o.context.getSharedPreferences("home", Context.MODE_PRIVATE).edit().putInt("mutedFrom", level).apply();
+        o.hwMuted = true;
+        o.knobFilter.onHardwareMuteChanged(true, SystemClock.elapsedRealtime(), level);
+        SpeedVolume.onUserVolumeChanged(0);
+        o.ipc.execute(() -> o.call(SET_MUTE, data -> data.writeInt(1)));
+        o.handler.post(VolumeOverlay::muteChanged);
+        o.show(MEDIA, 0, max, night);
         return true;
     }
 
@@ -182,8 +210,9 @@ class VolumeOverlay {
     static int currentMediaLevel() {
         VolumeOverlay o = instance;
         if (o == null) return -1;
+        if (o.hwMuted) return 0;
         if (o.mediaLevel < 0) o.mediaLevel = o.query(MEDIA);
-        return o.mediaLevel;
+        return o.hwMuted ? 0 : o.mediaLevel;
     }
 
     /** The highest media level the unit has. */
@@ -203,7 +232,7 @@ class VolumeOverlay {
      */
     static boolean setMediaSilent(int level) {
         VolumeOverlay o = instance;
-        if (o == null || o.service == null || level < 0) return false;
+        if (o == null || o.service == null || o.hwMuted || level < 0) return false;
         o.expectEcho(level);
         o.mediaLevel = level;
         o.call(SET_AUDIO, data -> {
@@ -270,11 +299,23 @@ class VolumeOverlay {
         if (level == o.mediaLevel && !(level == 0 || level == max)) return;
         boolean same = level == o.mediaLevel; // pushing against an end stop: the dial bounces
         o.mediaLevel = level;
+        boolean wasHwMuted = o.hwMuted;
+        if (wasHwMuted) {
+            o.hwMuted = false;
+            o.reMuteUntilMs = 0;
+            o.handler.post(VolumeOverlay::muteChanged);
+        }
+        o.knobFilter.reset(level);
         SpeedVolume.onUserVolumeChanged(level);
-        if (!same) {
-            o.call(SET_AUDIO, data -> {
-                data.writeInt(MEDIA);
-                data.writeInt(level);
+        if (wasHwMuted || !same) {
+            o.ipc.execute(() -> {
+                if (wasHwMuted) o.call(SET_MUTE, data -> data.writeInt(0));
+                if (!same) {
+                    o.call(SET_AUDIO, data -> {
+                        data.writeInt(MEDIA);
+                        data.writeInt(level);
+                    });
+                }
             });
         }
         o.show(MEDIA, level, max, "1".equals(Settings.System.getString(o.context.getContentResolver(), "high_beam_state")));
@@ -291,8 +332,64 @@ class VolumeOverlay {
     private VolumeOverlay(Context context) {
         this.context = context; // the view is made when the first change comes
         savedLevel = context.getSharedPreferences("home", Context.MODE_PRIVATE).getInt("mutedFrom", 0);
+        hwMuted = Settings.System.getInt(context.getContentResolver(), KEY_MUTE_STATE, 0) == 1;
+        try {
+            context.registerReceiver(muteReceiver, new IntentFilter(ACTION_MUTE_STATE_CHANGE));
+        } catch (Throwable t) {
+            Log.w("206Home", "Failed to register mute receiver", t);
+        }
+        try {
+            context.getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(KEY_MUTE_STATE), false, muteObserver);
+        } catch (Throwable t) {
+            Log.w("206Home", "Failed to register mute observer", t);
+        }
         context.bindService(new Intent("com.nwd.setting.service.ACTION_SETTING_SERVICE")
                 .setPackage("com.nwd.setting.service"), connection, Context.BIND_AUTO_CREATE);
+    }
+
+    private final BroadcastReceiver muteReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context ctx, Intent intent) {
+            if (intent == null || !ACTION_MUTE_STATE_CHANGE.equals(intent.getAction())) return;
+            Bundle extras = intent.getExtras();
+            Object raw = extras != null ? extras.get(EXTRA_MUTE_STATE) : null;
+            final boolean nextMuted;
+            if (raw instanceof Byte) {
+                nextMuted = ((Byte) raw) != 0;
+            } else if (raw instanceof Integer) {
+                nextMuted = ((Integer) raw) != 0;
+            } else if (raw instanceof Boolean) {
+                nextMuted = (Boolean) raw;
+            } else {
+                return;
+            }
+            handleExternalMute(nextMuted);
+        }
+    };
+
+    private final ContentObserver muteObserver = new ContentObserver(handler) {
+        @Override public void onChange(boolean selfChange) {
+            boolean nextMuted = Settings.System.getInt(context.getContentResolver(), KEY_MUTE_STATE, 0) == 1;
+            handleExternalMute(nextMuted);
+        }
+    };
+
+    private void handleExternalMute(boolean nextMuted) {
+        long now = SystemClock.elapsedRealtime();
+        if (nextMuted) {
+            reMuteUntilMs = 0;
+        } else if (reMuteUntilMs > 0 && now < reMuteUntilMs) {
+            return;
+        }
+        if (nextMuted == hwMuted) return;
+        hwMuted = nextMuted;
+        knobFilter.onHardwareMuteChanged(hwMuted, now, mediaLevel);
+        handler.post(VolumeOverlay::muteChanged);
+        if (!Settings.canDrawOverlays(context) || context.getPackageManager().getComponentEnabledSetting(STOCK)
+                != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) return;
+        int max = Settings.System.getInt(context.getContentResolver(), "mcu_max_volume", 40);
+        boolean night = "1".equals(Settings.System.getString(context.getContentResolver(), "high_beam_state"));
+        show(MEDIA, hwMuted ? 0 : Math.max(0, mediaLevel), max, night);
     }
 
     private final ServiceConnection connection = new ServiceConnection() {
@@ -317,17 +414,64 @@ class VolumeOverlay {
             data.enforceInterface(CALLBACK);
             if (code == 1) { // notifyAudioParam; 2 and 3 are sound settings we ignore
                 int type = data.readInt(), value = data.readInt();
+                boolean ours = type == MEDIA && isOurEcho(value); // our own silent step or knob correction coming back
+                if (type == MEDIA && !ours) {
+                    if (!held && HeadUnitSettings.knobStabilizer(context)) {
+                        VolumeKnobFilter.Result res = knobFilter.onHardwareVolume(value, SystemClock.elapsedRealtime());
+                        if (res.action == VolumeKnobFilter.Action.CORRECT) {
+                            int target = res.targetLevel;
+                            expectEcho(target);
+                            mediaLevel = target;
+                            ipc.execute(() -> call(SET_AUDIO, d -> {
+                                d.writeInt(MEDIA);
+                                d.writeInt(target);
+                            }));
+                            handler.post(() -> show(MEDIA, target, true));
+                            if (reply != null) reply.writeNoException();
+                            return true;
+                        }
+                        if (res.action == VolumeKnobFilter.Action.RE_MUTE) {
+                            int preMute = res.targetLevel;
+                            expectEcho(preMute);
+                            mediaLevel = preMute;
+                            hwMuted = true;
+                            reMuteUntilMs = SystemClock.elapsedRealtime() + 600L;
+                            ipc.execute(() -> {
+                                call(SET_AUDIO, d -> {
+                                    d.writeInt(MEDIA);
+                                    d.writeInt(preMute);
+                                });
+                                call(SET_MUTE, d -> d.writeInt(1));
+                            });
+                            handler.post(() -> {
+                                muteChanged();
+                                show(MEDIA, 0, true);
+                            });
+                            if (reply != null) reply.writeNoException();
+                            return true;
+                        }
+                    } else {
+                        knobFilter.reset(value);
+                    }
+                }
                 boolean changed = true;
-                boolean ours = type == MEDIA && isOurEcho(value); // our own silent step coming back
+                boolean unmutedByTurn = false;
                 if (type == MEDIA) {
-                    boolean was = mediaLevel == 0;
+                    boolean wasMuted = hwMuted || mediaLevel == 0;
                     changed = mediaLevel >= 0 && value != mediaLevel;
                     mediaLevel = value;
-                    if (was != (value == 0)) handler.post(VolumeOverlay::muteChanged);
+                    if (!ours && hwMuted && changed) {
+                        hwMuted = false;
+                        reMuteUntilMs = 0;
+                        unmutedByTurn = true;
+                    }
+                    boolean nowMuted = hwMuted || value == 0;
+                    if (wasMuted != nowMuted || unmutedByTurn) handler.post(VolumeOverlay::muteChanged);
                     if (!ours) SpeedVolume.onUserVolumeChanged(value); // anything but us moved it: that is the new truth
                 }
-                final boolean valueChanged = changed;
-                if (type >= MEDIA && type <= CALL && !ours) handler.post(() -> show(type, value, valueChanged));
+                final boolean valueChanged = changed || unmutedByTurn;
+                final int displayValue = (type == MEDIA && hwMuted) ? 0 : value;
+                if (type >= MEDIA && type <= CALL && !ours) handler.post(() -> show(type, displayValue, valueChanged));
             }
             if (reply != null) reply.writeNoException();
             return true;
@@ -368,17 +512,40 @@ class VolumeOverlay {
             view = new VolumeView(context, new VolumeView.Listener() {
                 @Override public void set(int level) {
                     if (debug) return;
-                    if (kind == MEDIA) SpeedVolume.onUserVolumeChanged(level);
-                    call(SET_AUDIO, data -> {
-                        data.writeInt(kind);
-                        data.writeInt(level);
-                    });
+                    if (kind == MEDIA) {
+                        boolean wasMuted = hwMuted || mediaLevel == 0;
+                        boolean wasHwMuted = hwMuted;
+                        mediaLevel = level;
+                        hwMuted = false;
+                        reMuteUntilMs = 0;
+                        knobFilter.reset(level);
+                        SpeedVolume.onUserVolumeChanged(level);
+                        if (wasMuted != (level == 0)) muteChanged();
+                        ipc.execute(() -> {
+                            if (wasHwMuted) call(SET_MUTE, data -> data.writeInt(0));
+                            call(SET_AUDIO, data -> {
+                                data.writeInt(MEDIA);
+                                data.writeInt(level);
+                            });
+                        });
+                    } else {
+                        int targetKind = kind;
+                        ipc.execute(() -> call(SET_AUDIO, data -> {
+                            data.writeInt(targetKind);
+                            data.writeInt(level);
+                        }));
+                    }
                     stay();
                 }
 
                 @Override public void hold(boolean down) {
                     held = down;
                     stay();
+                }
+
+                @Override public void toggleMute() {
+                    if (debug) return;
+                    VolumeOverlay.toggleMute();
                 }
             });
         }

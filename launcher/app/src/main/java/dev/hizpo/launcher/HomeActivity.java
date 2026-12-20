@@ -380,6 +380,7 @@ public class HomeActivity extends Activity {
         thermalMonitor.addListener(this::onThermalUpdate);
         thermalMonitor.start();
         VolumeOverlay.start(this); // bind volume & stalk keys immediately so volume works during the start animation
+        DspEqController.init(this);
         offlineSpeedLookup = new OfflineSpeedLimitLookup(new java.io.File(getFilesDir(), "speedpacks"));
         speedLimitLookup = new SpeedLimitLookup.Debug(offlineSpeedLookup);
         refreshMcuSourceAsync();
@@ -2686,6 +2687,7 @@ public class HomeActivity extends Activity {
         if (bento != null) SafeFallback.markCleanExit(this);
         if (homePrefs != null) homePrefs.unregisterOnSharedPreferenceChangeListener(tabPrefsListener);
         HeadUnitSettings.stopLedCycle();
+        DspEqController.release();
         ui.removeCallbacksAndMessages(null);
         try { unregisterReceiver(wakeReceiver); } catch (IllegalArgumentException ignored) {}
         try { unregisterReceiver(timeReceiver); } catch (IllegalArgumentException ignored) {}

@@ -14,6 +14,7 @@ backcar=com.nwd.backcar # the stock full-screen reverse camera
 call_window=com.nwd.android.phone/com.nwd.android.phone.FloatBar # the stock floating call window
 stock_radio=com.nwd.radio/com.nwd.radio.home_horizontalActivity # the stock radio UI (com.nwd.radio.service stays active)
 keys=/data/user/0/com.nwd.can.setting/shared_prefs/swc_map_db.xml # the CAN app's remapped stalk buttons
+key_rule=/data/nwdappconfig/app/KeyRuleConfig.xml # kernel hardware key launch rules (e.g. Key 30/1 stock EQ)
 adb() { command adb -s "$unit" "$@"; }
 
 command adb connect "$unit" >/dev/null
@@ -67,6 +68,26 @@ case ${1:-} in
       adb shell settings put system hizpo_stalk 0
       echo "stalk buttons left as they were: $keys already holds something else" >&2
     fi
+    # Remove Key="30" (EQ -> com.nwd.audioset) and Key="1" (TONE) so com.nwd.kernel broadcasts
+    # ACTION_KEY_VALUE to our launcher on right-knob press (keeping com.nwd.audioset enabled for DspServices).
+    if adb shell test -e "$key_rule"; then
+      adb shell "if [ ! -e ${key_rule}.bak ]; then cp -p $key_rule ${key_rule}.bak; fi"
+      tmp_rule=$(mktemp)
+      adb shell cat "${key_rule}.bak" | python3 -c '
+import re, sys
+data = sys.stdin.buffer.read()
+out = re.sub(
+    rb"[ \t]*<KeyItem\b[^>]*\bKey=\"(?:30|1)\"[^>]*>.*?</KeyItem>[ \t]*\r?\n?",
+    b"",
+    data,
+    flags=re.DOTALL,
+)
+sys.stdout.buffer.write(out)
+' > "$tmp_rule"
+      adb push "$tmp_rule" "$key_rule" >/dev/null
+      rm -f "$tmp_rule"
+      adb shell "chown system:system $key_rule && chmod 777 $key_rule && restorecon $key_rule"
+    fi
     echo "restart the head unit for the stalk button change to take effect"
     ;;
   restore)
@@ -80,6 +101,7 @@ case ${1:-} in
     # (the trip-button-only file is what an earlier version put there)
     if adb shell cat $keys 2>/dev/null | cmp -s - tools/stalk-takeover.xml \
         || adb shell cat $keys 2>/dev/null | cmp -s - tools/trip-button-off.xml; then adb shell rm $keys; fi
+    adb shell "if [ -e ${key_rule}.bak ]; then mv ${key_rule}.bak $key_rule && chown system:system $key_rule && chmod 777 $key_rule && restorecon $key_rule; fi"
     adb shell settings put system hizpo_stalk 0
     echo "restart the head unit for the stalk buttons to come back"
     ;;

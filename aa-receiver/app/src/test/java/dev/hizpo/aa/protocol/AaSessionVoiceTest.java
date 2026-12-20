@@ -93,4 +93,29 @@ public class AaSessionVoiceTest {
         assertFalse(up.longPress);
         assertTrue(up.timestampUs > down.timestampUs);
     }
+
+    @Test
+    public void shouldGrantVideoFocusWhenProjectedOrVoiceLeaseActive() {
+        assertFalse(AaSession.shouldGrantVideoFocus(false, false));
+        assertTrue(AaSession.shouldGrantVideoFocus(false, true));
+        assertTrue(AaSession.shouldGrantVideoFocus(true, false));
+        assertTrue(AaSession.shouldGrantVideoFocus(true, true));
+    }
+
+    @Test
+    public void shouldArmVoiceLeaseOnlyForSearchKeyWhileUnprojected() {
+        assertTrue(AaSession.shouldArmVoiceLease(84, false));
+        assertFalse(AaSession.shouldArmVoiceLease(84, true));
+        assertFalse(AaSession.shouldArmVoiceLease(85, false));
+        assertFalse(AaSession.shouldArmVoiceLease(87, false));
+    }
+
+    @Test
+    public void shouldEmitVideoFocusDeduplicatesOnlyIdenticalUnsolicitedTransitions() {
+        assertTrue(AaSession.shouldEmitVideoFocus(true, false, false, false));
+        assertFalse(AaSession.shouldEmitVideoFocus(true, true, true, true));
+        assertTrue(AaSession.shouldEmitVideoFocus(true, true, true, false));
+        assertTrue(AaSession.shouldEmitVideoFocus(false, true, true, true));
+        assertTrue(AaSession.shouldEmitVideoFocus(false, true, false, false));
+    }
 }
