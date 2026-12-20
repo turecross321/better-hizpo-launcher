@@ -67,4 +67,10 @@ public class AaIntegrationTest {
         assertFalse(HomeActivity.shouldDeferAutoTimeout(
                 AndroidAuto.CONNECTING, "tcp_wait", HomeActivity.AUTO_MAX_CONNECT_MS, HomeActivity.AUTO_MAX_CONNECT_MS));
     }
+
+    @Test
+    public void voiceKeyUsesAapSearchKeycode() {
+        assertEquals(84, AndroidAuto.KEY_SEARCH);
+        assertEquals(AndroidAuto.KEY_SEARCH, AndroidAuto.KEY_VOICE);
+    }
 }

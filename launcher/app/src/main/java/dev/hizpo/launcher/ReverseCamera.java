@@ -3,7 +3,10 @@ package dev.hizpo.launcher;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.graphics.SweepGradient;
 import android.hardware.Camera;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -11,6 +14,7 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.text.TextPaint;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -29,8 +33,8 @@ import java.util.concurrent.TimeUnit;
  *
  * The picture has a SurfaceView of its own so camera frames never invalidate the main window or
  * stall the 3D car. Frames flow zero-copy from the camera HAL into a hardware-backed SurfaceTexture
- * ({@code GL_TEXTURE_EXTERNAL_OES}) rendered by {@link CameraPicture} with exact {@code FIT_CENTER}
- * aspect ratio (never stretched, never cropped).
+ * ({@code GL_TEXTURE_EXTERNAL_OES}) rendered by {@link CameraPicture} across the entire GL viewport,
+ * preserving all camera pixels (slight stretch, no crop, no black bars).
  *
  * Before swapping a frame to screen, {@link CameraPicture#probe} samples a 16x18 GPU grid to detect
  * power loss when reverse is disengaged (over a second before the MCU reports it) and holds the
@@ -49,16 +53,45 @@ class ReverseCamera implements SurfaceHolder.Callback {
 
     private static final int FULL_BG = 0xFF000000;
 
-    private static final int STATE_STARTING = 0;
-    private static final int STATE_LIVE = 1;
-    private static final int STATE_NO_SIGNAL = 2;
-    private static final int STATE_SIGNAL_LOST = 3;
-    private static final int STATE_HELD = 4;
+    static final int STATE_STARTING = 0;
+    static final int STATE_LIVE = 1;
+    static final int STATE_NO_SIGNAL = 2;
+    static final int STATE_SIGNAL_LOST = 3;
+    static final int STATE_HELD = 4;
+
+    static boolean isCoverVisible(int state) {
+        return state == STATE_STARTING || state == STATE_NO_SIGNAL;
+    }
+
+    static boolean isSpinnerVisible(int state) {
+        return state == STATE_STARTING;
+    }
+
+    static boolean isNoSignalVisible(int state) {
+        return state == STATE_NO_SIGNAL;
+    }
+
+    static String warningLabel(int state) {
+        if (state == STATE_SIGNAL_LOST) return "Low visibility";
+        return null;
+    }
+
+    static boolean shouldHideImmediately(boolean paused, boolean panelShown) {
+        return paused || !panelShown;
+    }
+
+    static boolean shouldHideOnLifecycle(boolean active) {
+        return !active;
+    }
+
+    static int videoVisibility(boolean visible) {
+        return visible ? View.VISIBLE : View.GONE;
+    }
 
     private final FrameLayout panel; // what slides in and out
     private final SurfaceView video;
     private final StatusOverlay cover; // covers the video while starting or when camera has no feed
-    private final CameraChromeView chrome; // full-screen status pill HUD
+    private final CameraChromeView chrome; // top-left stale/low-visibility warning pill
     private final float slidePx;
     private final HandlerThread thread = new HandlerThread("ReverseCamera", Process.THREAD_PRIORITY_DISPLAY);
     private final Handler bg;
@@ -107,16 +140,31 @@ class ReverseCamera implements SurfaceHolder.Callback {
         chrome = new CameraChromeView(context);
         panel.addView(video);
         panel.addView(cover);
-        panel.addView(chrome);
+        Ui.place(panel, chrome, 16, 15, CameraChromeView.MAX_W, CameraChromeView.HEIGHT);
         panel.setVisibility(View.GONE);
+        video.setVisibility(videoVisibility(false));
         // Absorb touches while full-screen reversing so views underneath are not clicked.
         panel.setClickable(true);
         panel.setSoundEffectsEnabled(false);
         panel.setContentDescription("Rear camera");
         bg.post(() -> picture.setBackground(FULL_BG));
         hideTask = () -> {
-            if (!active) panel.setVisibility(View.GONE);
+            if (!active) hidePanelNow();
         };
+    }
+
+    /** Hides the camera panel and tears down its SurfaceView off-screen without flashing at (0,0). */
+    private void hidePanelNow() {
+        panel.animate().cancel();
+        panel.removeCallbacks(hideTask);
+        panel.removeCallbacks(signalTimeoutTask);
+        cover.cancelChildren();
+        Ui.cancelAnim(cover);
+        Ui.cancelAnim(chrome);
+        // Hide the SurfaceView before resetting panel translation so SurfaceControl disappears off-screen.
+        video.setVisibility(videoVisibility(false));
+        panel.setVisibility(View.GONE);
+        panel.setTranslationX(0f);
     }
 
     private float slideOffset() {
@@ -128,7 +176,7 @@ class ReverseCamera implements SurfaceHolder.Callback {
         return panel;
     }
 
-    /** The corners and border adapt to the page's day/night palette. */
+    /** The overlay adapts to the page's day/night palette when needed. */
     void setNight(boolean night) {
         chrome.setNight(night);
     }
@@ -142,29 +190,35 @@ class ReverseCamera implements SurfaceHolder.Callback {
         panel.removeCallbacks(hideTask);
         panel.removeCallbacks(signalTimeoutTask);
         panel.animate().cancel();
-        cover.animate().cancel();
+        Ui.cancelAnim(cover);
         if (reversing) {
             resetCover();
             if (panel.getVisibility() != View.VISIBLE) {
                 panel.setTranslationX(slideOffset());
+                video.setVisibility(videoVisibility(true));
                 panel.setVisibility(View.VISIBLE);
+            } else {
+                video.setVisibility(videoVisibility(true));
             }
             panel.animate().translationX(0f).setDuration(420)
                     .setInterpolator(Ui.POP).withEndAction(null).start();
             open();
         } else {
             bg.removeCallbacks(retryOpenTask);
-            panel.animate().translationX(slideOffset()).setDuration(300)
-                    .setInterpolator(Ui.IN).withEndAction(() -> {
-                        if (!active) {
-                            panel.setVisibility(View.GONE);
-                            panel.setTranslationX(0f);
-                        }
-                    }).start();
-            // Stop GPU work once slid off-screen, and defer camera release until all animations settle
-            bg.postDelayed(idleTask, 350);
-            bg.postDelayed(closeTask, 2000);
-            panel.postDelayed(hideTask, 2200);
+            if (shouldHideImmediately(paused, panel.isShown())) {
+                hidePanelNow();
+                bg.post(idleTask);
+                bg.post(closeTask);
+            } else {
+                panel.animate().translationX(slideOffset()).setDuration(300)
+                        .setInterpolator(Ui.IN).withEndAction(() -> {
+                            if (!active) hidePanelNow();
+                        }).start();
+                // Stop GPU work once slid off-screen, and defer camera release until all animations settle
+                bg.postDelayed(idleTask, 350);
+                bg.postDelayed(closeTask, 2000);
+                panel.postDelayed(hideTask, 450);
+            }
         }
     }
 
@@ -172,7 +226,9 @@ class ReverseCamera implements SurfaceHolder.Callback {
         paused = true;
         session++;
         panel.removeCallbacks(signalTimeoutTask);
+        cover.stopSpinner();
         bg.removeCallbacks(retryOpenTask);
+        if (shouldHideOnLifecycle(active)) hidePanelNow();
         bg.post(closeTask);
     }
 
@@ -181,6 +237,8 @@ class ReverseCamera implements SurfaceHolder.Callback {
         if (active) {
             resetCover();
             open();
+        } else if (shouldHideOnLifecycle(active)) {
+            hidePanelNow();
         }
     }
 
@@ -190,7 +248,9 @@ class ReverseCamera implements SurfaceHolder.Callback {
         panel.removeCallbacks(hideTask);
         panel.removeCallbacks(signalTimeoutTask);
         panel.animate().cancel();
-        cover.animate().cancel();
+        Ui.cancelAnim(cover);
+        Ui.cancelAnim(chrome);
+        cover.cancelChildren();
         bg.removeCallbacksAndMessages(null);
         bg.post(closeTask);
         bg.post(picture::release);
@@ -245,11 +305,13 @@ class ReverseCamera implements SurfaceHolder.Callback {
         CountDownLatch done = new CountDownLatch(1);
         if (!bg.post(() -> {
             try {
-                closeCamera();
+                // Detach EGLSurface synchronously (<1 ms) so the destroyed window is never drawn to,
+                // then release the Camera HAL asynchronously without blocking the main thread.
                 picture.detach();
             } finally {
                 done.countDown();
             }
+            closeCamera();
         })) return;
         try {
             done.await(1, TimeUnit.SECONDS); // the surface must not be drawn to once we return
@@ -259,11 +321,12 @@ class ReverseCamera implements SurfaceHolder.Callback {
     private void resetCover() {
         revealed = false;
         uiState = STATE_STARTING;
-        cover.animate().cancel();
-        cover.setState(STATE_STARTING);
+        Ui.cancelAnim(cover);
+        cover.setState(STATE_STARTING, false);
+        if (paused) cover.stopSpinner();
         cover.setAlpha(1f);
         cover.setVisibility(View.VISIBLE);
-        chrome.setState(STATE_STARTING);
+        chrome.setState(STATE_STARTING, false);
     }
 
     private void open() {
@@ -292,6 +355,15 @@ class ReverseCamera implements SurfaceHolder.Callback {
         long age = SystemClock.uptimeMillis() - frame;
         if (frame == 0 || age >= HOLD_MS) {
             setUiState(STATE_NO_SIGNAL);
+            // A frame racing this timeout may have suppressed its unchanged LIVE report.
+            // Reconcile on the camera thread, even if that was the last frame delivered.
+            int source = session;
+            bg.post(() -> {
+                if (source != session || source != cameraSession) return;
+                int latest = bgReportedState;
+                bgReportedState = STATE_NO_SIGNAL;
+                if (lastFrameMs != frame && latest != STATE_STARTING) reportState(latest);
+            });
         }
         // A HAL that stops delivering frames must never leave a frozen picture labelled live.
         panel.postDelayed(signalTimeoutTask, frame == 0 || age >= HOLD_MS ? HOLD_MS : HOLD_MS - age);
@@ -310,22 +382,20 @@ class ReverseCamera implements SurfaceHolder.Callback {
         if (!active) return;
         if (uiState == next && (next != STATE_LIVE || revealed)) return;
         uiState = next;
-        chrome.setState(next);
-        if (next == STATE_LIVE || next == STATE_SIGNAL_LOST || next == STATE_HELD) {
+        chrome.setState(next, true);
+        if (!isCoverVisible(next)) {
             if (!revealed) {
                 revealed = true;
-                cover.animate().cancel();
-                cover.animate().alpha(0f).setDuration(220).setInterpolator(Ui.OUT).withLayer()
-                        .withEndAction(() -> {
-                            if (revealed) cover.setVisibility(View.GONE);
-                        }).start();
+                cover.setState(next, true);
+                Ui.fade(cover, false, 220L);
             }
         } else {
+            boolean wasRevealed = revealed || cover.getVisibility() != View.VISIBLE;
             revealed = false;
-            cover.animate().cancel();
-            cover.setState(next);
-            cover.setAlpha(1f);
-            cover.setVisibility(View.VISIBLE);
+            cover.setState(next, !wasRevealed);
+            if (wasRevealed) {
+                Ui.fade(cover, true, 220L);
+            }
         }
     }
 
@@ -385,7 +455,7 @@ class ReverseCamera implements SurfaceHolder.Callback {
                 picture.drawCurrentFrame(false);
                 reportState(STATE_SIGNAL_LOST);
             } else {
-                // Keep the startup cover until a good frame. Never label a held picture as live.
+                // Track a brief hold internally without changing the camera HUD.
                 if (active && hasGoodRows) reportState(STATE_HELD);
                 picture.markLastFrameInvalid();
             }
@@ -494,114 +564,319 @@ class ReverseCamera implements SurfaceHolder.Callback {
         return bestUnderHd != null ? bestUnderHd : sizes.get(0);
     }
 
-    /** Opaque until the first usable picture. Dark incoming frames get a warning instead. */
-    private static final class StatusOverlay extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint title = Ui.text(Ui.BOLD, 21);
-        private final TextPaint detail = Ui.text(Ui.REGULAR, 15);
-        private boolean unavailable;
+    /**
+     * Opaque cover shown while loading (animated spinner only) or when no signal is present
+     * (distinct text-free glyph). Dark incoming frames show the video with a warning pill instead.
+     */
+    private static final class StatusOverlay extends FrameLayout {
+        private final LoadingSpinnerView spinner;
+        private final NoSignalView noSignal;
 
         StatusOverlay(Context context) {
             super(context);
-            title.setTextAlign(Paint.Align.CENTER);
-            title.setColor(Theme.NIGHT.ink);
-            detail.setTextAlign(Paint.Align.CENTER);
-            detail.setColor(0xFFBEC1C9);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeWidth(2.5f);
+            setBackgroundColor(FULL_BG);
+            forceHasOverlappingRendering(false);
+
+            spinner = new LoadingSpinnerView(context);
+            FrameLayout.LayoutParams spinnerLp = new FrameLayout.LayoutParams(
+                    LoadingSpinnerView.SIZE, LoadingSpinnerView.SIZE, Gravity.CENTER);
+            addView(spinner, spinnerLp);
+
+            noSignal = new NoSignalView(context);
+            noSignal.setVisibility(GONE);
+            FrameLayout.LayoutParams noSigLp = new FrameLayout.LayoutParams(
+                    NoSignalView.SIZE, NoSignalView.SIZE, Gravity.CENTER);
+            addView(noSignal, noSigLp);
         }
 
-        void setState(int state) {
-            unavailable = state == STATE_NO_SIGNAL;
-            invalidate();
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
+        @Override public void onVisibilityAggregated(boolean isVisible) {
+            super.onVisibilityAggregated(isVisible);
+            if (!isVisible) spinner.setRunning(false);
+        }
+
+        void stopSpinner() {
+            spinner.setRunning(false);
+        }
+
+        void cancelChildren() {
+            Ui.cancelAnim(spinner);
+            Ui.cancelAnim(noSignal);
+            stopSpinner();
+        }
+
+        void setState(int state, boolean animate) {
+            if (isSpinnerVisible(state)) {
+                spinner.setRunning(true);
+                if (animate) {
+                    Ui.popIn(spinner, 200L);
+                    Ui.popOut(noSignal, Ui.DUR_EXIT);
+                } else {
+                    Ui.cancelAnim(spinner);
+                    spinner.setAlpha(1f);
+                    spinner.setScaleX(1f);
+                    spinner.setScaleY(1f);
+                    spinner.setTranslationY(0f);
+                    spinner.setVisibility(VISIBLE);
+                    Ui.hideNow(noSignal);
+                }
+            } else if (isNoSignalVisible(state)) {
+                if (animate) {
+                    Ui.popOut(spinner, 180L);
+                    Ui.popIn(noSignal, 260L);
+                } else {
+                    spinner.setRunning(false);
+                    Ui.hideNow(spinner);
+                    Ui.cancelAnim(noSignal);
+                    noSignal.setAlpha(1f);
+                    noSignal.setScaleX(1f);
+                    noSignal.setScaleY(1f);
+                    noSignal.setTranslationY(0f);
+                    noSignal.setVisibility(VISIBLE);
+                }
+            } else if (!animate) {
+                spinner.setRunning(false);
+            }
+        }
+    }
+
+    /** Smooth 60 fps rotating arc shown only while the camera feed is starting up. */
+    private static final class LoadingSpinnerView extends View {
+        static final int SIZE = 56;
+        private static final float STROKE_WIDTH = 6f;
+        private static final long PERIOD_MS = 850L;
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF arcBounds = new RectF();
+        private boolean running, attached, viewVisible, choreoActive;
+        private long startMs;
+        private final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
+            @Override public void doFrame(long frameTimeNanos) {
+                if (!choreoActive || !running || !attached || !viewVisible) {
+                    choreoActive = false;
+                    return;
+                }
+                long elapsed = SystemClock.uptimeMillis() - startMs;
+                setRotation((elapsed % PERIOD_MS) * (360f / PERIOD_MS));
+                Choreographer.getInstance().postFrameCallback(this);
+            }
+        };
+
+        LoadingSpinnerView(Context context) {
+            super(context);
+            trackPaint.setStyle(Paint.Style.STROKE);
+            trackPaint.setStrokeWidth(STROKE_WIDTH);
+            trackPaint.setColor(Theme.alpha(Theme.NIGHT.ink, 0.12f));
+
+            arcPaint.setStyle(Paint.Style.STROKE);
+            arcPaint.setStrokeWidth(STROKE_WIDTH);
+            arcPaint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
+        void setRunning(boolean on) {
+            if (running == on) {
+                if (!on && getRotation() != 0f) setRotation(0f);
+                return;
+            }
+            running = on;
+            if (attached) viewVisible = isShown() && getWindowVisibility() == VISIBLE;
+            syncAnim();
+        }
+
+        private void syncAnim() {
+            boolean live = running && attached && viewVisible;
+            if (live == choreoActive) return;
+            choreoActive = live;
+            Choreographer ch = Choreographer.getInstance();
+            ch.removeFrameCallback(frame);
+            if (live) {
+                startMs = SystemClock.uptimeMillis();
+                ch.postFrameCallback(frame);
+            } else if (!running && getRotation() != 0f) {
+                setRotation(0f);
+            }
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            attached = true;
+            viewVisible = isShown() && getWindowVisibility() == VISIBLE;
+            syncAnim();
+        }
+
+        @Override public void onVisibilityAggregated(boolean isVisible) {
+            super.onVisibilityAggregated(isVisible);
+            viewVisible = isVisible;
+            if (!isVisible && getVisibility() == GONE) running = false;
+            syncAnim();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            attached = false;
+            viewVisible = false;
+            syncAnim();
+            super.onDetachedFromWindow();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            float cx = w * 0.5f, cy = h * 0.5f;
+            float r = Math.min(w, h) * 0.5f - 6f;
+            arcBounds.set(cx - r, cy - r, cx + r, cy + r);
+            int ink = Theme.NIGHT.ink;
+            arcPaint.setShader(new SweepGradient(cx, cy,
+                    new int[]{0x00F5F5F7, 0x00F5F5F7, Theme.alpha(ink, 0.35f), ink, ink},
+                    new float[]{0f, 0.08f, 0.45f, 0.88f, 1f}));
         }
 
         @Override protected void onDraw(Canvas c) {
-            c.drawColor(FULL_BG);
-            float x = getWidth() * .5f, y = getHeight() * .5f - 32;
-            int color = unavailable ? Theme.NIGHT.amber : Theme.NIGHT.ghost;
+            float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f;
+            float r = Math.min(getWidth(), getHeight()) * 0.5f - 6f;
+            c.drawCircle(cx, cy, r, trackPaint);
+            c.drawArc(arcBounds, 28f, 290f, false, arcPaint);
+        }
+    }
 
-            // Lens in a viewfinder. The slash also identifies an unavailable camera without colour.
+    /** Distinct, text-free amber no-signal camera glyph shown when no feed is available. */
+    private static final class NoSignalView extends View {
+        static final int SIZE = 120;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF body = new RectF();
+        private final Path lens = new Path();
+        private final int badgeFill;
+        private final int badgeBorder;
+
+        NoSignalView(Context context) {
+            super(context);
+            int amber = Theme.NIGHT.amber;
+            badgeFill = Theme.over(Theme.alpha(amber, 0.12f), FULL_BG);
+            badgeBorder = Theme.alpha(amber, 0.30f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            float cx = w * 0.5f, cy = h * 0.5f;
+            body.set(cx - 21f, cy - 11f, cx + 6f, cy + 11f);
+            lens.reset();
+            lens.moveTo(cx + 6f, cy - 5f);
+            lens.lineTo(cx + 18f, cy - 10f);
+            lens.lineTo(cx + 18f, cy + 10f);
+            lens.lineTo(cx + 6f, cy + 5f);
+            lens.close();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float cx = getWidth() * 0.5f, cy = getHeight() * 0.5f;
+            int amber = Theme.NIGHT.amber;
+
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(Theme.alpha(color, .11f));
-            c.drawCircle(x, y, 34, paint);
+            paint.setColor(badgeFill);
+            c.drawCircle(cx, cy, 44f, paint);
+
             paint.setStyle(Paint.Style.STROKE);
-            paint.setColor(color);
-            drawCorners(c, paint, x, y, 14, 7);
-            c.drawCircle(x, y, 7.5f, paint);
-            if (unavailable) {
-                c.drawLine(x - 16, y + 16, x + 16, y - 16, paint);
-            } else {
-                paint.setStyle(Paint.Style.FILL);
-                c.drawCircle(x, y, 3, paint);
-            }
-            c.drawText(unavailable ? "No camera signal" : "Starting camera…", x, y + 68, title);
-            if (unavailable) c.drawText("Check the rear camera connection", x, y + 94, detail);
+            paint.setStrokeWidth(1.5f);
+            paint.setColor(badgeBorder);
+            c.drawCircle(cx, cy, 43.25f, paint);
+
+            paint.setStrokeWidth(2.8f);
+            paint.setColor(amber);
+            c.drawRoundRect(body, 5f, 5f, paint);
+            c.drawPath(lens, paint);
+
+            paint.setStrokeWidth(7f);
+            paint.setColor(badgeFill);
+            c.drawLine(cx - 19f, cy + 19f, cx + 19f, cy - 19f, paint);
+
+            paint.setStrokeWidth(3f);
+            paint.setColor(amber);
+            c.drawLine(cx - 19f, cy + 19f, cx + 19f, cy - 19f, paint);
         }
     }
 
-    /** Positive arms point in from the corners of a box. Negative arms make the collapse glyph. */
-    private static void drawCorners(Canvas c, Paint paint, float x, float y, float radius, float arm) {
-        for (int i = -1; i <= 1; i += 2) {
-            for (int j = -1; j <= 1; j += 2) {
-                float cx = x + i * radius, cy = y + j * radius;
-                c.drawLine(cx, cy, cx - i * arm, cy, paint);
-                c.drawLine(cx, cy, cx, cy - j * arm, paint);
-            }
-        }
-    }
-
-    /** Static full-screen HUD status pill. */
+    /** Compact top-left warning pill shown only for stale or low-visibility frames. */
     private static final class CameraChromeView extends View {
+        static final int MAX_W = 200;
+        static final int HEIGHT = 34;
+
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint compact = Ui.text(Ui.MEDIUM, 14);
         private Theme theme = Theme.DAY;
         private int state = STATE_STARTING;
+        private boolean shown;
 
         CameraChromeView(Context context) {
             super(context);
             paint.setStrokeCap(Paint.Cap.ROUND);
+            setVisibility(GONE);
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
         }
 
         void setNight(boolean night) {
             if (theme.night == night) return;
             theme = Theme.of(night);
-            invalidate();
+            if (shown) invalidate();
         }
 
-        void setState(int next) {
-            if (state == next) return;
-            state = next;
-            invalidate();
+        void setState(int next, boolean animate) {
+            boolean want = warningLabel(next) != null;
+            boolean changed = state != next;
+            // Keep drawing the outgoing warning until popOut finishes.
+            if (want) state = next;
+            if (!want) {
+                if (shown || getVisibility() != GONE) {
+                    shown = false;
+                    if (animate) Ui.popOut(this, Ui.DUR_EXIT);
+                    else Ui.hideNow(this);
+                }
+                return;
+            }
+            if (changed) invalidate();
+            if (!shown || getVisibility() != VISIBLE) {
+                shown = true;
+                if (animate) {
+                    Ui.popIn(this, 220L);
+                } else {
+                    Ui.cancelAnim(this);
+                    setAlpha(1f);
+                    setScaleX(1f);
+                    setScaleY(1f);
+                    setTranslationY(0f);
+                    setVisibility(VISIBLE);
+                }
+            }
         }
 
         @Override protected void onDraw(Canvas c) {
-            boolean warning = state == STATE_HELD || state == STATE_SIGNAL_LOST;
-            drawStatus(c, 16, 32, warning);
-        }
-
-        private void drawStatus(Canvas c, float left, float cy, boolean warning) {
-            String text = state == STATE_HELD ? "Image paused"
-                    : state == STATE_SIGNAL_LOST ? "Low visibility" : "Rear";
-            Theme palette = Theme.NIGHT;
-            drawCapsule(c, left, cy, compact.measureText(text) + 49, 0xD4111317);
-            left += 12;
-            int color = state == STATE_LIVE ? palette.green : state == STATE_STARTING
-                    ? palette.ink2 : palette.amber;
-            float x = left + 7;
+            String text = warningLabel(state);
+            if (text == null) return;
+            float cy = getHeight() * 0.5f;
+            float width = compact.measureText(text) + 49f;
             paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xD4111317);
+            c.drawRoundRect(0f, cy - 17f, width, cy + 17f, 17f, 17f, paint);
+
+            int color = Theme.NIGHT.amber;
+            float x = 19f;
             paint.setColor(Theme.alpha(color, .18f));
-            c.drawCircle(x, cy, 7, paint);
+            c.drawCircle(x, cy, 7f, paint);
             paint.setColor(color);
-            c.drawCircle(x, cy, 4, paint);
-            compact.setColor(warning ? color : palette.ink);
-            c.drawText(text, left + 24, cy + 5, compact);
-        }
-
-        private void drawCapsule(Canvas c, float x, float cy, float width, int color) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(color);
-            c.drawRoundRect(x, cy - 17, x + width, cy + 17, 17, 17, paint);
+            c.drawCircle(x, cy, 4f, paint);
+            compact.setColor(color);
+            c.drawText(text, 36f, cy + 5f, compact);
         }
     }
 }

@@ -175,6 +175,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
     void setTemp(int t) { status.setTemp(t); }
     void setWifi(int level) { status.setWifi(level); }
     void setAdb(boolean on) { status.setAdb(on); }
+    void setFan(boolean show) { status.setFan(show); }
 
     @Override public void applyTheme(Theme t) {
         theme = t;
@@ -283,6 +284,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
         private final TextPaint clock = Ui.text(Ui.BOLD, 22, -.02f), temp = Ui.text(Ui.MEDIUM, 14);
         private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Drawable[] wifis = new Drawable[4];
+        private final Drawable fanDrawable;
         private final SharedPreferences prefs;
         private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (sp, key) -> {
             if (key == null || Units.KEY_IMPERIAL.equals(key)) {
@@ -291,11 +293,11 @@ final class RailView extends FrameLayout implements Theme.Themed {
             }
         };
         private String time = "--:--", tempText = "--\u00b0C";
-        private float tempW, tempBase, wifiAmt, dotAmt;
+        private float tempW, tempBase, wifiAmt, fanAmt, dotAmt;
         private int wifi, shownWifi = 4, rawTempC = HomeState.NONE;
-        private boolean adb, imperial;
-        private ValueAnimator wifiAnim, dotAnim;
-        private int amber, ink2;
+        private boolean adb, imperial, showFan;
+        private ValueAnimator wifiAnim, fanVisAnim, dotAnim;
+        private int amber;
 
         Status(Context c) {
             super(c);
@@ -305,6 +307,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
             clock.setTextAlign(Paint.Align.CENTER);
             int[] res = {R.drawable.ic_wifi_1, R.drawable.ic_wifi_2, R.drawable.ic_wifi_3, R.drawable.ic_wifi_4};
             for (int i = 0; i < 4; i++) wifis[i] = c.getDrawable(res[i]).mutate();
+            fanDrawable = c.getDrawable(R.drawable.ic_fan).mutate();
             Paint.FontMetrics fm = temp.getFontMetrics();
             tempBase = 50f - (fm.ascent + fm.descent) / 2f;
             tempText = "--" + Units.tempUnit(imperial);
@@ -315,8 +318,8 @@ final class RailView extends FrameLayout implements Theme.Themed {
             clock.setColor(t.ink);
             temp.setColor(t.ink2);
             amber = t.amber;
-            ink2 = t.ink2;
             for (Drawable d : wifis) d.setTint(t.ink2);
+            fanDrawable.setTint(t.ink2);
             invalidate();
         }
 
@@ -357,6 +360,9 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
         @Override protected void onDetachedFromWindow() {
             prefs.unregisterOnSharedPreferenceChangeListener(prefListener);
+            if (wifiAnim != null) { wifiAnim.cancel(); wifiAnim = null; }
+            if (fanVisAnim != null) { fanVisAnim.cancel(); fanVisAnim = null; }
+            if (dotAnim != null) { dotAnim.cancel(); dotAnim = null; }
             super.onDetachedFromWindow();
         }
 
@@ -371,6 +377,12 @@ final class RailView extends FrameLayout implements Theme.Themed {
             if (on == adb) return;
             adb = on;
             dotAnim = glide(dotAnim, dotAmt, on ? 1f : 0f, v -> dotAmt = v, 250);
+        }
+
+        void setFan(boolean show) {
+            if (show == showFan) return;
+            showFan = show;
+            fanVisAnim = glide(fanVisAnim, fanAmt, show ? 1f : 0f, v -> fanAmt = v, 280);
         }
 
         private interface Setter { void set(float v); }
@@ -394,8 +406,8 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
         @Override protected void onDraw(Canvas c) {
             c.drawText(time, 43.5f, 33f, clock);
-            float wifiW = 16f * wifiAmt, dotW = 5f * dotAmt;
-            float total = tempW + (wifiW > 0 ? 5 + wifiW : 0) + (dotW > 0 ? 5 + dotW : 0);
+            float wifiW = 16f * wifiAmt, fanW = 15f * fanAmt, dotW = 5f * dotAmt;
+            float total = tempW + (wifiW > 0 ? 5 + wifiW : 0) + (fanW > 0 ? 5 + fanW : 0) + (dotW > 0 ? 5 + dotW : 0);
             float x = 43.5f - total / 2f;
             c.drawText(tempText, x, tempBase, temp);
             x += tempW;
@@ -407,6 +419,14 @@ final class RailView extends FrameLayout implements Theme.Themed {
                 d.setBounds(ix, iy, ix + 15, iy + 15);
                 d.draw(c);
                 x += wifiW;
+            }
+            if (fanAmt > 0f) {
+                x += 5;
+                int ix = Math.round(x), iy = Math.round(50 - 7.5f);
+                fanDrawable.setAlpha(Math.round(255 * fanAmt));
+                fanDrawable.setBounds(ix, iy, ix + 15, iy + 15);
+                fanDrawable.draw(c);
+                x += fanW;
             }
             if (dotAmt > 0f) {
                 x += 5;

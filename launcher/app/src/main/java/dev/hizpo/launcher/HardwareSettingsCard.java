@@ -37,7 +37,8 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
     private static final int MIRROR_Y = BEEP_Y + ROW_H;
     private static final int MUTE_REV_Y = MIRROR_Y + ROW_H;
     private static final int ANTENNA_Y = MUTE_REV_Y + ROW_H;
-    private static final int EQ_Y = ANTENNA_Y + ROW_H;
+    private static final int ANTENNA_ROW_H = 66;
+    private static final int EQ_Y = ANTENNA_Y + ANTENNA_ROW_H;
     private static final int EQ_CURVE_Y = EQ_Y + ROW_H;
     private static final int LED_Y = EQ_CURVE_Y + EQ_CURVE_H + 12;
     private static final int CYCLE_Y = LED_Y + LED_ROW_H;
@@ -129,8 +130,8 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
                 on -> HeadUnitSettings.setReverseMirror(getContext(), on)), 0, MIRROR_Y, CARD_W, ROW_H);
         reverseMuteRow = Ui.place(this, new ToggleRow(c, "Mute in reverse",
                 on -> HeadUnitSettings.setReverseMute(getContext(), on)), 0, MUTE_REV_Y, CARD_W, ROW_H);
-        antennaPowerRow = Ui.place(this, new ToggleRow(c, "Antenna power",
-                on -> HeadUnitSettings.setAntennaPower(getContext(), on)), 0, ANTENNA_Y, CARD_W, ROW_H);
+        antennaPowerRow = Ui.place(this, new ToggleRow(c, "Antenna power", "Turning off may require reboot",
+                on -> HeadUnitSettings.setAntennaPower(getContext(), on)), 0, ANTENNA_Y, CARD_W, ANTENNA_ROW_H);
 
         eqRow = Ui.place(this, new EqRow(c, preset -> {
             lastEqInteractionMs = SystemClock.uptimeMillis();
@@ -337,16 +338,23 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint label = Ui.text(Ui.MEDIUM, 18);
+        private final TextPaint sub = Ui.text(Ui.REGULAR, 12.5f);
         private final TextPaint value = Ui.text(Ui.MEDIUM, 17);
         private final String title;
+        private final String subtitle;
         private boolean on;
         private float animT = 1f;
         private ValueAnimator anim;
         private int hairline, onColor, offColor;
 
         ToggleRow(Context c, String title, Listener listener) {
+            this(c, title, null, listener);
+        }
+
+        ToggleRow(Context c, String title, String subtitle, Listener listener) {
             super(c);
             this.title = title;
+            this.subtitle = subtitle;
             value.setTextAlign(Paint.Align.RIGHT);
             Ui.press(this);
             setClickable(true);
@@ -391,6 +399,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
         @Override public void applyTheme(Theme t) {
             label.setColor(t.ink);
+            sub.setColor(t.ink3);
             onColor = t.accent;
             offColor = t.ink2;
             hairline = t.hairline;
@@ -400,8 +409,11 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         @Override protected void onDraw(Canvas c) {
             paint.setColor(hairline);
             c.drawRect(19, 0, 313, 1, paint);
-            float base = ROW_H / 2f + 6.5f;
+            float base = subtitle == null ? ROW_H / 2f + 6.5f : 30f;
             c.drawText(title, 19, base, label);
+            if (subtitle != null) {
+                c.drawText(subtitle, 19, 49f, sub);
+            }
             if (animT >= 1f) {
                 value.setColor(on ? onColor : offColor);
                 c.drawText(on ? "On" : "Off", 313, base, value);

@@ -252,7 +252,7 @@ public final class AaService extends Service {
                     break;
                 case ACTION_QUERY_STATE:
                     checkAndCleanStaleSession(false);
-                    emitState();
+                    broadcastStateOnly();
                     break;
                 case ACTION_HIDE:
                     uiVisible = false;
@@ -816,7 +816,7 @@ public final class AaService extends Service {
         } else if (ACTION_CONNECT.equals(act)) {
             handleConnectRequest();
         } else if (ACTION_QUERY_STATE.equals(act)) {
-            emitState();
+            broadcastStateOnly();
         }
         return START_STICKY;
     }
@@ -1604,6 +1604,17 @@ public final class AaService extends Service {
             }
             aidlCallbacks.finishBroadcast();
         }
+        sendStateBroadcast(st, stg, err, safeBt, ph, vis);
+    }
+
+    private void broadcastStateOnly() {
+        String btName = !localBtName.isEmpty() ? localBtName
+                : (zbtClient != null ? zbtClient.getLocalName() : "");
+        String safeBt = btName != null ? btName : "";
+        sendStateBroadcast(currentState, currentStage, lastError, safeBt, currentPhone, uiVisible);
+    }
+
+    private void sendStateBroadcast(String st, String stg, String err, String safeBt, String ph, boolean vis) {
         Intent i = new Intent(ACTION_STATE)
                 .setPackage("dev.hizpo.launcher")
                 .putExtra("state", st)
@@ -1633,7 +1644,10 @@ public final class AaService extends Service {
                 .build();
     }
 
-    private static int normalizeKeyCode(int keyCode) {
+    static int normalizeKeyCode(int keyCode) {
+        if (keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || keyCode == 1500) {
+            return KeyEvent.KEYCODE_SEARCH;
+        }
         return keyCode;
     }
 

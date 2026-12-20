@@ -146,7 +146,9 @@ final class CarStageView implements Choreographer.FrameCallback {
     private final List<MaterialInstance> indRightOpaque = new ArrayList<>();
     private final List<MaterialInstance> plateMats = new ArrayList<>();
     private Texture plateTex;
-    private String currentPlate;
+    private final java.util.concurrent.ExecutorService plateWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "206Plate"));
+    private volatile String currentPlate;
     private static final float BULB_RISE_TAU_S = 0.048f;
     private static final float BULB_FALL_TAU_S = 0.135f;
     private float bulbIndL, bulbIndR, bulbBrake, bulbRev, bulbHead, bulbTail, bulbFogF, bulbFogR;
@@ -961,6 +963,8 @@ final class CarStageView implements Choreographer.FrameCallback {
         if (firstCarFrameRendered && (away || parked)) ghostShown -= elapsedMs / (away ? 200f : 600f);
         if (ghostShown <= 0f) {
             scene.removeEntity(ghostEntity);
+            engine.destroyEntity(ghostEntity);
+            EntityManager.get().destroy(ghostEntity);
             ghostEntity = 0;
             return true;
         }
@@ -1468,8 +1472,17 @@ final class CarStageView implements Choreographer.FrameCallback {
     private void setPlateOnGl(String plate) {
         pendingPlate = PlateRenderer.format(plate);
         if (!plateMats.isEmpty() && !pendingPlate.equals(currentPlate)) {
-            currentPlate = pendingPlate;
-            plateTex = PlateRenderer.createAndApply(engine, plateMats, plateTex, currentPlate);
+            String requested = currentPlate = pendingPlate;
+            plateWorker.execute(() -> {
+                // Skip superseded keystrokes before rasterizing and again before upload.
+                if (!requested.equals(currentPlate)) return;
+                Bitmap bitmap = PlateRenderer.renderBitmap(requested);
+                if (!gl.post(() -> {
+                    if (requested.equals(currentPlate)) {
+                        plateTex = PlateRenderer.upload(engine, plateMats, plateTex, bitmap);
+                    } else bitmap.recycle();
+                })) bitmap.recycle();
+            });
             wake();
         }
     }
@@ -2278,7 +2291,7 @@ final class CarStageView implements Choreographer.FrameCallback {
                 return false;
             }
         }
-        // Frame inside the unobstructed stage between the left rail, right-side Bento cards, and top compass bar,
+        // Frame inside the unobstructed stage between the left rail and right-side Bento cards,
         // matching follow mode's viewport shift while compensating for the +14 px tuck behind the cards.
         float sx = viewW / 1024f, sy = viewH / 600f;
         float vpL = vpW > 0 ? vpX : Math.max(0, Math.min(viewW - 64, Math.round(RAIL * sx) - 2));
@@ -2444,6 +2457,9 @@ final class CarStageView implements Choreographer.FrameCallback {
     }
 
     private void destroyOnGl() {
+        currentPlate = null;
+        plateMats.clear();
+        plateWorker.shutdownNow();
         pauseOnGl();
         gl.removeCallbacksAndMessages(null);
         if (engine == null) {

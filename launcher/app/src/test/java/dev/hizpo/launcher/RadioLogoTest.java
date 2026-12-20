@@ -128,6 +128,22 @@ public class RadioLogoTest {
     public void unknownNamedStation_deterministicMonogramAndContrast() {
         assertNull(RadioLogoCatalog.match("CITY POP"));
         assertNull(RadioLogoCatalog.match("RADIO JAZZ"));
+        assertNull(RadioLogoCatalog.match("NRJ h"));
+        assertNull(RadioLogoCatalog.match("NRJ 9"));
+        assertNull(RadioLogoCatalog.match("P4 h"));
+        assertNull(RadioLogoCatalog.match("P4 ,5-"));
+        assertNull(RadioLogoCatalog.match("P1 S,5-"));
+        assertNull(RadioLogoCatalog.match("DR P4 h"));
+        assertNull(RadioLogoCatalog.match("YLE X h"));
+
+        assertTrue(RadioLogoCatalog.isKnownCleanBrand("NRJ"));
+        assertTrue(RadioLogoCatalog.isKnownCleanBrand("NRJ SE"));
+        assertTrue(RadioLogoCatalog.isKnownCleanBrand("P4 ÖSTERGÖTLAND"));
+        assertTrue(RadioLogoCatalog.isKnownCleanBrand("MIX MEGA"));
+        assertFalse(RadioLogoCatalog.isKnownCleanBrand("NRJ h"));
+        assertFalse(RadioLogoCatalog.isKnownCleanBrand("P1 S,5-"));
+        assertFalse(RadioLogoCatalog.isKnownCleanBrand("SJ"));
+        assertFalse(RadioLogoCatalog.isKnownCleanBrand("CITY POP"));
 
         assertEquals("CP", RadioLogoCatalog.unknownMonogram("CITY POP"));
         assertEquals("JAZZ", RadioLogoCatalog.unknownMonogram("RADIO JAZZ"));

@@ -896,7 +896,7 @@ class NowPlaying {
                 else radio.pauseAudio();
             } else {
                 if (radio.isPaused()) radio.activateAudio();
-                radio.seek("next".equals(action));
+                radio.skipChannel("next".equals(action));
             }
         } else if (am != null && !am.song.isEmpty()) {
             AndroidAuto.sendMediaKey(context, mediaKeyCode(action));

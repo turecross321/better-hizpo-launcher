@@ -15,9 +15,7 @@ purpose-built, 60 fps car cockpit:
 - **3D driving map with on-road turn guidance:** Start moving and the view opens into a 3D map of
   the roads around you (works 100% offline in the car), projecting glowing turn walls directly onto
   the road ahead when navigating.
-- **No jarring stock popups:** Reverse puts the camera in a clean split-screen next to a top-down
-  view of your car; incoming calls, volume changes, and steering-wheel/stalk buttons all stay
-  inside one consistent interface.
+- **No jarring stock popups:** Reverse opens the full-screen rear camera inside the launcher (filling the entire 1024×600 viewport with all camera pixels preserved and zero crop); incoming calls, volume changes, and steering-wheel/stalk buttons all stay inside one consistent interface.
 - **Radio, music & trip info that look native:** FM radio with automatic station logos, local
   music with a live visualizer, video/cinema playback, and live range, fuel, and trip stats.
 

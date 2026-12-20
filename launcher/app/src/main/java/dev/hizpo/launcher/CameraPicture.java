@@ -24,8 +24,9 @@ import java.nio.FloatBuffer;
  * Each frame can be probed via a tiny 16x18 offscreen FBO (1 GPU tile) for signal-loss detection
  * before deciding whether to draw/swap onto the display surface or hold the previous good frame.
  *
- * The video is always rendered with exact {@code FIT_CENTER} aspect ratio (never stretched, never
- * cropped) centered over a clean matte background. All GL calls run on one dedicated thread.
+ * The video always fills the entire GL viewport {@code (0, 0, surfaceW, surfaceH)} preserving 100%
+ * of the incoming camera pixels (zero crop, zero letterbox/pillarbox bars, slight aspect stretch to
+ * match the 1024x600 display). All GL calls run on one dedicated thread.
  */
 class CameraPicture {
     private static final String TAG = "206HomeCam";
@@ -68,7 +69,7 @@ class CameraPicture {
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final float[] stMatrix = new float[16];
     private final int[] eglSize = new int[2];
-    private final int[] fitRect = new int[4];
+    private final int[] viewportRect = new int[4];
 
     private int surfaceW, surfaceH;
     private int srcW, srcH;
@@ -82,40 +83,25 @@ class CameraPicture {
     }
 
     /**
-     * Computes exact {@code FIT_CENTER} integer rectangle {@code [left, top, width, height]}
-     * in top-left view coordinates. Never stretches and never crops.
+     * Full-screen NDC quad vertices {@code [-1..1]} mapping UV {@code [0..1] x [0..1]} across the
+     * entire viewport so zero camera pixels are cropped.
      */
-    static void computeFitRect(int srcW, int srcH, int dstW, int dstH, int[] out) {
+    static final float[] FULL_QUAD_NDC = {-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f};
+
+    /**
+     * Computes the GL viewport rectangle {@code [x, y, width, height]} filling the entire display
+     * surface so 100% of camera pixels are preserved (slight stretch, never cropped, no black bars).
+     */
+    static void computeViewportRect(int srcW, int srcH, int dstW, int dstH, int[] out) {
+        out[0] = 0;
+        out[1] = 0;
         if (dstW <= 0 || dstH <= 0) {
-            out[0] = 0;
-            out[1] = 0;
             out[2] = 0;
             out[3] = 0;
             return;
         }
-        if (srcW <= 0 || srcH <= 0) {
-            out[0] = 0;
-            out[1] = 0;
-            out[2] = dstW;
-            out[3] = dstH;
-            return;
-        }
-        long lhs = (long) srcW * dstH;
-        long rhs = (long) dstW * srcH;
-        int fitW, fitH;
-        if (lhs >= rhs) {
-            fitW = dstW;
-            fitH = Math.max(1, (int) Math.round((double) dstW * srcH / srcW));
-            if (fitH > dstH) fitH = dstH;
-        } else {
-            fitH = dstH;
-            fitW = Math.max(1, (int) Math.round((double) dstH * srcW / srcH));
-            if (fitW > dstW) fitW = dstW;
-        }
-        out[0] = (dstW - fitW) / 2;
-        out[1] = (dstH - fitH) / 2;
-        out[2] = fitW;
-        out[3] = fitH;
+        out[2] = dstW;
+        out[3] = dstH;
     }
 
     void attach(Surface window, int w, int h) {
@@ -223,20 +209,18 @@ class CameraPicture {
         return true;
     }
 
-    /** Draws the latched OES frame onto the display surface with exact FIT_CENTER framing. */
+    /** Draws the latched OES frame across the entire GL viewport (all pixels preserved, no crop). */
     void drawCurrentFrame(boolean validSignal) {
         if (!attached() || !hasFrame) return;
         ensureSurfaceSize();
-        if (surfaceW <= 0 || surfaceH <= 0) return;
-
-        computeFitRect(srcW, srcH, surfaceW, surfaceH, fitRect);
-        int glY = surfaceH - fitRect[1] - fitRect[3];
+        computeViewportRect(srcW, srcH, surfaceW, surfaceH, viewportRect);
+        if (viewportRect[2] <= 0 || viewportRect[3] <= 0) return;
 
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-        // Full-surface clear fills letterbox/pillarbox bars AND lets TBDR skip tile load from RAM.
+        // Full-surface clear lets TBDR discard prior tile contents instead of loading from RAM.
         GLES20.glClearColor(bgR, bgG, bgB, 1f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        GLES20.glViewport(fitRect[0], glY, fitRect[2], fitRect[3]);
+        GLES20.glViewport(viewportRect[0], viewportRect[1], viewportRect[2], viewportRect[3]);
         GLES20.glUseProgram(program);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture);
@@ -339,7 +323,7 @@ class CameraPicture {
         GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "camTex"), 0);
 
         corners.clear();
-        corners.put(new float[]{-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f}).position(0);
+        corners.put(FULL_QUAD_NDC).position(0);
         int at = GLES20.glGetAttribLocation(program, "at");
         GLES20.glEnableVertexAttribArray(at);
         GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, corners);

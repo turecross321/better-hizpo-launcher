@@ -96,7 +96,6 @@ public class HomeActivity extends Activity {
 
     private StageView stageView;
     private StageGhostView ghost;
-    private CompassView compass;
     private ReversePill reversePill;
     private ThermalPillView thermalPill;
     private ThermalMonitor thermalMonitor;
@@ -202,6 +201,11 @@ public class HomeActivity extends Activity {
                 && !current.auxCdOpen && !current.cinemaOn
                 && !current.state.reverse && !current.offlineMapOpen()
                 && !current.searchOpen() && !current.aaPreviewOpen();
+    }
+
+    /** True when the top-left StageQuickBar (AA voice mic / recent-app shortcuts) is visible on Home. */
+    static boolean quickBarShowing() {
+        return dockShowing() && current != null && current.quickBarShown;
     }
 
     private static volatile boolean inCall; // a phone call is on: the speed-compensated volume holds still
@@ -369,7 +373,10 @@ public class HomeActivity extends Activity {
         }));
         source.start();
         radio.start();
-        thermalMonitor = new ThermalMonitor();
+        thermalMonitor = new ThermalMonitor(this);
+        if (rail != null) {
+            rail.setFan(thermalMonitor.fanIconEnabled() && thermalMonitor.isFanOn());
+        }
         thermalMonitor.addListener(this::onThermalUpdate);
         thermalMonitor.start();
         VolumeOverlay.start(this); // bind volume & stalk keys immediately so volume works during the start animation
@@ -389,14 +396,8 @@ public class HomeActivity extends Activity {
                                                  String localBt, String phone, boolean uiVis) {
                 boolean linked = st != null && !st.isEmpty() && !AndroidAuto.CONNECTING.equals(st);
                 aaServiceLinked = linked;
-                ui.post(() -> {
-                    if (destroyed) return;
-                    String s = st != null ? st : "";
-                    String sg = stage != null ? stage : "idle";
-                    if (state != null && (!s.equals(state.link) || !sg.equals(state.aaStage))) {
-                        source.refreshLink();
-                    }
-                });
+                if (destroyed) return;
+                if (source != null) source.applyAaState(st, stage, error, localBt, phone, uiVis ? 1 : 0);
             }
 
             @Override public void onExitToHome() {
@@ -485,7 +486,6 @@ public class HomeActivity extends Activity {
         stageView = Ui.place(hud, new StageView(this, RAIL - 2, (action, x, y) -> {
             if (carStage != null) carStage.onPointer(action, x, y);
         }), RAIL - 2, 0, 592, H);
-        compass = Ui.place(hud, new CompassView(this), RAIL, 0, 576, 40);
         reversePill = new ReversePill(this);
         Ui.place(hud, reversePill, 142 - reversePill.width() / 2, 540, reversePill.width(), ReversePill.HEIGHT);
         thermalPill = Ui.place(hud, new ThermalPillView(this),
@@ -632,6 +632,7 @@ public class HomeActivity extends Activity {
             drivingMode = d;
             updateSpeedHudVisibility(false);
             syncSpeedStaleTimer();
+            updateEq();
         });
         carStage.setOnCameraOverrideChanged(overridden -> {
             if (destroyed) return;
@@ -955,6 +956,7 @@ public class HomeActivity extends Activity {
             @Override public void setRds(boolean on) { radio.setRds(on); }
             @Override public void seek(boolean up) { radio.seek(up); }
             @Override public void search(boolean up) { radio.search(up); }
+            @Override public void skipChannel(boolean up, boolean favoritesOnly) { radio.skipChannel(up, favoritesOnly); }
             @Override public void tune(int freq, int band, int index) { radio.tune(freq, band, index); }
             @Override public void savePreset(int index) { radio.savePreset(index); }
             @Override public void togglePlay() {
@@ -1067,7 +1069,7 @@ public class HomeActivity extends Activity {
 
             @Override public void restartUnit() {
                 toast("Restarting head unit\u2026");
-                DeviceControl.rebootHeadUnit(HomeActivity.this, () -> toast("Couldn\u2019t restart: no root access"));
+                DeviceControl.rebootHeadUnit(HomeActivity.this, () -> toast("Couldn\u2019t restart head unit"));
             }
 
             @Override public void openOfflineMaps() {
@@ -1177,6 +1179,9 @@ public class HomeActivity extends Activity {
         if (settings != null) {
             settings.onThermalSample(thermalMonitor, latest, level);
         }
+        if (rail != null && thermalMonitor != null) {
+            rail.setFan(thermalMonitor.fanIconEnabled() && thermalMonitor.isFanOn());
+        }
         boolean warn = level != null && level.isWarning() && latest != null && latest.hasAnyTemp();
         if (warn && thermalPill != null) {
             int rounded = Math.round(latest.peakC);
@@ -1211,7 +1216,7 @@ public class HomeActivity extends Activity {
         if (restartOverlay == null) {
             restartOverlay = new RestartConfirmOverlay(this, () -> {
                 toast("Restarting head unit\u2026");
-                DeviceControl.rebootHeadUnit(HomeActivity.this, () -> toast("Couldn\u2019t restart: no root access"));
+                DeviceControl.rebootHeadUnit(HomeActivity.this, () -> toast("Couldn\u2019t restart head unit"));
             });
             int toastIdx = hud.indexOfChild(toast);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(W, H);
@@ -1317,7 +1322,6 @@ public class HomeActivity extends Activity {
         }
         if ((changed & HomeState.TRIP) != 0) bento.setTrip(state.trip);
         if ((changed & HomeState.TEMP) != 0) rail.setTemp(state.temp);
-        if ((changed & HomeState.HEADING) != 0) compass.setHeading(state.heading);
         if ((changed & HomeState.WIFI) != 0) rail.setWifi(state.wifi);
         if ((changed & HomeState.ADB) != 0) rail.setAdb(state.adb);
         if ((changed & HomeState.LINK) != 0) {
@@ -1725,8 +1729,6 @@ public class HomeActivity extends Activity {
         }
         boolean hideHomeBackdrop = cin || offlineMapOpen() || homeOccluded;
         stageView.setVisibility(hideHomeBackdrop ? View.INVISIBLE : View.VISIBLE);
-        compass.setVisibility(hideHomeBackdrop ? View.INVISIBLE : View.VISIBLE);
-        compass.setAlpha(compass.getAlpha());
         if (carStage != null) {
             ui.removeCallbacks(deferredCarResume);
             if (resumed && carWanted()) {
@@ -1746,6 +1748,7 @@ public class HomeActivity extends Activity {
         }
         updateNav();
         updateEq();
+        VolumeOverlay.follow();
     }
 
     private void updateNav() {
@@ -1787,6 +1790,7 @@ public class HomeActivity extends Activity {
         } else {
             Ui.fade(quickBar, show, 180);
         }
+        VolumeOverlay.follow();
     }
 
     private void updateResetCamVisibility(boolean immediate) {
@@ -1907,7 +1911,6 @@ public class HomeActivity extends Activity {
     private void occludeHomeViews() {
         homeOccluded = true;
         if (stageView != null) stageView.setVisibility(View.INVISIBLE);
-        if (compass != null) compass.setVisibility(View.INVISIBLE);
         if (bento != null && bento.getVisibility() == View.VISIBLE) {
             bento.setVisibility(View.INVISIBLE);
         }
@@ -2532,36 +2535,42 @@ public class HomeActivity extends Activity {
         tick();
     }
 
+    private void handleSleepBroadcast() {
+        sleptAtElapsed = android.os.SystemClock.elapsedRealtime();
+        if (localMedia != null) localMedia.pauseForSleep();
+        if (thermalMonitor != null) thermalMonitor.onSleep();
+    }
+
     private final BroadcastReceiver wakeReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent intent) {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action) || WakeReceiver.ACTION_MCU_POWER_OFF.equals(action)) {
-                sleptAtElapsed = android.os.SystemClock.elapsedRealtime();
-                if (localMedia != null) localMedia.pauseForSleep();
+                handleSleepBroadcast();
                 return;
             }
             if (WakeReceiver.ACTION_MCU_STATE_CHANGE.equals(action)) {
                 byte mcuState = intent.getByteExtra(WakeReceiver.EXTRA_MCU_STATE, (byte) -1);
                 if (mcuState == 3 || mcuState == 0) {
-                    sleptAtElapsed = android.os.SystemClock.elapsedRealtime();
-                    if (localMedia != null) localMedia.pauseForSleep();
+                    handleSleepBroadcast();
                     return;
                 }
                 if (mcuState != 1) return;
+                if (thermalMonitor != null) thermalMonitor.onWake();
                 triggerWakeArrival(true);
                 return;
             }
             if ("com.nwd.ACTION_AUTO_SLEEP_WAKE_STATE".equals(action)) {
                 int s = intent.getIntExtra("extra_sleep_wake_state", -1);
                 if (s == 0) {
-                    sleptAtElapsed = android.os.SystemClock.elapsedRealtime();
-                    if (localMedia != null) localMedia.pauseForSleep();
+                    handleSleepBroadcast();
                     return;
                 }
                 if (s != 1 && s != 2) return;
+                if (thermalMonitor != null) thermalMonitor.onWake();
                 triggerWakeArrival(true);
                 return;
             }
+            if (thermalMonitor != null) thermalMonitor.onWake();
             triggerWakeArrival(false);
         }
     };
@@ -2788,8 +2797,8 @@ public class HomeActivity extends Activity {
             case "toggle_overview": toggleDrive(DriveOptions.OVERVIEW, "Turn overview"); return true;
             case "toggle_visualizer": toggleDrive(DriveOptions.VISUALIZER, "3D visualizer"); return true;
             case "toggle_buildings": toggleDrive(DriveOptions.BUILDINGS, "3D buildings"); return true;
-            case "radio_seek_up": radio.seek(true); return true;
-            case "radio_seek_down": radio.seek(false); return true;
+            case "radio_seek_up": radio.skipChannel(true); return true;
+            case "radio_seek_down": radio.skipChannel(false); return true;
             case "aa": onAutoCardTap(); return true;
             case "aa_disconnect": disconnectAndroidAuto(); return true;
             default: return false;

@@ -102,22 +102,22 @@ final class RadioLogoCatalog {
     private static final Map<String, BrandSpec> COMPACT_MAP = new HashMap<>();
 
     private static final Pattern P_SR_P = Pattern.compile("^(?:SR\\s+P([1-4])|P([1-4])\\s+SR)$");
-    private static final Pattern P_SR_P4 = Pattern.compile("^P4(?:\\s+.*)?$");
-    private static final Pattern P_NO_P4 = Pattern.compile("^P4\\s+(?:NORGE|RADIO)(?:\\s+.*)?$");
-    private static final Pattern P_DR_P1 = Pattern.compile("^DR\\s+P1(?:\\s+.*)?$");
-    private static final Pattern P_DR_P2 = Pattern.compile("^DR\\s+P2(?:\\s+.*)?$");
-    private static final Pattern P_DR_P3 = Pattern.compile("^DR\\s+P3(?:\\s+.*)?$");
-    private static final Pattern P_DR_P4 = Pattern.compile("^DR\\s+P4.*$");
-    private static final Pattern P_NRK_P1 = Pattern.compile("^NRK\\s+P1.*$");
-    private static final Pattern P_NRK_P2 = Pattern.compile("^NRK\\s+P2.*$");
-    private static final Pattern P_NRK_P3 = Pattern.compile("^NRK\\s+(?:P3|MP3).*$");
-    private static final Pattern P_YLE_SUOMI = Pattern.compile("^YLE\\s+(?:RADIO\\s+)?SUOM.*$");
-    private static final Pattern P_YLE_VEGA = Pattern.compile("^YLE\\s+VEGA.*$");
-    private static final Pattern P_YLE_X3M = Pattern.compile("^YLE\\s+X3M.*$");
-    private static final Pattern P_YLE_PUHE = Pattern.compile("^YLE\\s+PUHE.*$");
-    private static final Pattern P_YLE_R1 = Pattern.compile("^YLE\\s+(?:R1|1|RADIO\\s+1)(?:\\s+.*)?$");
-    private static final Pattern P_YLE_X = Pattern.compile("^YLE\\s*X(?:\\s+.*)?$");
-    private static final Pattern P_NRJ = Pattern.compile("^NRJ(?:\\s+.*)?$");
+    private static final Pattern P_SR_P4 = Pattern.compile("^P4(?:\\s+\\p{Lu}{2,}(?:\\s+[\\p{Lu}0-9]{2,})*)?$");
+    private static final Pattern P_NO_P4 = Pattern.compile("^P4\\s+(?:NORGE|RADIO)(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_DR_P1 = Pattern.compile("^DR\\s+P1(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_DR_P2 = Pattern.compile("^DR\\s+P2(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_DR_P3 = Pattern.compile("^DR\\s+P3(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_DR_P4 = Pattern.compile("^DR\\s+P4(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_NRK_P1 = Pattern.compile("^NRK\\s+P1\\+?(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_NRK_P2 = Pattern.compile("^NRK\\s+P2(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_NRK_P3 = Pattern.compile("^NRK\\s+(?:P3|MP3)(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_YLE_SUOMI = Pattern.compile("^YLE\\s+(?:RADIO\\s+)?SUOM\\p{Lu}*(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_YLE_VEGA = Pattern.compile("^YLE\\s+VEGA(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_YLE_X3M = Pattern.compile("^YLE\\s+X3M(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_YLE_PUHE = Pattern.compile("^YLE\\s+PUHE(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_YLE_R1 = Pattern.compile("^YLE\\s+(?:R1|1|RADIO\\s+1)(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_YLE_X = Pattern.compile("^YLE\\s*X(?:\\s+[\\p{Lu}0-9]{2,})*$");
+    private static final Pattern P_NRJ = Pattern.compile("^NRJ(?:\\s+\\p{Lu}{2,}(?:\\s+\\p{Lu}{2,})*)?$");
 
     private static final Map<String, String> SR_ABBREV = new HashMap<>();
 
@@ -238,6 +238,12 @@ final class RadioLogoCatalog {
         String ck = RadioStationStore.channelKey(ps);
         if (!ck.isEmpty()) return "n:" + ck;
         return "f:" + freq;
+    }
+
+    /** True if {@code ps} cleans to a valid RDS name that matches a known catalog brand. */
+    static boolean isKnownCleanBrand(String ps) {
+        String clean = RadioStationStore.cleanRdsName(ps, 0);
+        return !clean.isEmpty() && match(clean) != null;
     }
 
     /** Matches a station PS without GPS disambiguation. */

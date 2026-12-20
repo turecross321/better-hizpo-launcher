@@ -39,6 +39,7 @@ public final class AaSession {
     private static final int MSG_NAV_FOCUS_RESP = 0x000E;
     private static final int MSG_SHUTDOWN_REQ = 0x000F;
     private static final int MSG_SHUTDOWN_RESP = 0x0010;
+    private static final int MSG_VOICE_SESSION_NOTIFY = 0x0011;
     private static final int MSG_AUDIO_FOCUS_REQ = 0x0012;
     private static final int MSG_AUDIO_FOCUS_RESP = 0x0013;
 
@@ -96,6 +97,7 @@ public final class AaSession {
     private volatile boolean encrypted;
     private volatile boolean closed;
     private volatile boolean micActive;
+    private int micSessionId;
     private volatile boolean sessionReady;
     private volatile boolean shutdownByPeer;
     private volatile boolean nightMode;
@@ -293,22 +295,31 @@ public final class AaSession {
 
     public void sendMediaKey(int keyCode) {
         if (!encrypted || closed) return;
+        Log.i(TAG, "sendMediaKey keyCode=" + keyCode);
         try {
-            byte[] down = buildKeyEvent(keyCode, true);
-            byte[] up = buildKeyEvent(keyCode, false);
+            long downTsUs = System.currentTimeMillis() * 1000L;
+            byte[] down = buildKeyEvent(keyCode, true, downTsUs);
             transport.sendMessage(ServiceDiscovery.CH_INPUT, 0x8001, down, true, false);
+            try {
+                Thread.sleep(30L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (closed) return;
+            long upTsUs = Math.max(downTsUs + 30_000L, System.currentTimeMillis() * 1000L);
+            byte[] up = buildKeyEvent(keyCode, false, upTsUs);
             transport.sendMessage(ServiceDiscovery.CH_INPUT, 0x8001, up, true, false);
         } catch (Exception ignored) { }
     }
 
-    private static byte[] buildKeyEvent(int keyCode, boolean down) {
+    static byte[] buildKeyEvent(int keyCode, boolean down, long timestampUs) {
         ProtoWire.Writer key = new ProtoWire.Writer(16)
                 .varintField(1, keyCode)
                 .boolField(2, down)
                 .varintField(3, 0)
                 .boolField(4, false);
         return new ProtoWire.Writer(32)
-                .varintField(1, System.currentTimeMillis() * 1000L)
+                .varintField(1, timestampUs)
                 .msgField(4, new ProtoWire.Writer(24).msgField(1, key)) // field 4 = key_event
                 .toByteArray();
     }
@@ -400,7 +411,15 @@ public final class AaSession {
     }
 
     private void handleMic(int msgType, byte[] body) throws Exception {
-        if (msgType == 0x8005) { // MicrophoneRequest
+        if (msgType == MSG_MEDIA_SETUP_REQ) {
+            byte[] cfg = new ProtoWire.Writer(16)
+                    .varintField(1, 2) // STATUS_READY
+                    .varintField(2, 10) // max_unacked
+                    .varintField(3, 0)
+                    .toByteArray();
+            Log.i(TAG, "CH_MIC setup ready");
+            transport.sendMessage(ServiceDiscovery.CH_MIC, MSG_MEDIA_SETUP_RESP, cfg, true, false);
+        } else if (msgType == 0x8005) { // MicrophoneRequest
             boolean open = false;
             ProtoWire.Reader r = new ProtoWire.Reader(body);
             while (r.hasRemaining()) {
@@ -410,12 +429,16 @@ public final class AaSession {
                     break;
                 } else if (!r.skip(tag & 7)) break;
             }
+            int sid = open ? ++micSessionId : micSessionId;
+            Log.i(TAG, "CH_MIC request open=" + open + " session=" + sid);
             byte[] resp = new ProtoWire.Writer(16)
                     .varintField(1, 0) // STATUS_SUCCESS
-                    .varintField(2, 0)
+                    .varintField(2, sid)
                     .toByteArray();
             transport.sendMessage(ServiceDiscovery.CH_MIC, 0x8006, resp, true, false);
             setMicOpen(open);
+        } else if (msgType == 0x8004) {
+            // MediaAckIndication - ignore cleanly
         }
     }
 
@@ -539,6 +562,24 @@ public final class AaSession {
                 close();
                 notifySessionEndedOnce("phone shutdown");
                 break;
+            case MSG_VOICE_SESSION_NOTIFY: {
+                int status = 0;
+                ProtoWire.Reader vr = new ProtoWire.Reader(body);
+                while (vr.hasRemaining()) {
+                    int tag = vr.readTag();
+                    if ((tag >>> 3) == 1 && (tag & 7) == ProtoWire.WIRE_VARINT) {
+                        status = (int) vr.readVarint();
+                        break;
+                    } else if (!vr.skip(tag & 7)) break;
+                }
+                Log.i(TAG, "VoiceSessionNotification status=" + status);
+                if (status == 1) {
+                    if (callbacks != null && !micActive) callbacks.onMicState(true, 0f);
+                } else if (status == 2) {
+                    setMicOpen(false);
+                }
+                break;
+            }
             default:
                 break;
         }

@@ -53,6 +53,7 @@ class CarSource {
     private volatile boolean visible = true;
     private String customState = "";
     private String customPhone = "";
+    private int lastAaUi = -1;
     void setVisible(boolean value) {
         visible = value;
         if (value) handler.post(pollLink); // bring the screen up to date now, not at the next poll
@@ -182,6 +183,33 @@ class CarSource {
         handler.post(pollLink);
     }
 
+    void applyAaState(String st, String stage, String err, String btName, String ph, int ui) {
+        if (stopped || !handler.getLooper().getThread().isAlive()) return;
+        handler.post(() -> {
+            if (!stopped) applyAaStateOnHandler(st, stage, err, btName, ph, ui);
+        });
+    }
+
+    private void applyAaStateOnHandler(String st, String stage, String err, String btName, String ph, int ui) {
+        customState = st != null ? st : "";
+        customPhone = ph != null ? ph : "";
+        if (btName != null && !btName.isEmpty()) AndroidAuto.localBtName = btName;
+        boolean linked = !customState.isEmpty() && !customState.equals(AndroidAuto.CONNECTING);
+        AndroidAuto.setConnected(linked);
+        publish("aa_stage", stage != null ? stage : "idle");
+        publish("aa_error", err != null ? err : "");
+        publish("aa", customState);
+        if (ui >= 0) {
+            int normalizedUi = ui == 1 ? 1 : 0;
+            if (normalizedUi != lastAaUi) {
+                lastAaUi = normalizedUi;
+                sink.send("aa_ui", normalizedUi == 1 ? "1" : "0");
+            }
+        }
+        publishBtAndPhone();
+        publish("media", nowPlaying.read());
+    }
+
     /** "toggle", "next" or "previous" for whatever is playing. */
     void control(String action) {
         handler.post(() -> nowPlaying.control(action));
@@ -282,23 +310,13 @@ class CarSource {
             } else if ("com.bt.ACTION_AVRCP_RELEASE".equals(intent.getAction())) {
                 nowPlaying.bluetooth("", "");
             } else if (AndroidAuto.ACTION_STATE.equals(intent.getAction())) {
-                String st = intent.getStringExtra("state");
-                String stage = intent.getStringExtra("stage");
-                String err = intent.getStringExtra("error");
-                String btName = intent.getStringExtra("localBtName");
-                String ph = intent.getStringExtra("phoneName");
-                int ui = intent.getIntExtra("uiVisible", -1);
-                customState = st != null ? st : "";
-                customPhone = ph != null ? ph : "";
-                if (btName != null && !btName.isEmpty()) AndroidAuto.localBtName = btName;
-                boolean linked = !customState.isEmpty() && !customState.equals(AndroidAuto.CONNECTING);
-                AndroidAuto.setConnected(linked);
-                publish("aa_stage", stage != null ? stage : "idle");
-                publish("aa_error", err != null ? err : "");
-                publish("aa", customState);
-                if (ui >= 0) sink.send("aa_ui", ui == 1 ? "1" : "0");
-                publishBtAndPhone();
-                publish("media", nowPlaying.read());
+                applyAaStateOnHandler(
+                        intent.getStringExtra("state"),
+                        intent.getStringExtra("stage"),
+                        intent.getStringExtra("error"),
+                        intent.getStringExtra("localBtName"),
+                        intent.getStringExtra("phoneName"),
+                        intent.getIntExtra("uiVisible", -1));
             } else if ("com.nwd.ACTION_ILL_STATE_CHANGE".equals(intent.getAction())) {
                 publish("lights", flag(intent, "extra_ill_state"));
             } else {
@@ -394,8 +412,6 @@ class CarSource {
             java.util.function.Consumer<Location> ll = locationListener;
             if (ll != null) ll.accept(l);
             publish("speed", String.valueOf(valid ? displayKmh : 0));
-            // GPS only knows which way we face while we move; standing still, the last heading stays
-            if (isBearingTrusted(l)) publish("heading", String.valueOf(Math.round(l.getBearing()) % 360));
             SpeedListener sl = speedListener;
             if (sl != null) sl.onSpeed(valid, displayKmh, speedMps, gradePercent, src);
         }

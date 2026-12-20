@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -43,7 +44,15 @@ final class DeviceControl {
     private static volatile boolean resetting;
     private static volatile long connectingGraceUntilMs;
     private static final AtomicBoolean reconnecting = new AtomicBoolean(false);
+    private static final AtomicBoolean REBOOT_IN_FLIGHT = new AtomicBoolean(false);
     private static final AtomicInteger snapshotGen = new AtomicInteger(0);
+
+    static final String VENDOR_SETTING_PACKAGE = "com.nwd.setting.service";
+    static final String ACTION_REQUEST_MCU_REBOOT = "com.nwd.action.ACTION_REQUEST_MCU_REBOOT";
+    // Intentional upstream spelling in NWD MemorySettingService ("extra_aciton_type").
+    static final String EXTRA_MCU_REBOOT_TYPE = "extra_aciton_type";
+    // Type 1 triggers a factory reset in MemorySettingService and must NEVER be sent.
+    static final int MCU_REBOOT_TYPE_NORMAL = 2;
     private static final ExecutorService STATUS_IO = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "device-status");
         t.setDaemon(true);
@@ -779,24 +788,66 @@ final class DeviceControl {
         }
     }
 
+    /** Builds the vendor MCU normal-reboot broadcast intent (type 2; never 1, which factory-resets). */
+    static Intent buildMcuRebootIntent() {
+        Intent intent = new Intent(ACTION_REQUEST_MCU_REBOOT);
+        intent.putExtra(EXTRA_MCU_REBOOT_TYPE, MCU_REBOOT_TYPE_NORMAL);
+        return intent;
+    }
+
+    /** True when the NWD vendor setting service package is installed on the unit. */
+    static boolean isVendorSettingServiceInstalled(Context c) {
+        if (c == null) return false;
+        try {
+            PackageManager pm = c.getPackageManager();
+            return pm != null && pm.getPackageInfo(VENDOR_SETTING_PACKAGE, 0) != null;
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /**
-     * Restarts the unit: root `svc power reboot`, then root `reboot`, then PowerManager.reboot. If the unit is
-     * still running after all three, onFailed runs on the main thread.
+     * Restarts the unit: vendor MCU reboot broadcast (when {@code com.nwd.setting.service} is
+     * installed), then root {@code svc power reboot}, root {@code reboot}, and
+     * {@link PowerManager#reboot(String)}. If the unit is still running after all attempts,
+     * {@code onFailed} runs on the main thread.
      */
     static void rebootHeadUnit(Context c, Runnable onFailed) {
-        Context app = c.getApplicationContext();
-        Thread t = new Thread(() -> {
-            if (root("svc power reboot", 6)) sleep(4000);
-            if (root("reboot", 6)) sleep(4000);
-            try {
-                PowerManager pm = app.getSystemService(PowerManager.class);
-                if (pm != null) pm.reboot(null);
-                sleep(4000);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "PowerManager.reboot failed: " + e);
-            }
-            // Still here: nothing worked.
+        if (c == null) {
             if (onFailed != null) MAIN.post(onFailed);
+            return;
+        }
+        if (!REBOOT_IN_FLIGHT.compareAndSet(false, true)) {
+            return;
+        }
+        Context app = c.getApplicationContext();
+        if (app == null) app = c;
+        final Context target = app;
+        Thread t = new Thread(() -> {
+            try {
+                if (isVendorSettingServiceInstalled(target)) {
+                    try {
+                        target.sendBroadcast(buildMcuRebootIntent());
+                        Log.i(TAG, "Sent vendor MCU reboot broadcast");
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "Vendor MCU reboot broadcast failed: " + e);
+                    }
+                    sleep(5000);
+                }
+                if (root("svc power reboot", 6)) sleep(4000);
+                if (root("reboot", 6)) sleep(4000);
+                try {
+                    PowerManager pm = target.getSystemService(PowerManager.class);
+                    if (pm != null) pm.reboot(null);
+                    sleep(4000);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "PowerManager.reboot failed: " + e);
+                }
+                // Still here: nothing worked.
+                if (onFailed != null) MAIN.post(onFailed);
+            } finally {
+                REBOOT_IN_FLIGHT.set(false);
+            }
         }, "reboot-unit");
         t.setDaemon(true);
         t.start();

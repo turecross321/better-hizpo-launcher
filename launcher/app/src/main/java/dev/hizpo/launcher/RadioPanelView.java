@@ -49,6 +49,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         void setRds(boolean on);
         void seek(boolean up);
         void search(boolean up);
+        void skipChannel(boolean up, boolean favoritesOnly);
         void tune(int freq, int band, int presetIndex);
         void savePreset(int index);
         void togglePlay();
@@ -258,11 +259,11 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
         playPause.setOnClickListener(v -> actions.togglePlay());
         seekDown.setOnClickListener(v -> {
             userAction();
-            actions.seek(false);
+            actions.skipChannel(false, filterFav);
         });
         seekUp.setOnClickListener(v -> {
             userAction();
-            actions.seek(true);
+            actions.skipChannel(true, filterFav);
         });
 
         // Right card: full-width All | Favorites segment, scan banner, clipped station list, empty state
@@ -770,7 +771,7 @@ final class RadioPanelView extends FrameLayout implements Theme.Themed {
             int d = isAm(state.band, state.freq) ? AM_STEP : FM_STEP;
             actions.tune(state.freq + (up ? d : -d), state.band, -1);
         } else {
-            actions.search(up);
+            actions.seek(up);
         }
     }
 

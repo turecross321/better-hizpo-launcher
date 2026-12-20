@@ -19,7 +19,9 @@ import android.util.Log;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -68,7 +70,9 @@ public class RadioController {
 
     private static final int TX_SET_FREQ = 1;
     private static final int TX_GET_FREQ = 2;
+    /** Fine frequency step (+/-0.05 MHz FM via AWRadioManager.seek -> computeIncrease/DecreaseStation). */
     private static final int TX_SEEK = 3;
+    /** Hardware station auto-seek (AWRadioManager.search -> stops on next strong signal). */
     private static final int TX_SEARCH = 4;
     private static final int TX_CHANGE_BAND = 5;
     private static final int TX_AMS = 6;
@@ -186,12 +190,17 @@ public class RadioController {
 
     /**
      * Pure-Java RDS PS settle and confirmation tracker.
-     * Clears any pre-tune stale PS on band/frequency change and records {@code tuneAtMs}; then
-     * accepts and persists a valid PS name once settled ({@link #SETTLE_MS} post-tune) or earlier
-     * if two identical valid reads arrive.
+     * Clears any pre-tune stale PS on band/frequency change and requires per-candidate dwell
+     * ({@link #BRAND_HOLD_MS} for known clean brands, {@link #CANDIDATE_HOLD_MS} for unknown names)
+     * or repeated identical reads, while letting known clean brands rescue and lock scrolling Dynamic PS.
      */
     static final class PsLearner {
-        static final long SETTLE_MS = 550L;
+        static final long BRAND_HOLD_MS = 850L;
+        static final long CANDIDATE_HOLD_MS = 1800L;
+        static final long SETTLE_MS = BRAND_HOLD_MS;
+        private static final int MAX_CYCLE_KEYS = 24;
+        private static final int DYNAMIC_ANCHOR_MIN_CYCLES = 3;
+        private static final int DYNAMIC_ANCHOR_LEAD = 2;
 
         static final class Result {
             final boolean tuned;
@@ -208,6 +217,7 @@ public class RadioController {
         private int band;
         private int freq;
         private String ps = "";
+        private boolean psIsKnownBrand;
         private String pendingPs = "";
         private int pendingCount;
         private int churnCount;
@@ -217,26 +227,40 @@ public class RadioController {
         private String lastLearnedPs = "";
         private int lastLearnedBand;
         private int lastLearnedFreq;
+        private String lastSeenKey = "";
+        private final Map<String, Integer> cycleCounts = new HashMap<>();
 
         void init(int newBand, int newFreq, String rawPs, long nowMs) {
             band = newBand;
             freq = newFreq;
-            String valid = RadioStationStore.cleanRdsName(cleanText(rawPs), newFreq);
-            ps = valid;
+            ps = "";
+            psIsKnownBrand = false;
             pendingPs = "";
             pendingCount = 0;
             churnCount = 0;
             dynamicPsLocked = false;
-            tuneAtMs = nowMs - SETTLE_MS;
+            tuneAtMs = nowMs;
             pendingSinceMs = nowMs;
+            lastLearnedPs = "";
+            lastLearnedBand = newBand;
+            lastLearnedFreq = newFreq;
+            lastSeenKey = "";
+            cycleCounts.clear();
+            String valid = RadioStationStore.cleanRdsName(cleanText(rawPs), newFreq);
             if (!valid.isEmpty()) {
-                lastLearnedPs = valid;
-                lastLearnedBand = newBand;
-                lastLearnedFreq = newFreq;
-            } else {
-                lastLearnedPs = "";
-                lastLearnedBand = newBand;
-                lastLearnedFreq = newFreq;
+                String key = RadioStationStore.channelKey(valid);
+                if (!key.isEmpty()) {
+                    lastSeenKey = key;
+                    cycleCounts.put(key, 1);
+                }
+                if (RadioLogoCatalog.isKnownCleanBrand(valid)) {
+                    ps = valid;
+                    psIsKnownBrand = true;
+                    lastLearnedPs = valid;
+                } else {
+                    pendingPs = valid;
+                    pendingCount = 1;
+                }
             }
         }
 
@@ -246,6 +270,7 @@ public class RadioController {
                 band = newBand;
                 freq = newFreq;
                 ps = "";
+                psIsKnownBrand = false;
                 pendingPs = "";
                 pendingCount = 0;
                 churnCount = 0;
@@ -255,23 +280,51 @@ public class RadioController {
                 lastLearnedPs = "";
                 lastLearnedBand = newBand;
                 lastLearnedFreq = newFreq;
+                lastSeenKey = "";
+                cycleCounts.clear();
                 return new Result(true, true, "");
             }
-            if (dynamicPsLocked) {
-                return new Result(false, false, "");
-            }
-            String clean = cleanText(rawPs);
-            if (clean.isEmpty()) {
-                pendingPs = "";
-                pendingCount = 0;
-                pendingSinceMs = nowMs;
-                return new Result(false, false, "");
-            }
-            String valid = RadioStationStore.cleanRdsName(clean, newFreq);
+            String valid = RadioStationStore.cleanRdsName(cleanText(rawPs), newFreq);
             if (valid.isEmpty()) {
-                pendingPs = "";
-                pendingCount = 0;
-                pendingSinceMs = nowMs;
+                if (!(dynamicPsLocked && RadioLogoCatalog.isKnownCleanBrand(pendingPs))) {
+                    pendingPs = "";
+                    pendingCount = 0;
+                    pendingSinceMs = nowMs;
+                }
+                return new Result(false, false, "");
+            }
+            String key = RadioStationStore.channelKey(valid);
+            if (!key.isEmpty() && !key.equals(lastSeenKey)) {
+                lastSeenKey = key;
+                if (cycleCounts.containsKey(key) || cycleCounts.size() < MAX_CYCLE_KEYS) {
+                    cycleCounts.put(key, cycleCounts.getOrDefault(key, 0) + 1);
+                }
+            }
+            boolean candidateIsBrand = RadioLogoCatalog.isKnownCleanBrand(valid);
+            if (psIsKnownBrand) {
+                if (valid.equals(ps)) {
+                    pendingPs = "";
+                    pendingCount = 0;
+                    return new Result(false, false, "");
+                }
+                boolean brandRefinement = candidateIsBrand
+                        && RadioStationStore.channelKey(valid).contains(RadioStationStore.channelKey(ps))
+                        && valid.length() > ps.length();
+                if (!brandRefinement) {
+                    pendingPs = "";
+                    pendingCount = 0;
+                    dynamicPsLocked = true;
+                    return new Result(false, false, "");
+                }
+            }
+            if (dynamicPsLocked && !candidateIsBrand) {
+                if (ps.isEmpty() && isDynamicAnchorWinner(key)) {
+                    ps = valid;
+                    psIsKnownBrand = false;
+                    pendingPs = "";
+                    pendingCount = 0;
+                    return new Result(false, true, shouldLearn(newBand, newFreq, valid) ? valid : "");
+                }
                 return new Result(false, false, "");
             }
             if (valid.equals(ps)) {
@@ -283,33 +336,45 @@ public class RadioController {
             if (valid.equals(pendingPs)) {
                 pendingCount++;
             } else {
-                if (!hadStableName && !pendingPs.isEmpty()) {
-                    churnCount++;
-                    if (churnCount >= 2) {
-                        // Station is scrolling dynamic PS fragments (A -> B -> C) without stabilizing: lock out learning.
-                        dynamicPsLocked = true;
-                        pendingPs = "";
-                        pendingCount = 0;
-                        return new Result(false, false, "");
+                if (hadStableName || !pendingPs.isEmpty()) {
+                    if (!candidateIsBrand) {
+                        churnCount++;
+                        if ((hadStableName && churnCount >= 2) || (!hadStableName && churnCount >= 3)) {
+                            // Station is scrolling non-brand dynamic PS fragments: lock out unknown fragments,
+                            // while still allowing a known clean brand to rescue and lock later.
+                            dynamicPsLocked = true;
+                            pendingPs = "";
+                            pendingCount = 0;
+                            return new Result(false, false, "");
+                        }
                     }
                 }
                 pendingPs = valid;
                 pendingCount = 1;
                 pendingSinceMs = nowMs;
             }
-            boolean settled = (nowMs - tuneAtMs) >= SETTLE_MS;
-            boolean confirmed = hadStableName
-                    ? pendingCount >= 3
-                    : (churnCount == 0 ? (settled || pendingCount >= 2) : pendingCount >= 2);
-            if (confirmed) {
-                if (hadStableName) {
-                    // Station changed its PS after already locking a name (Dynamic PS): lock the original name.
+            boolean confirmed = false;
+            if (candidateIsBrand) {
+                confirmed = pendingCount >= 2;
+            } else if (!hadStableName) {
+                confirmed = pendingCount >= 3;
+            } else {
+                boolean isRefinement = RadioStationStore.channelKey(valid).contains(RadioStationStore.channelKey(ps))
+                        && valid.length() > ps.length();
+                if (isRefinement) {
+                    confirmed = pendingCount >= 2;
+                } else if (pendingCount >= 2) {
+                    // Station changed its PS after already locking a non-brand name (Dynamic PS): lock the original name.
                     dynamicPsLocked = true;
                     pendingPs = "";
                     pendingCount = 0;
                     return new Result(false, false, "");
                 }
+            }
+            if (confirmed) {
                 ps = valid;
+                psIsKnownBrand = candidateIsBrand;
+                if (candidateIsBrand) dynamicPsLocked = true;
                 pendingPs = "";
                 pendingCount = 0;
                 String toLearn = shouldLearn(newBand, newFreq, valid) ? valid : "";
@@ -318,26 +383,49 @@ public class RadioController {
             return new Result(false, false, "");
         }
 
+        private long requiredHoldMs(boolean candidateIsBrand) {
+            if (candidateIsBrand) return BRAND_HOLD_MS;
+            return churnCount == 0 ? CANDIDATE_HOLD_MS : CANDIDATE_HOLD_MS + 700L;
+        }
+
         Result tick(long nowMs) {
-            long readyAt = churnCount == 0 ? (tuneAtMs + SETTLE_MS) : Math.max(tuneAtMs + SETTLE_MS, pendingSinceMs + SETTLE_MS);
-            if (dynamicPsLocked || pendingPs.isEmpty() || nowMs < readyAt) {
+            if (pendingPs.isEmpty()) {
+                return new Result(false, false, "");
+            }
+            boolean candidateIsBrand = RadioLogoCatalog.isKnownCleanBrand(pendingPs);
+            if (dynamicPsLocked && !candidateIsBrand) {
+                return new Result(false, false, "");
+            }
+            long readyAt = pendingSinceMs + requiredHoldMs(candidateIsBrand);
+            if (nowMs < readyAt) {
                 return new Result(false, false, "");
             }
             String valid = pendingPs;
             pendingPs = "";
             pendingCount = 0;
-            if (!ps.isEmpty()) {
+            if (psIsKnownBrand && !(candidateIsBrand
+                    && RadioStationStore.channelKey(valid).contains(RadioStationStore.channelKey(ps))
+                    && valid.length() > ps.length())) {
+                return new Result(false, false, "");
+            }
+            if (!ps.isEmpty() && !candidateIsBrand
+                    && !(RadioStationStore.channelKey(valid).contains(RadioStationStore.channelKey(ps))
+                    && valid.length() > ps.length())) {
                 dynamicPsLocked = true;
                 return new Result(false, false, "");
             }
             ps = valid;
+            psIsKnownBrand = candidateIsBrand;
+            if (candidateIsBrand) dynamicPsLocked = true;
             String toLearn = shouldLearn(band, freq, valid) ? valid : "";
             return new Result(false, true, toLearn);
         }
 
         long pendingDelayMs(long nowMs) {
-            if (pendingPs.isEmpty() || dynamicPsLocked) return 0L;
-            long readyAt = churnCount == 0 ? (tuneAtMs + SETTLE_MS) : Math.max(tuneAtMs + SETTLE_MS, pendingSinceMs + SETTLE_MS);
+            if (pendingPs.isEmpty()) return 0L;
+            boolean candidateIsBrand = RadioLogoCatalog.isKnownCleanBrand(pendingPs);
+            if (dynamicPsLocked && !candidateIsBrand) return 0L;
+            long readyAt = pendingSinceMs + requiredHoldMs(candidateIsBrand);
             return Math.max(1L, readyAt - nowMs);
         }
 
@@ -346,6 +434,24 @@ public class RadioController {
         String ps() { return ps; }
         String pendingPs() { return pendingPs; }
         boolean isDynamicPsLocked() { return dynamicPsLocked; }
+
+        /**
+         * True when a recurring anchor word in a scrolling Dynamic PS sequence clearly outpaces all
+         * transient fragments across distinct appearance cycles.
+         */
+        private boolean isDynamicAnchorWinner(String key) {
+            if (key == null || key.isEmpty()) return false;
+            int count = cycleCounts.getOrDefault(key, 0);
+            if (count < DYNAMIC_ANCHOR_MIN_CYCLES) return false;
+            int secondBest = 0;
+            for (Map.Entry<String, Integer> entry : cycleCounts.entrySet()) {
+                if (!key.equals(entry.getKey())) {
+                    int c = entry.getValue();
+                    if (c > secondBest) secondBest = c;
+                }
+            }
+            return count >= secondBest + DYNAMIC_ANCHOR_LEAD;
+        }
 
         private boolean shouldLearn(int b, int f, String valid) {
             if (f <= 0 || valid.isEmpty()) return false;
@@ -732,8 +838,13 @@ public class RadioController {
     private ScheduledFuture<?> tuneVerifyFuture;
     private ScheduledFuture<?> delayedCmdFuture;
 
+    private static final long SKIP_CHAIN_WINDOW_MS = 1200L;
+
     private int freq;
     private int band;
+    private int pendingSkipFreq;
+    private boolean pendingSkipAm;
+    private long pendingSkipUntilMs;
     private String ps = "";
     private String pendingPs = "";
     private String rt = "";
@@ -1086,8 +1197,11 @@ public class RadioController {
         String liveValid = RadioStationStore.cleanRdsName(ps, freq);
         if (liveValid.isEmpty()) return stored;
         if (!stored.isEmpty() && !liveValid.equals(stored)) {
+            boolean storedBrand = RadioLogoCatalog.isKnownCleanBrand(stored);
+            boolean liveBrand = RadioLogoCatalog.isKnownCleanBrand(liveValid);
+            if (storedBrand && !liveBrand) return stored;
+            if (liveBrand && !storedBrand) return liveValid;
             if (psLearner.isDynamicPsLocked()) return stored;
-            if (RadioLogoCatalog.match(stored) != null && RadioLogoCatalog.match(liveValid) == null) return stored;
             String storedKey = RadioStationStore.channelKey(stored);
             String liveKey = RadioStationStore.channelKey(liveValid);
             if (!liveKey.isEmpty() && storedKey.contains(liveKey) && liveValid.length() < stored.length()) {
@@ -1202,9 +1316,16 @@ public class RadioController {
     }
 
     public void tune(int freq, int band, int presetIndex) {
+        tuneInternal(freq, band, presetIndex, true);
+    }
+
+    private void tuneInternal(int freq, int band, int presetIndex, boolean clearSkipChain) {
         boolean activatedNow = ensureActiveAudio();
         long gen;
         synchronized (lock) {
+            if (clearSkipChain) {
+                pendingSkipUntilMs = 0L;
+            }
             gen = connTracker.nextTuneGeneration();
             cancelFuture(tuneVerifyFuture);
             tuneVerifyFuture = null;
@@ -1232,11 +1353,62 @@ public class RadioController {
         }
     }
 
+    /** Jumps to the next distinct channel at its best quality, or falls back to hardware auto-seek. */
+    public void skipChannel(boolean up) {
+        skipChannel(up, false);
+    }
+
+    /** Jumps to the next distinct channel at its best quality, optionally restricted to favorites. */
+    public void skipChannel(boolean up, boolean favoritesOnly) {
+        int curBand;
+        int baseFreq;
+        int curFreq;
+        String curPs;
+        boolean am;
+        boolean usePending = false;
+        int pendFreq = 0;
+        synchronized (lock) {
+            curBand = band;
+            baseFreq = freq;
+            curFreq = freq;
+            curPs = displayPs();
+            am = RadioStationStore.isAm(curBand, curFreq);
+            long now = nowMs();
+            if (now < pendingSkipUntilMs && pendingSkipFreq > 0 && pendingSkipAm == am) {
+                usePending = true;
+                pendFreq = pendingSkipFreq;
+            }
+        }
+        RadioStationStore stationStore = getOrLoadStore();
+        if (usePending) {
+            curFreq = pendFreq;
+            curPs = stationStore.nameFor(am, curFreq);
+        }
+        RadioStationStore.Station target = stationStore.nextDistinctStation(am, curFreq, curPs, up, favoritesOnly);
+        if (target != null) {
+            int targetBand = (baseFreq > 0 && RadioStationStore.isAm(curBand, baseFreq) == target.am())
+                    ? curBand : target.band;
+            synchronized (lock) {
+                pendingSkipFreq = target.freq;
+                pendingSkipAm = target.am();
+                pendingSkipUntilMs = nowMs() + SKIP_CHAIN_WINDOW_MS;
+            }
+            tuneInternal(target.freq, targetBand, -1, false);
+        } else {
+            synchronized (lock) {
+                pendingSkipUntilMs = 0L;
+            }
+            search(up);
+        }
+    }
+
+    /** Fine frequency step (+/-0.05 MHz FM) via {@link #TX_SEEK}. */
     public void seek(boolean up) {
         dispatchNavigationAfterActivate(ConnectionTracker.PendingAction.flagAction(
                 ConnectionTracker.ActionKind.SEEK, up, nowMs()));
     }
 
+    /** Hardware station auto-seek via {@link #TX_SEARCH}. */
     public void search(boolean up) {
         dispatchNavigationAfterActivate(ConnectionTracker.PendingAction.flagAction(
                 ConnectionTracker.ActionKind.SEARCH, up, nowMs()));
@@ -1285,6 +1457,7 @@ public class RadioController {
         boolean activatedNow = ensureActiveAudio();
         long gen;
         synchronized (lock) {
+            pendingSkipUntilMs = 0L;
             gen = connTracker.nextTuneGeneration();
             cancelFuture(tuneVerifyFuture);
             tuneVerifyFuture = null;
@@ -1426,6 +1599,7 @@ public class RadioController {
     public void pauseAudio() {
         paused = true;
         synchronized (lock) {
+            pendingSkipUntilMs = 0L;
             activationGeneration++;
             connTracker.nextTuneGeneration();
             cancelFuture(activateVerifyEarlyFuture); activateVerifyEarlyFuture = null;
@@ -1834,19 +2008,24 @@ public class RadioController {
                 if (f > 0) {
                     long now = nowMs();
                     String initialLearn;
+                    long pendingDelay;
                     synchronized (lock) {
                         psLearner.init(b, f, rawPs, now);
                         band = psLearner.band();
                         freq = psLearner.freq();
                         ps = psLearner.ps();
-                        pendingPs = "";
+                        pendingPs = psLearner.pendingPs();
                         initialLearn = ps;
+                        pendingDelay = psLearner.pendingDelayMs(now);
                     }
+                    if (pendingDelay > 0L) scheduleSettle(pendingDelay);
+                    else cancelSettle();
                     if (!initialLearn.isEmpty()) {
                         boolean am = RadioStationStore.isAm(b, f);
                         RadioStationStore s = getOrLoadStore();
                         String existing = s.nameFor(am, f);
-                        if (existing.isEmpty() || RadioStationStore.channelKey(initialLearn).contains(RadioStationStore.channelKey(existing))) {
+                        if (existing.isEmpty() || !RadioLogoCatalog.isKnownCleanBrand(existing)
+                                || RadioStationStore.channelKey(initialLearn).contains(RadioStationStore.channelKey(existing))) {
                             s.learn(am, f, b, initialLearn);
                         }
                     }
@@ -1938,6 +2117,9 @@ public class RadioController {
         PsLearner.Result res;
         long pendingDelay;
         synchronized (lock) {
+            if (newFreq == pendingSkipFreq) {
+                pendingSkipUntilMs = 0L;
+            }
             res = psLearner.onFreqAndPs(newBand, newFreq, rawPs, now);
             band = psLearner.band();
             freq = psLearner.freq();

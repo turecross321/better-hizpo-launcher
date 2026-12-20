@@ -81,16 +81,37 @@ public class RadioStationStoreTest {
         // FM1, then FM2 with one of the same stations, then FM3, with empty slots (freq 0) among them
         s.mergePresets(Arrays.asList(preset(9850, 0, "NRJ"), preset(0, 0, ""), preset(10110, 0, "")), 10L);
         s.mergePresets(Arrays.asList(preset(9850, 1, "NRJ"), preset(8800, 1, "YLE X")), 20L);
-        s.mergePresets(Arrays.asList(preset(10110, 2, "RADIO 1"), preset(8800, 2, "98.5")), 30L);
+        s.mergePresets(Arrays.asList(preset(10110, 2, "RIX FM"), preset(8800, 2, "98.5")), 30L);
         List<RadioStationStore.Station> fm = s.list(false, false);
         assertArrayEquals(new int[]{8800, 9850, 10110}, freqs(fm));
         assertEquals("YLE X", s.nameFor(false, 8800)); // not overwritten by the junk
         assertEquals("NRJ", s.nameFor(false, 9850));
-        assertEquals("RADIO 1", s.nameFor(false, 10110)); // named by a later bank
+        assertEquals("RIX FM", s.nameFor(false, 10110)); // known brand named by a later bank
         assertEquals(3, s.count(false));
         assertEquals(0, s.count(true));
         // nothing was heard yet: presets alone do not stamp the time
         assertEquals(0L, s.find(false, 9850).lastHeardMs);
+    }
+
+    @Test public void mergePresetsRejectsUnverifiedNonBrandBuffers() {
+        RadioStationStore s = new RadioStationStore();
+        s.mergePresets(Arrays.asList(
+                preset(8800, 0, "   SJ   "),
+                preset(9270, 0, "P1 S,5-"),
+                preset(10550, 0, " RIX FM ")
+        ), 100L);
+        assertEquals(3, s.count(false));
+        assertEquals("", s.nameFor(false, 8800));
+        assertEquals("", s.nameFor(false, 9270));
+        assertEquals("RIX FM", s.nameFor(false, 10550));
+
+        // Known brand heard live upgrades an earlier non-brand name, and non-brand never overwrites a known brand
+        assertTrue(s.learn(false, 8800, 0, "SJ", 200L));
+        assertEquals("SJ", s.nameFor(false, 8800));
+        assertTrue(s.learn(false, 8800, 0, "NRJ", 300L));
+        assertEquals("NRJ", s.nameFor(false, 8800));
+        assertFalse(s.learn(false, 8800, 0, "Mer", 400L));
+        assertEquals("NRJ", s.nameFor(false, 8800));
     }
 
     @Test public void fmAndAmAreSeparate() {
@@ -318,41 +339,46 @@ public class RadioStationStoreTest {
         assertEquals("", learner.pendingPs());
         assertEquals("", r0.learnedName);
 
-        // Single callback before settle is buffered, not yet accepted
+        // Single callback before BRAND_HOLD_MS is buffered, not yet accepted
         RadioController.PsLearner.Result r1 = learner.onFreqAndPs(0, 9980, "P3 SR", 1200L);
         assertFalse(r1.psChanged);
         assertEquals("", r1.learnedName);
         assertEquals("", learner.ps());
         assertEquals("P3 SR", learner.pendingPs());
-        assertEquals(350L, learner.pendingDelayMs(1200L));
+        assertEquals(RadioController.PsLearner.BRAND_HOLD_MS, learner.pendingDelayMs(1200L));
 
-        // Still before settle
-        RadioController.PsLearner.Result rBefore = learner.tick(1549L);
+        // Still before BRAND_HOLD_MS
+        RadioController.PsLearner.Result rBefore = learner.tick(1200L + RadioController.PsLearner.BRAND_HOLD_MS - 1L);
         assertFalse(rBefore.psChanged);
         assertEquals("", rBefore.learnedName);
 
-        // Once 550 ms post-tune elapses, tick promotes the buffered single-callback PS
-        RadioController.PsLearner.Result rSettle = learner.tick(1550L);
+        // Once BRAND_HOLD_MS elapses for this candidate, tick promotes the buffered known brand
+        RadioController.PsLearner.Result rSettle = learner.tick(1200L + RadioController.PsLearner.BRAND_HOLD_MS);
         assertTrue(rSettle.psChanged);
         assertEquals("P3 SR", rSettle.learnedName);
         assertEquals("P3 SR", learner.ps());
         assertEquals("", learner.pendingPs());
-        assertEquals(0L, learner.pendingDelayMs(1550L));
+        assertEquals(0L, learner.pendingDelayMs(1200L + RadioController.PsLearner.BRAND_HOLD_MS));
 
         // Tuning to 101.1 MHz rejects stale "P3 SR" on the tune transition
-        RadioController.PsLearner.Result rTune2 = learner.onFreqAndPs(0, 10110, "P3 SR", 2000L);
+        RadioController.PsLearner.Result rTune2 = learner.onFreqAndPs(0, 10110, "P3 SR", 2500L);
         assertTrue(rTune2.tuned);
         assertEquals("", learner.ps());
         assertEquals("", rTune2.learnedName);
 
-        // Single callback after settle learns immediately with Nordic characters intact
-        RadioController.PsLearner.Result r2 = learner.onFreqAndPs(0, 10110, "Sveriges P4 Östergötland", 2600L);
-        assertTrue(r2.psChanged);
-        assertEquals("Sveriges P4 Östergötland", r2.learnedName);
+        // Single unknown-brand callback even well after tuneAtMs must hold for CANDIDATE_HOLD_MS (no instant 1-read confirm)
+        RadioController.PsLearner.Result r2 = learner.onFreqAndPs(0, 10110, "Sveriges P4 Östergötland", 4500L);
+        assertFalse(r2.psChanged);
+        assertEquals("", r2.learnedName);
+        assertEquals("", learner.ps());
+        assertEquals(RadioController.PsLearner.CANDIDATE_HOLD_MS, learner.pendingDelayMs(4500L));
+        RadioController.PsLearner.Result r2Tick = learner.tick(4500L + RadioController.PsLearner.CANDIDATE_HOLD_MS);
+        assertTrue(r2Tick.psChanged);
+        assertEquals("Sveriges P4 Östergötland", r2Tick.learnedName);
         assertEquals("Sveriges P4 Östergötland", learner.ps());
 
         // Duplicate callback for already-learned PS does not re-trigger
-        RadioController.PsLearner.Result rDup = learner.onFreqAndPs(0, 10110, "Sveriges P4 Östergötland", 3000L);
+        RadioController.PsLearner.Result rDup = learner.onFreqAndPs(0, 10110, "Sveriges P4 Östergötland", 7000L);
         assertFalse(rDup.psChanged);
         assertEquals("", rDup.learnedName);
     }
@@ -534,6 +560,18 @@ public class RadioStationStoreTest {
         assertNotNull(s.find(false, 10300));
     }
 
+    @Test public void deduplicateCollapsesAdjacentFmBleedWithGarbledRdsSuffix() {
+        List<RadioStationStore.Station> input = Arrays.asList(
+                new RadioStationStore.Station(8800, RadioStationStore.BAND_FM, "NRJ h", false, 100L, 2),
+                new RadioStationStore.Station(8810, RadioStationStore.BAND_FM, "NRJ", true, 90L, 2),
+                new RadioStationStore.Station(9850, RadioStationStore.BAND_FM, "NRJ SE", false, 100L, 2)
+        );
+        List<RadioStationStore.Station> out = RadioStationStore.deduplicateByQuality(input);
+        assertArrayEquals(new int[]{8810, 9850}, freqs(out));
+        assertEquals("NRJ", out.get(0).name);
+        assertTrue(out.get(0).favorite);
+    }
+
     private static void assertArrayEquals(int[] expected, int[] actual) {
         org.junit.Assert.assertArrayEquals(expected, actual);
     }
@@ -551,6 +589,13 @@ public class RadioStationStoreTest {
         assertEquals("", RadioStationStore.cleanRdsName("www.nrj.se", 9850));
         assertEquals("", RadioStationStore.cleanRdsName("AAAA", 9850));
         assertEquals("", RadioStationStore.cleanRdsName("NOW: HIT", 9850));
+        assertEquals("", RadioStationStore.cleanRdsName("NRJ h", 8800));
+        assertEquals("", RadioStationStore.cleanRdsName("h NRJ", 8800));
+        assertEquals("", RadioStationStore.cleanRdsName("P1 S,5-", 9270));
+        assertEquals("", RadioStationStore.cleanRdsName("P1 S,5", 9270));
+        assertEquals("", RadioStationStore.cleanRdsName("Mer.", 10430));
+        assertEquals("", RadioStationStore.cleanRdsName("Mer.a", 10430));
+        assertEquals("", RadioStationStore.cleanRdsName("-91,5-", 9150));
 
         // Valid edge characters such as trailing '+' remain accepted
         assertEquals("NRK P1+", RadioStationStore.cleanRdsName("NRK P1+", 9150));
@@ -577,23 +622,207 @@ public class RadioStationStoreTest {
         RadioController.PsLearner learner = new RadioController.PsLearner();
         learner.onFreqAndPs(0, 10430, "", 1000L);
 
-        // First fragment arrives before settle
+        // First fragment arrives before dwell
         RadioController.PsLearner.Result r1 = learner.onFreqAndPs(0, 10430, "DU LYSSN", 1200L);
         assertFalse(r1.psChanged);
         assertEquals("DU LYSSN", learner.pendingPs());
 
-        // Different fragment arrives -> churnCount=1, debounce resets pendingSinceMs to 1400L
+        // Different fragments arrive -> churnCount increments and debounce resets
         RadioController.PsLearner.Result r2 = learner.onFreqAndPs(0, 10430, "LYSSNAR", 1400L);
         assertFalse(r2.psChanged);
         assertEquals("LYSSNAR", learner.pendingPs());
-        assertFalse(learner.tick(1550L).psChanged); // must not promote prematurely at tuneAtMs + 550
+        assertFalse(learner.tick(1550L).psChanged);
 
-        // Third distinct fragment -> scrolling dynamic PS detected and locked out
-        RadioController.PsLearner.Result r3 = learner.onFreqAndPs(0, 10430, "MIX MEGA", 1600L);
+        RadioController.PsLearner.Result r3 = learner.onFreqAndPs(0, 10430, "SPELAR", 1600L);
         assertFalse(r3.psChanged);
+        assertEquals("SPELAR", learner.pendingPs());
+
+        // Fourth distinct non-brand fragment -> scrolling dynamic PS locked out
+        RadioController.PsLearner.Result r4 = learner.onFreqAndPs(0, 10430, "NU HITS", 1800L);
+        assertFalse(r4.psChanged);
         assertTrue(learner.isDynamicPsLocked());
         assertEquals("", learner.ps());
-        assertEquals("", r3.learnedName);
-        assertFalse(learner.onFreqAndPs(0, 10430, "MIX MEGA", 1800L).psChanged);
+        assertEquals("", r4.learnedName);
+        assertFalse(learner.onFreqAndPs(0, 10430, "NU HITS", 2000L).psChanged);
+    }
+
+    @Test public void cleanRdsNameSupportsInternationalAbbreviationsAndBlocksInternationalDomains() {
+        assertEquals("R.SH", RadioStationStore.cleanRdsName("R.SH", 10240));
+        assertEquals("R.SA", RadioStationStore.cleanRdsName("R.SA", 9760));
+        assertEquals("R.M.C", RadioStationStore.cleanRdsName("R.M.C", 9880));
+        assertEquals("R.N.E", RadioStationStore.cleanRdsName("R.N.E", 9510));
+        assertEquals("BBC R.1", RadioStationStore.cleanRdsName("BBC R.1", 9770));
+        assertEquals("BBC R1", RadioStationStore.cleanRdsName("BBC R1", 9770));
+        assertEquals("WDR 2", RadioStationStore.cleanRdsName("WDR 2", 9920));
+        assertEquals("EUROPE 1", RadioStationStore.cleanRdsName("EUROPE 1", 10470));
+        assertEquals("KISS.FM", RadioStationStore.cleanRdsName("KISS.FM", 10000));
+        assertEquals("St.FM", RadioStationStore.cleanRdsName("St.FM", 9430));
+        assertEquals("N-JOY", RadioStationStore.cleanRdsName("N-JOY", 9420));
+        assertEquals("LOS40", RadioStationStore.cleanRdsName("LOS40", 9390));
+        assertEquals("Å 98,5", RadioStationStore.cleanRdsName("Å 98,5", 9850));
+
+        assertEquals("", RadioStationStore.cleanRdsName("Mer.", 10430));
+        assertEquals("", RadioStationStore.cleanRdsName("Mer.a", 10430));
+        assertEquals("", RadioStationStore.cleanRdsName("foo.bar", 10430));
+        assertEquals("", RadioStationStore.cleanRdsName("A . B", 10430));
+        assertEquals("", RadioStationStore.cleanRdsName("P1 S,5", 9270));
+        assertEquals("", RadioStationStore.cleanRdsName("P1 S,5-", 9270));
+        assertEquals("", RadioStationStore.cleanRdsName("-91,5-", 9150));
+        assertEquals("", RadioStationStore.cleanRdsName("NRJ h", 8800));
+        assertEquals("", RadioStationStore.cleanRdsName("BBC r", 9770));
+        assertEquals("", RadioStationStore.cleanRdsName("radio.de", 10000));
+        assertEquals("", RadioStationStore.cleanRdsName("RADIO.DE", 10000));
+        assertEquals("", RadioStationStore.cleanRdsName("bbc.co.uk", 9770));
+        assertEquals("", RadioStationStore.cleanRdsName("radio.uk", 9770));
+        assertEquals("", RadioStationStore.cleanRdsName("radio.fr", 10470));
+    }
+
+    @Test public void nextDistinctStationJumpsFromWeakerDuplicateToBestCopyOfNextChannel() {
+        RadioStationStore s = new RadioStationStore();
+        // NRJ on 88.0 (q=3), 88.1 (q=4, best), 88.25 (q=1, weak)
+        s.learn(false, 8800, 0, "NRJ", 10L);
+        s.recordQuality(false, 8800, 3);
+        s.learn(false, 8810, 0, "NRJ", 20L);
+        s.recordQuality(false, 8810, 4);
+        s.learn(false, 8825, 0, "NRJ", 30L);
+        s.recordQuality(false, 8825, 1);
+
+        // RIX FM on 91.0 (q=4, best) and 95.5 (q=2)
+        s.learn(false, 9100, 0, "RIX FM", 40L);
+        s.recordQuality(false, 9100, 4);
+        s.learn(false, 9550, 0, "RIX FM", 50L);
+        s.recordQuality(false, 9550, 2);
+
+        // Skipping up from weak NRJ 88.25 jumps straight to best RIX FM (91.0), never 88.0 or 88.1
+        RadioStationStore.Station nextUp = s.nextDistinctStation(false, 8825, "NRJ", true, false);
+        assertNotNull(nextUp);
+        assertEquals(9100, nextUp.freq);
+        assertEquals("RIX FM", nextUp.name);
+
+        // Skipping down from weak NRJ 88.25 wraps to best RIX FM (91.0), never 95.5 or another NRJ
+        RadioStationStore.Station nextDown = s.nextDistinctStation(false, 8825, "NRJ", false, false);
+        assertNotNull(nextDown);
+        assertEquals(9100, nextDown.freq);
+        assertEquals("RIX FM", nextDown.name);
+    }
+
+    @Test public void nextDistinctStationVisitsEachChannelOnceAtBestQualityAndWrapsBothWays() {
+        List<RadioStationStore.Station> raw = Arrays.asList(
+                // NRJ x5 (best: 88.1 q=4)
+                new RadioStationStore.Station(8800, RadioStationStore.BAND_FM, "NRJ", false, 10L, 2),
+                new RadioStationStore.Station(8810, RadioStationStore.BAND_FM, "NRJ", false, 20L, 4),
+                new RadioStationStore.Station(8820, RadioStationStore.BAND_FM, "NRJ", false, 30L, 1),
+                new RadioStationStore.Station(9850, RadioStationStore.BAND_FM, "NRJ", false, 40L, 3),
+                new RadioStationStore.Station(10550, RadioStationStore.BAND_FM, "NRJ", false, 50L, 2),
+                // RIX FM x2 (best: 91.2 q=4)
+                new RadioStationStore.Station(9100, RadioStationStore.BAND_FM, "RIX FM", false, 10L, 2),
+                new RadioStationStore.Station(9120, RadioStationStore.BAND_FM, "RIX FM", false, 20L, 4),
+                // P1 SR x5 (best: 93.8 q=4)
+                new RadioStationStore.Station(9240, RadioStationStore.BAND_FM, "P1 SR", false, 10L, 1),
+                new RadioStationStore.Station(9270, RadioStationStore.BAND_FM, "P1 SR", false, 20L, 2),
+                new RadioStationStore.Station(9380, RadioStationStore.BAND_FM, "P1 SR", false, 30L, 4),
+                new RadioStationStore.Station(9410, RadioStationStore.BAND_FM, "P1 SR", false, 40L, 3),
+                new RadioStationStore.Station(9930, RadioStationStore.BAND_FM, "P1 SR", false, 50L, 2),
+                // P2 SR x3 (best: 96.2 q=3)
+                new RadioStationStore.Station(9500, RadioStationStore.BAND_FM, "P2 SR", false, 10L, 1),
+                new RadioStationStore.Station(9620, RadioStationStore.BAND_FM, "P2 SR", false, 20L, 3),
+                new RadioStationStore.Station(10110, RadioStationStore.BAND_FM, "P2 SR", false, 30L, 2)
+        );
+
+        // Forward cycle: 8810 -> 9120 -> 9380 -> 9620 -> 8810
+        int[] expectedUp = {9120, 9380, 9620, 8810};
+        int curFreq = 8810;
+        String curPs = "NRJ";
+        for (int exp : expectedUp) {
+            RadioStationStore.Station next = RadioStationStore.pickNextDistinctStation(
+                    raw, false, curFreq, curPs, true, false);
+            assertNotNull(next);
+            assertEquals(exp, next.freq);
+            curFreq = next.freq;
+            curPs = next.name;
+        }
+
+        // Backward cycle: 8810 -> 9620 -> 9380 -> 9120 -> 8810
+        int[] expectedDown = {9620, 9380, 9120, 8810};
+        curFreq = 8810;
+        curPs = "NRJ";
+        for (int exp : expectedDown) {
+            RadioStationStore.Station prev = RadioStationStore.pickNextDistinctStation(
+                    raw, false, curFreq, curPs, false, false);
+            assertNotNull(prev);
+            assertEquals(exp, prev.freq);
+            curFreq = prev.freq;
+            curPs = prev.name;
+        }
+    }
+
+    @Test public void nextDistinctStationFiltersSidebandBleedButKeepsStandaloneUnnamedStations() {
+        List<RadioStationStore.Station> raw = Arrays.asList(
+                new RadioStationStore.Station(8800, RadioStationStore.BAND_FM, "", false, 10L, 1), // bleed (-0.10 MHz from NRJ)
+                new RadioStationStore.Station(8810, RadioStationStore.BAND_FM, "NRJ", false, 20L, 4),
+                new RadioStationStore.Station(8825, RadioStationStore.BAND_FM, "", false, 30L, 1), // bleed (+0.15 MHz from NRJ)
+                new RadioStationStore.Station(9040, RadioStationStore.BAND_FM, "", false, 40L, 2), // standalone non-RDS station
+                new RadioStationStore.Station(9380, RadioStationStore.BAND_FM, "P1 SR", false, 50L, 4)
+        );
+
+        // From NRJ 88.1 up -> skips 88.25 bleed and lands on standalone 90.40
+        RadioStationStore.Station s1 = RadioStationStore.pickNextDistinctStation(raw, false, 8810, "NRJ", true, false);
+        assertNotNull(s1);
+        assertEquals(9040, s1.freq);
+
+        // From standalone 90.40 up -> lands on P1 SR 93.80
+        RadioStationStore.Station s2 = RadioStationStore.pickNextDistinctStation(raw, false, 9040, "", true, false);
+        assertNotNull(s2);
+        assertEquals(9380, s2.freq);
+
+        // From P1 SR 93.80 up -> wraps to NRJ 88.10 (skipping 88.00 bleed)
+        RadioStationStore.Station s3 = RadioStationStore.pickNextDistinctStation(raw, false, 9380, "P1 SR", true, false);
+        assertNotNull(s3);
+        assertEquals(8810, s3.freq);
+
+        // Sitting on unnamed sideband bleed 88.20 (no RDS yet) moves PAST NRJ 88.10 onto 90.40
+        RadioStationStore.Station fromBleedUp = RadioStationStore.pickNextDistinctStation(raw, false, 8820, "", true, false);
+        assertNotNull(fromBleedUp);
+        assertEquals(9040, fromBleedUp.freq);
+    }
+
+    @Test public void nextDistinctStationFavoritesOnlyBehavior() {
+        RadioStationStore s = new RadioStationStore();
+        s.learn(false, 8810, 0, "NRJ", 10L);
+        s.learn(false, 9100, 0, "RIX FM", 20L);
+        s.learn(false, 9380, 0, "P1 SR", 30L);
+
+        // Single favorite: jumps to the sole favorite when not currently on it
+        s.toggleFavorite(false, 9380, 0);
+        RadioStationStore.Station jumpToFav = s.nextDistinctStation(false, 8810, "NRJ", true, true);
+        assertNotNull(jumpToFav);
+        assertEquals(9380, jumpToFav.freq);
+
+        // Already on the sole favorite -> falls back to all channels (ORDER puts fav 9380 first, then 8810, 9100)
+        RadioStationStore.Station fallbackUp = s.nextDistinctStation(false, 9380, "P1 SR", true, true);
+        assertNotNull(fallbackUp);
+        assertEquals(8810, fallbackUp.freq);
+
+        // >= 2 favorites -> cycles only favorites
+        s.toggleFavorite(false, 8810, 0);
+        RadioStationStore.Station fav1 = s.nextDistinctStation(false, 8810, "NRJ", true, true);
+        assertNotNull(fav1);
+        assertEquals(9380, fav1.freq);
+        RadioStationStore.Station fav2 = s.nextDistinctStation(false, 9380, "P1 SR", true, true);
+        assertNotNull(fav2);
+        assertEquals(8810, fav2.freq);
+    }
+
+    @Test public void nextDistinctStationReturnsNullWhenEmptyOrSingleDistinctChannel() {
+        RadioStationStore empty = new RadioStationStore();
+        assertNull(empty.nextDistinctStation(false, 8810, "NRJ", true, false));
+        assertNull(RadioStationStore.pickNextDistinctStation(Collections.emptyList(), false, 8810, "", true, false));
+
+        RadioStationStore singleChannel = new RadioStationStore();
+        singleChannel.learn(false, 8800, 0, "NRJ", 10L);
+        singleChannel.learn(false, 8810, 0, "NRJ", 20L);
+        singleChannel.recordQuality(false, 8810, 4);
+        assertNull(singleChannel.nextDistinctStation(false, 8810, "NRJ", true, false));
+        assertNull(singleChannel.nextDistinctStation(false, 8800, "NRJ", false, false));
     }
 }

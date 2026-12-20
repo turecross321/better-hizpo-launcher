@@ -62,10 +62,19 @@ class VolumeOverlay {
     private int kind = MEDIA;
     private boolean held; // a finger is on it
     private boolean debug;
-    private boolean onHome = true;
+    private int targetPosX = X_HOME, targetPosY = Y_TOP;
     private WindowManager.LayoutParams place;
     private android.animation.ValueAnimator posAnim;
-    private static final int X_HOME = 104, X_OUTSIDE = 14;
+    static final int X_HOME = 104, X_OUTSIDE = 14;
+    static final int Y_TOP = 14, Y_BELOW_QUICKBAR = 74;
+
+    static int targetX(boolean dockShowing) {
+        return dockShowing ? X_HOME : X_OUTSIDE;
+    }
+
+    static int targetY(boolean dockShowing, boolean quickBarShowing) {
+        return (dockShowing && quickBarShowing) ? Y_BELOW_QUICKBAR : Y_TOP;
+    }
 
     /** Once per process; safe to call again. Main thread only. */
     static void start(Context context) {
@@ -73,36 +82,54 @@ class VolumeOverlay {
         if (instance == null) instance = new VolumeOverlay(context.getApplicationContext());
     }
 
-    /** Animates the volume dial between its Home position (right of rail) and top-left outside Home. */
+    /** Animates the volume dial between Home (top-left or below StageQuickBar) and top-left outside Home. */
     static void follow() {
         VolumeOverlay o = instance;
         if (o == null) return;
         boolean home = HomeActivity.dockShowing();
-        if (o.onHome == home) return;
-        o.onHome = home;
-        int targetX = home ? X_HOME : X_OUTSIDE;
-        if (o.place == null) return;
-        if (o.posAnim != null) {
-            o.posAnim.cancel();
-            o.posAnim = null;
+        boolean qb = HomeActivity.quickBarShowing();
+        int tx = targetX(home);
+        int ty = targetY(home, qb);
+        if (tx == o.targetPosX && ty == o.targetPosY
+                && (o.place == null
+                || (o.posAnim != null && o.posAnim.isRunning())
+                || (o.place.x == tx && o.place.y == ty))) {
+            return;
         }
-        if (o.view != null && o.view.getParent() != null) {
-            int startX = o.place.x;
-            if (startX == targetX) return;
-            WindowManager wm = o.context.getSystemService(WindowManager.class);
-            o.posAnim = android.animation.ValueAnimator.ofInt(startX, targetX);
-            o.posAnim.setDuration(240L);
-            o.posAnim.setInterpolator(Ui.OUT);
-            o.posAnim.addUpdateListener(a -> {
-                if (o.view == null || o.view.getParent() == null || o.place == null) return;
-                o.place.x = (int) a.getAnimatedValue();
+        o.targetPosX = tx;
+        o.targetPosY = ty;
+        o.moveTo(tx, ty, true);
+    }
+
+    private void moveTo(int tx, int ty, boolean animate) {
+        if (place == null) return;
+        if (posAnim != null) {
+            posAnim.cancel();
+            posAnim = null;
+        }
+        if (animate && view != null && view.getParent() != null) {
+            final int startX = place.x, startY = place.y;
+            if (startX == tx && startY == ty) return;
+            WindowManager wm = context.getSystemService(WindowManager.class);
+            posAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            posAnim.setDuration(260L);
+            posAnim.setInterpolator(Ui.OUT);
+            posAnim.addUpdateListener(a -> {
+                if (view == null || view.getParent() == null || place == null) return;
+                float t = (float) a.getAnimatedValue();
+                int nx = Math.round(startX + (tx - startX) * t);
+                int ny = Math.round(startY + (ty - startY) * t);
+                if (nx == place.x && ny == place.y) return;
+                place.x = nx;
+                place.y = ny;
                 try {
-                    wm.updateViewLayout(o.view, o.place);
+                    wm.updateViewLayout(view, place);
                 } catch (IllegalArgumentException ignored) {}
             });
-            o.posAnim.start();
+            posAnim.start();
         } else {
-            o.place.x = targetX;
+            place.x = tx;
+            place.y = ty;
         }
     }
 
@@ -355,10 +382,15 @@ class VolumeOverlay {
                 }
             });
         }
-        onHome = HomeActivity.dockShowing();
-        int targetX = onHome ? X_HOME : X_OUTSIDE;
+        boolean home = HomeActivity.dockShowing();
+        boolean qb = HomeActivity.quickBarShowing();
+        int tx = targetX(home);
+        int ty = targetY(home, qb);
+        boolean sameTarget = (tx == targetPosX && ty == targetPosY);
+        targetPosX = tx;
+        targetPosY = ty;
         if (place == null) {
-            place = new WindowManager.LayoutParams(152, 152, targetX, 14,
+            place = new WindowManager.LayoutParams(152, 152, tx, ty,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -367,8 +399,16 @@ class VolumeOverlay {
             place.gravity = Gravity.TOP | Gravity.START;
         }
         if (view.getParent() == null) {
-            place.x = targetX;
+            if (posAnim != null) {
+                posAnim.cancel();
+                posAnim = null;
+            }
+            place.x = tx;
+            place.y = ty;
             context.getSystemService(WindowManager.class).addView(view, place);
+        } else if ((place.x != tx || place.y != ty)
+                && !(sameTarget && posAnim != null && posAnim.isRunning())) {
+            moveTo(tx, ty, true);
         }
         view.show(value, max, type, night);
         stay();
@@ -382,6 +422,10 @@ class VolumeOverlay {
     }
 
     private final Runnable remove = () -> {
+        if (posAnim != null) {
+            posAnim.cancel();
+            posAnim = null;
+        }
         if (view != null && view.getParent() != null) VolumeOverlay.this.context.getSystemService(WindowManager.class).removeView(view);
     };
 

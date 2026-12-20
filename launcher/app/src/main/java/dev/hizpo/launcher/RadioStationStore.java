@@ -39,7 +39,7 @@ final class RadioStationStore {
     private static final Pattern RDS_NOISE_SYMBOLS = Pattern.compile("[?@#$%^~=<>\\{\\}\\[\\]\\\\|;\uFFFD]");
     private static final Pattern REPEATED_PUNCT = Pattern.compile("[-_.*,/+'!:]{2,}");
     private static final Pattern URL_OR_DOMAIN = Pattern.compile(
-            "(?i)(?:https?://|www\\.|\\b\\S+\\.(?:com|net|org|eu|se|fi|no|dk|nu|info|io)\\b)");
+            "(?i)(?:https?://|www\\.|\\b\\S+\\.(?:com|net|org|eu|se|fi|no|dk|nu|info|io|de|fr|uk|es|it|nl|be|ch|at|pl|au|ca|us|cz|pt|ie|gr|ro|hu|jp)\\b)");
     private static final Pattern TIME_OR_TEMP = Pattern.compile(
             "(?i)^(?:\\d{1,2}[:.]\\d{2}[a-z]?|-?\\d{1,2}\\s*°?\\s*[CF])$");
     private static final Pattern RT_PREFIX_OR_CONTACT = Pattern.compile(
@@ -152,9 +152,35 @@ final class RadioStationStore {
         boolean anyFav;
     }
 
+    /**
+     * True when two FM stations represent the same channel: exact normalized {@link #channelKey(String)}
+     * match, or adjacent-step (<= 0.1 MHz) FM bleed where one name is a space-separated prefix of the other
+     * (e.g. {@code "NRJ"} on 88.1 and {@code "NRJ h"} on 88.0).
+     */
+    static boolean sameChannel(Station a, Station b) {
+        if (a == null || b == null) return false;
+        if (a.am() || b.am() || isAm(a.band, a.freq) || isAm(b.band, b.freq)) return false;
+        String ka = channelKey(a.name);
+        String kb = channelKey(b.name);
+        if (ka.isEmpty() || kb.isEmpty()) return false;
+        if (ka.equals(kb)) return true;
+        if (Math.abs(a.freq - b.freq) <= 10) {
+            return ka.startsWith(kb + " ") || kb.startsWith(ka + " ");
+        }
+        return false;
+    }
+
     private static boolean isBetterCandidate(Station candidate, Station current) {
         if (candidate.signalQuality != current.signalQuality) {
             return candidate.signalQuality > current.signalQuality;
+        }
+        // For adjacent-frequency RDS bleed (e.g. "NRJ" vs "NRJ h"), prefer the cleaner shorter name.
+        if (Math.abs(candidate.freq - current.freq) <= 10) {
+            String ka = channelKey(candidate.name);
+            String kb = channelKey(current.name);
+            if (!ka.equals(kb) && (ka.startsWith(kb + " ") || kb.startsWith(ka + " "))) {
+                return ka.length() < kb.length();
+            }
         }
         if (candidate.favorite != current.favorite) {
             return candidate.favorite;
@@ -166,28 +192,43 @@ final class RadioStationStore {
     }
 
     /**
-     * Collapses duplicate FM stations sharing the same non-empty {@link #channelKey(String)} down to the
-     * best frequency (highest {@code signalQuality}, then {@code favorite}, then {@code lastHeardMs}, then
-     * lowest frequency), preserving {@code favorite = true} if any copy was favorited and keeping unnamed
-     * and AM stations untouched in the winners' original order.
+     * Collapses duplicate FM stations sharing the same channel (exact {@link #channelKey(String)} or
+     * adjacent <= 0.1 MHz prefix bleed) down to the best frequency (highest {@code signalQuality},
+     * cleaner name on adjacent bleed, then {@code favorite}, then {@code lastHeardMs}, then lowest
+     * frequency), preserving {@code favorite = true} if any copy was favorited and keeping unnamed and
+     * AM stations untouched in the winners' original order.
      */
     static List<Station> deduplicateByQuality(List<Station> stations) {
         if (stations == null || stations.isEmpty()) return Collections.emptyList();
-        Map<String, DedupeGroup> groups = new HashMap<>();
+        List<DedupeGroup> groups = new ArrayList<>();
+        int[] groupOf = new int[stations.size()];
         for (int i = 0; i < stations.size(); i++) {
+            groupOf[i] = -1;
             Station s = stations.get(i);
             if (s == null || s.am() || isAm(s.band, s.freq)) continue;
-            String ck = channelKey(s.name);
-            if (ck.isEmpty()) continue;
-            DedupeGroup g = groups.get(ck);
-            if (g == null) {
-                g = new DedupeGroup();
-                groups.put(ck, g);
+            if (channelKey(s.name).isEmpty()) continue;
+            int found = -1;
+            for (int gIdx = 0; gIdx < groups.size(); gIdx++) {
+                if (sameChannel(s, groups.get(gIdx).best)) {
+                    found = gIdx;
+                    break;
+                }
             }
-            g.anyFav |= s.favorite;
-            if (g.best == null || isBetterCandidate(s, g.best)) {
+            if (found < 0) {
+                DedupeGroup g = new DedupeGroup();
                 g.best = s;
                 g.bestIndex = i;
+                g.anyFav = s.favorite;
+                groups.add(g);
+                groupOf[i] = groups.size() - 1;
+            } else {
+                DedupeGroup g = groups.get(found);
+                g.anyFav |= s.favorite;
+                if (isBetterCandidate(s, g.best)) {
+                    g.best = s;
+                    g.bestIndex = i;
+                }
+                groupOf[i] = found;
             }
         }
 
@@ -195,17 +236,13 @@ final class RadioStationStore {
         for (int i = 0; i < stations.size(); i++) {
             Station s = stations.get(i);
             if (s == null) continue;
-            if (s.am() || isAm(s.band, s.freq)) {
+            int gIdx = groupOf[i];
+            if (gIdx < 0) {
                 out.add(s.copy());
                 continue;
             }
-            String ck = channelKey(s.name);
-            if (ck.isEmpty()) {
-                out.add(s.copy());
-                continue;
-            }
-            DedupeGroup g = groups.get(ck);
-            if (g != null && g.bestIndex == i) {
+            DedupeGroup g = groups.get(gIdx);
+            if (g.bestIndex == i) {
                 Station copy = g.best.copy();
                 copy.favorite = g.anyFav;
                 out.add(copy);
@@ -242,8 +279,11 @@ final class RadioStationStore {
         }
         String s = sb.toString().trim();
         if (s.isEmpty() || letters == 0 || letters + digits < 2) return "";
-        if (others > 2 || others * 2 > letters + digits) return "";
-        if (hasBrokenEdgeDelimiter(s) || hasFourIdenticalChars(s)) return "";
+        if (others > 2 || others >= letters + digits) return "";
+        if (hasBrokenEdgeDelimiter(s) || hasFourIdenticalChars(s) || hasLoneLowercaseEdgeToken(s)
+                || hasStrayCommaOrPeriod(s)) {
+            return "";
+        }
         if (RDS_NOISE_SYMBOLS.matcher(s).find() || REPEATED_PUNCT.matcher(s).find()) return "";
         if (URL_OR_DOMAIN.matcher(s).find() || TIME_OR_TEMP.matcher(s).matches()
                 || RT_PREFIX_OR_CONTACT.matcher(s).find()) {
@@ -268,6 +308,33 @@ final class RadioStationStore {
     private static boolean isBrokenDelimiter(char c) {
         return c == '-' || c == '_' || c == '*' || c == '/' || c == '.'
                 || c == ',' || c == ':' || c == '\'' || c == '"';
+    }
+
+    private static boolean hasLoneLowercaseEdgeToken(String s) {
+        if (s.length() < 3) return false;
+        if (s.charAt(s.length() - 2) == ' ' && Character.isLowerCase(s.charAt(s.length() - 1))) return true;
+        return s.charAt(1) == ' ' && Character.isLowerCase(s.charAt(0));
+    }
+
+    private static boolean hasStrayCommaOrPeriod(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ',') {
+                if (i == 0 || i == s.length() - 1) return true;
+                if (!Character.isDigit(s.charAt(i - 1)) || !Character.isDigit(s.charAt(i + 1))) {
+                    return true;
+                }
+            } else if (c == '.') {
+                if (i == 0 || i == s.length() - 1) return true;
+                char prev = s.charAt(i - 1);
+                char next = s.charAt(i + 1);
+                if (!Character.isLetterOrDigit(prev) || !Character.isLetterOrDigit(next)
+                        || Character.isLowerCase(next)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean hasFourIdenticalChars(String s) {
@@ -375,21 +442,29 @@ final class RadioStationStore {
             stations.put(key(am, freq), s);
             changed = true;
         }
-        if (!cleanName.isEmpty() && !cleanName.equals(s.name)) {
+        String candidate = (!heard && !RadioLogoCatalog.isKnownCleanBrand(cleanName)) ? "" : cleanName;
+        if (!candidate.isEmpty() && !candidate.equals(s.name)) {
+            boolean candidateBrand = RadioLogoCatalog.isKnownCleanBrand(candidate);
+            boolean existingBrand = RadioLogoCatalog.isKnownCleanBrand(s.name);
             boolean keepExisting = false;
             if (!s.name.isEmpty()) {
-                String existingKey = channelKey(s.name);
-                String newKey = channelKey(cleanName);
-                boolean keepKnownBrand = RadioLogoCatalog.match(s.name) != null
-                        && RadioLogoCatalog.match(cleanName) == null;
-                boolean truncatedFragment = !newKey.isEmpty()
-                        && existingKey.contains(newKey)
-                        && cleanName.length() < s.name.length();
-                boolean unverifiedPresetOverwrite = !heard && !(newKey.contains(existingKey) && cleanName.length() > s.name.length());
-                keepExisting = keepKnownBrand || truncatedFragment || unverifiedPresetOverwrite;
+                if (candidateBrand && !existingBrand) {
+                    keepExisting = false;
+                } else if (existingBrand && !candidateBrand) {
+                    keepExisting = true;
+                } else {
+                    String existingKey = channelKey(s.name);
+                    String newKey = channelKey(candidate);
+                    boolean truncatedFragment = !newKey.isEmpty()
+                            && existingKey.contains(newKey)
+                            && candidate.length() < s.name.length();
+                    boolean unverifiedPresetOverwrite = !heard
+                            && !(newKey.contains(existingKey) && candidate.length() > s.name.length());
+                    keepExisting = truncatedFragment || unverifiedPresetOverwrite;
+                }
             }
             if (!keepExisting) {
-                s.name = cleanName;
+                s.name = candidate;
                 changed = true;
             }
         }
@@ -484,14 +559,14 @@ final class RadioStationStore {
             } else {
                 boolean anyFav = false;
                 for (Station other : stations.values()) {
-                    if (!other.am() && other.favorite && ck.equals(channelKey(other.name))) {
+                    if (sameChannel(s, other) && other.favorite) {
                         anyFav = true;
                         break;
                     }
                 }
                 now = !anyFav;
                 for (Station other : stations.values()) {
-                    if (!other.am() && ck.equals(channelKey(other.name))) {
+                    if (sameChannel(s, other)) {
                         other.favorite = now;
                     }
                 }
@@ -529,7 +604,7 @@ final class RadioStationStore {
                 Iterator<Map.Entry<Long, Station>> it = stations.entrySet().iterator();
                 while (it.hasNext()) {
                     Station s = it.next().getValue();
-                    if (!s.am() && ck.equals(channelKey(s.name))) {
+                    if (sameChannel(target, s)) {
                         it.remove();
                         had = true;
                     }
@@ -551,9 +626,7 @@ final class RadioStationStore {
         if (am) return false;
         Station a = stations.get(key(false, freqA));
         Station b = stations.get(key(false, freqB));
-        if (a == null || b == null) return false;
-        String ka = channelKey(a.name);
-        return !ka.isEmpty() && ka.equals(channelKey(b.name));
+        return sameChannel(a, b);
     }
 
     /** The remembered name, or "". */
@@ -583,6 +656,146 @@ final class RadioStationStore {
         }
         Collections.sort(out, ORDER);
         return out;
+    }
+
+    /**
+     * Picks the next distinct channel in {@code up} direction at its highest-quality frequency,
+     * returning {@code null} when the store is empty or has at most one distinct channel so the caller
+     * can fall back to hardware auto-seek.
+     */
+    synchronized Station nextDistinctStation(boolean am, int currentFreq, String currentPs,
+                                             boolean up, boolean favoritesOnly) {
+        return pickNextDistinctStation(list(am, false), am, currentFreq, currentPs, up, favoritesOnly);
+    }
+
+    static Station pickNextDistinctStation(List<Station> raw, boolean am, int currentFreq,
+                                            String currentPs, boolean up, boolean favoritesOnly) {
+        if (raw == null || raw.isEmpty()) return null;
+
+        List<Station> deduped;
+        if (am) {
+            deduped = new ArrayList<>(raw.size());
+            for (Station s : raw) {
+                if (s != null) deduped.add(s.copy());
+            }
+        } else {
+            deduped = deduplicateByQuality(raw);
+        }
+        Collections.sort(deduped, ORDER);
+
+        List<Station> filtered;
+        if (am) {
+            filtered = deduped;
+        } else {
+            filtered = new ArrayList<>(deduped.size());
+            for (Station s : deduped) {
+                if (s.named()) {
+                    filtered.add(s);
+                } else {
+                    boolean nearNamed = false;
+                    for (Station n : deduped) {
+                        if (n.named() && Math.abs(s.freq - n.freq) <= 15) {
+                            nearNamed = true;
+                            break;
+                        }
+                    }
+                    if (!nearNamed) filtered.add(s);
+                }
+            }
+        }
+
+        String curKey = am ? "" : channelKey(cleanRdsName(currentPs, currentFreq));
+        Station currentRaw = null;
+        if (currentFreq > 0) {
+            for (Station s : raw) {
+                if (s != null && s.freq == currentFreq && isAm(s.band, s.freq) == am) {
+                    currentRaw = s;
+                    break;
+                }
+            }
+        }
+
+        List<Station> candidates = filtered;
+        if (favoritesOnly) {
+            List<Station> favs = new ArrayList<>();
+            for (Station s : filtered) {
+                if (s.favorite) favs.add(s);
+            }
+            if (favs.size() >= 2
+                    || (favs.size() == 1 && !matchesChannel(favs.get(0), am, currentFreq, curKey, currentRaw))) {
+                candidates = favs;
+            }
+        }
+
+        if (candidates.isEmpty()) return null;
+
+        int at = -1;
+        for (int i = 0; i < candidates.size(); i++) {
+            if (matchesChannel(candidates.get(i), am, currentFreq, curKey, currentRaw)) {
+                at = i;
+                break;
+            }
+        }
+
+        if (at < 0 && !am && currentFreq > 0 && curKey.isEmpty()) {
+            int bestDist = 16;
+            for (int i = 0; i < candidates.size(); i++) {
+                Station s = candidates.get(i);
+                if (!s.named()) continue;
+                int d = Math.abs(s.freq - currentFreq);
+                if (d <= 15 && d < bestDist) {
+                    bestDist = d;
+                    at = i;
+                }
+            }
+        }
+
+        if (at >= 0) {
+            if (candidates.size() <= 1) return null;
+            int nextIdx = up ? (at + 1) % candidates.size() : (at - 1 + candidates.size()) % candidates.size();
+            return candidates.get(nextIdx).copy();
+        }
+
+        Station bestInDir = null;
+        for (Station s : candidates) {
+            if (!am && !curKey.isEmpty() && curKey.equals(channelKey(s.name))) continue;
+            if (up) {
+                if (s.freq > currentFreq && (bestInDir == null || s.freq < bestInDir.freq)) {
+                    bestInDir = s;
+                }
+            } else {
+                if (s.freq < currentFreq && (bestInDir == null || s.freq > bestInDir.freq)) {
+                    bestInDir = s;
+                }
+            }
+        }
+        if (bestInDir != null) return bestInDir.copy();
+
+        if (up) {
+            for (int i = 0; i < candidates.size(); i++) {
+                Station s = candidates.get(i);
+                if (!am && !curKey.isEmpty() && curKey.equals(channelKey(s.name))) continue;
+                return s.copy();
+            }
+        } else {
+            for (int i = candidates.size() - 1; i >= 0; i--) {
+                Station s = candidates.get(i);
+                if (!am && !curKey.isEmpty() && curKey.equals(channelKey(s.name))) continue;
+                return s.copy();
+            }
+        }
+        return null;
+    }
+
+    private static boolean matchesChannel(Station s, boolean am, int currentFreq,
+                                          String curKey, Station currentRaw) {
+        if (currentRaw != null && (s.freq == currentRaw.freq || (!am && sameChannel(s, currentRaw)))) {
+            return true;
+        }
+        if (!am && !curKey.isEmpty() && curKey.equals(channelKey(s.name))) {
+            return true;
+        }
+        return currentFreq > 0 && s.freq == currentFreq;
     }
 
     static final Comparator<Station> ORDER = (a, b) -> {

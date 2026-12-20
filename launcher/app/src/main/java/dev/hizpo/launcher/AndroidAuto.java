@@ -49,7 +49,7 @@ final class AndroidAuto {
     static final int KEY_CALL = 5;
     static final int KEY_ENDCALL = 6;
     static final int KEY_SEARCH = 84;
-    static final int KEY_VOICE = 231; // KeyEvent.KEYCODE_VOICE_ASSIST
+    static final int KEY_VOICE = KEY_SEARCH; // AAP triggers Google Assistant on KEYCODE_SEARCH (84)
     static final int KEY_TEL = 0x10001;
     static final int KEY_NAV = 0x10002;
     static final int KEY_MEDIA = 0x10004;

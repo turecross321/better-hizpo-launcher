@@ -8,6 +8,8 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 public class DeviceControlTest {
@@ -110,5 +112,16 @@ public class DeviceControlTest {
         String formatted = DeviceControl.formatLogcatSince(1700000000123L);
         assertTrue("Expected MM-dd HH:mm:ss.SSS format, got: " + formatted,
                 formatted.matches("\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}"));
+    }
+
+    @Test public void vendorMcuRebootConstantsUseNormalRebootAndExactAction() {
+        assertEquals("com.nwd.setting.service", DeviceControl.VENDOR_SETTING_PACKAGE);
+        assertEquals("com.nwd.action.ACTION_REQUEST_MCU_REBOOT", DeviceControl.ACTION_REQUEST_MCU_REBOOT);
+        assertEquals("extra_aciton_type", DeviceControl.EXTRA_MCU_REBOOT_TYPE);
+        assertEquals(2, DeviceControl.MCU_REBOOT_TYPE_NORMAL);
+        assertNotEquals("MCU reboot type 1 is factory reset and must never be used",
+                1, DeviceControl.MCU_REBOOT_TYPE_NORMAL);
+        assertNotNull(DeviceControl.buildMcuRebootIntent());
+        assertFalse(DeviceControl.isVendorSettingServiceInstalled(null));
     }
 }

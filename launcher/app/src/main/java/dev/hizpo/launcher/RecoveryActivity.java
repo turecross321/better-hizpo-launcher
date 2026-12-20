@@ -93,9 +93,9 @@ public class RecoveryActivity extends Activity {
         left.addView(button("Restart Head Unit", RED, () -> {
             toast("Restarting head unit…");
             try {
-                DeviceControl.rebootHeadUnit(this, () -> toast("Couldn’t restart: no root access"));
+                DeviceControl.rebootHeadUnit(this, () -> toast("Couldn’t restart head unit"));
             } catch (Throwable t) {
-                toast("Couldn’t restart: no root access");
+                toast("Couldn’t restart head unit");
             }
         }));
 

@@ -128,6 +128,9 @@ final class HeadUnitSettings {
     private static final String ACTION_MCU_ACC_OFF = "com.nwd.action.ACTION_MCU_ACC_OFF";
     private static final String ACTION_AUTO_SLEEP_WAKE_STATE = "com.nwd.ACTION_AUTO_SLEEP_WAKE_STATE";
     private static final String EXTRA_SLEEP_WAKE_STATE = "extra_sleep_wake_state";
+    private static final String ACTION_EMU_SEND_DATA_TO_MCU = "com.nwd.action.EMU_SEND_DATA_TO_MCU";
+    private static final String EXTRA_PROTOCAL = "protocal";
+    private static final String KEY_RADIO_DEFAULT_ANTENNA = "radio_default_antenna";
 
     // Settings.System mirror keys
     private static final String KEY_SCREEN_BRIGHTNESS = "screen_brightness";
@@ -511,20 +514,56 @@ final class HeadUnitSettings {
         } catch (Throwable t) {
             Log.w(TAG, "Failed to persist antenna power", t);
         }
-        IO.execute(() -> invokeSetRadioAntennaArm(on ? 1 : 0));
+        IO.execute(() -> applyAntennaPower(app, on));
     }
 
     static void reapplyAntennaPower(Context c) {
         if (c == null) return;
+        Context app = c.getApplicationContext();
         try {
-            if (!c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(PREF_ANTENNA_POWER)) {
+            if (!app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(PREF_ANTENNA_POWER)) {
                 return;
             }
         } catch (Throwable t) {
             return;
         }
-        boolean on = antennaPower(c);
-        IO.execute(() -> invokeSetRadioAntennaArm(on ? 1 : 0));
+        boolean on = antennaPower(app);
+        IO.execute(() -> applyAntennaPower(app, on));
+    }
+
+    private static void applyAntennaPower(Context app, boolean on) {
+        invokeSetRadioAntennaArm(on ? 1 : 0);
+        try {
+            Intent i = new Intent(ACTION_EMU_SEND_DATA_TO_MCU);
+            i.putExtra(EXTRA_PROTOCAL, buildMcuRadioAntennaFrame(on));
+            app.sendBroadcast(i);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to send MCU antenna frame", t);
+        }
+        try {
+            Settings.System.putString(app.getContentResolver(), KEY_RADIO_DEFAULT_ANTENNA, on ? "on" : "off");
+        } catch (Throwable ignored) {
+            // Non-system UIDs cannot write all vendor Settings.System keys on every ROM.
+        }
+    }
+
+    /** Builds the NWD KernelProtocal frame (0x7B, 0x1A) for MCU radio antenna power. */
+    static byte[] buildMcuRadioAntennaFrame(boolean on) {
+        byte[] frame = new byte[] {
+                (byte) 0xF0,
+                0x04,
+                0x7B,
+                0x1A,
+                0x00,
+                (byte) (on ? 1 : 0),
+                0x00
+        };
+        int sum = 0;
+        for (int i = 1; i < frame.length - 1; i++) {
+            sum += frame[i] & 0xFF;
+        }
+        frame[frame.length - 1] = (byte) sum;
+        return frame;
     }
 
     static int ledCycleMs(Context c) {

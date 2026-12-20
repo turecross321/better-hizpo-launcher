@@ -244,4 +244,193 @@ public class RadioControllerTest {
         assertEquals(-1, RadioController.readNumericExtra(null, -1));
         assertEquals(-1, RadioController.readNumericExtra("1", -1));
     }
+
+    @Test public void psLearnerRejectsAllwinnerPartialBufferBeforeRealBrand() {
+        RadioController.PsLearner learner = new RadioController.PsLearner();
+
+        // Tune 8800 at t=0
+        RadioController.PsLearner.Result tuned = learner.onFreqAndPs(0, 8800, "", 0L);
+        assertTrue(tuned.tuned);
+        assertEquals("", learner.ps());
+
+        // Partial buffer "   SJ   " arrives at +1900 ms -> must NOT confirm on 1 read
+        RadioController.PsLearner.Result sj = learner.onFreqAndPs(0, 8800, "   SJ   ", 1900L);
+        assertFalse(sj.psChanged);
+        assertEquals("", sj.learnedName);
+        assertEquals("", learner.ps());
+        assertEquals("SJ", learner.pendingPs());
+        assertEquals(RadioController.PsLearner.CANDIDATE_HOLD_MS, learner.pendingDelayMs(1900L));
+
+        // 630 ms later, real brand "  NRJ   " arrives -> replaces "SJ" and confirms cleanly
+        RadioController.PsLearner.Result nrj = learner.onFreqAndPs(0, 8800, "  NRJ   ", 2530L);
+        assertFalse(nrj.psChanged);
+        assertEquals("", nrj.learnedName);
+        assertEquals("NRJ", learner.pendingPs());
+        assertEquals(RadioController.PsLearner.BRAND_HOLD_MS, learner.pendingDelayMs(2530L));
+
+        assertFalse(learner.tick(2530L + RadioController.PsLearner.BRAND_HOLD_MS - 1L).psChanged);
+        RadioController.PsLearner.Result settled = learner.tick(2530L + RadioController.PsLearner.BRAND_HOLD_MS);
+        assertTrue(settled.psChanged);
+        assertEquals("NRJ", settled.learnedName);
+        assertEquals("NRJ", learner.ps());
+        assertTrue(learner.isDynamicPsLocked());
+    }
+
+    @Test public void psLearnerDynamicPsRescueLocksKnownBrand() {
+        RadioController.PsLearner learner = new RadioController.PsLearner();
+        learner.onFreqAndPs(0, 10430, "", 0L);
+
+        // Scrolling fragments: "DU LYSSN" -> "LYSSNAR" -> "Mer" -> "Bästa" locks out non-brand fragments
+        assertFalse(learner.onFreqAndPs(0, 10430, "DU LYSSN", 200L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10430, "LYSSNAR", 500L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10430, "Mer", 800L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10430, "Bästa", 1100L).psChanged);
+        assertTrue(learner.isDynamicPsLocked());
+        assertEquals("", learner.ps());
+
+        // Known brand "MIX MEGA" arrives -> rescues even while dynamicPsLocked is true!
+        RadioController.PsLearner.Result rescue = learner.onFreqAndPs(0, 10430, "MIX MEGA", 1400L);
+        assertFalse(rescue.psChanged);
+        assertEquals("MIX MEGA", learner.pendingPs());
+
+        // Subsequent non-brand and noisy fragments do not clobber the pending known brand
+        assertFalse(learner.onFreqAndPs(0, 10430, "Mer", 1700L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10430, "Mer.", 1850L).psChanged);
+        assertEquals("MIX MEGA", learner.pendingPs());
+
+        RadioController.PsLearner.Result locked = learner.tick(1400L + RadioController.PsLearner.BRAND_HOLD_MS);
+        assertTrue(locked.psChanged);
+        assertEquals("MIX MEGA", locked.learnedName);
+        assertEquals("MIX MEGA", learner.ps());
+        assertTrue(learner.isDynamicPsLocked());
+
+        // Subsequent scrolling fragments are ignored permanently
+        assertFalse(learner.onFreqAndPs(0, 10430, "Mer", 3000L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10430, "Bästa", 3300L).psChanged);
+        assertEquals("MIX MEGA", learner.ps());
+    }
+
+    @Test public void psLearnerAllowsKnownBrandRefinementButBlocksUnrelated() {
+        RadioController.PsLearner learner = new RadioController.PsLearner();
+        learner.init(0, 9980, "P4", 0L);
+        assertEquals("P4", learner.ps());
+
+        // Regional refinement of the same known brand ("P4" -> "P4 Väst") is allowed
+        assertFalse(learner.onFreqAndPs(0, 9980, "P4 Väst", 500L).psChanged);
+        assertEquals("P4 Väst", learner.pendingPs());
+        RadioController.PsLearner.Result refined = learner.tick(500L + RadioController.PsLearner.BRAND_HOLD_MS);
+        assertTrue(refined.psChanged);
+        assertEquals("P4 Väst", refined.learnedName);
+        assertEquals("P4 Väst", learner.ps());
+
+        // Unrelated or shorter brand after locking is ignored
+        assertFalse(learner.onFreqAndPs(0, 9980, "P4", 2000L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 9980, "NRJ", 2300L).psChanged);
+        assertEquals("P4 Väst", learner.ps());
+    }
+
+    @Test public void psLearnerInitHoldsUnconfirmedNameAndAcceptsKnownBrand() {
+        RadioController.PsLearner unknown = new RadioController.PsLearner();
+        unknown.init(0, 8800, "SJ", 1000L);
+        assertEquals("", unknown.ps());
+        assertEquals("SJ", unknown.pendingPs());
+        assertEquals(RadioController.PsLearner.CANDIDATE_HOLD_MS, unknown.pendingDelayMs(1000L));
+        assertFalse(unknown.tick(1000L + RadioController.PsLearner.CANDIDATE_HOLD_MS - 1L).psChanged);
+        RadioController.PsLearner.Result promoted = unknown.tick(1000L + RadioController.PsLearner.CANDIDATE_HOLD_MS);
+        assertTrue(promoted.psChanged);
+        assertEquals("SJ", promoted.learnedName);
+        assertEquals("SJ", unknown.ps());
+
+        RadioController.PsLearner known = new RadioController.PsLearner();
+        known.init(0, 9850, "NRJ", 1000L);
+        assertEquals("NRJ", known.ps());
+        assertEquals("", known.pendingPs());
+        assertEquals(0L, known.pendingDelayMs(1000L));
+    }
+
+    @Test public void psLearnerConfirmsInternationalStaticStationsWithoutCatalog() {
+        assertFalse(RadioLogoCatalog.isKnownCleanBrand("BBC R1"));
+        assertFalse(RadioLogoCatalog.isKnownCleanBrand("R.SH"));
+
+        RadioController.PsLearner learner = new RadioController.PsLearner();
+        assertTrue(learner.onFreqAndPs(0, 9770, "", 0L).tuned);
+
+        // Partial buffer arrives, then real non-catalog static station replaces and settles via dwell
+        assertFalse(learner.onFreqAndPs(0, 9770, "BB", 200L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 9770, "BBC R1", 500L).psChanged);
+        assertEquals("BBC R1", learner.pendingPs());
+        assertFalse(learner.tick(500L + RadioController.PsLearner.CANDIDATE_HOLD_MS).psChanged);
+        RadioController.PsLearner.Result settled =
+                learner.tick(500L + RadioController.PsLearner.CANDIDATE_HOLD_MS + 700L);
+        assertTrue(settled.psChanged);
+        assertEquals("BBC R1", settled.learnedName);
+        assertEquals("BBC R1", learner.ps());
+
+        // Tune to R.SH and confirm via repeated identical reads without catalog entry
+        assertTrue(learner.onFreqAndPs(0, 10240, "", 5000L).tuned);
+        assertFalse(learner.onFreqAndPs(0, 10240, "R.SH", 5200L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10240, "R.SH", 5400L).psChanged);
+        RadioController.PsLearner.Result confirmed = learner.onFreqAndPs(0, 10240, "R.SH", 5600L);
+        assertTrue(confirmed.psChanged);
+        assertEquals("R.SH", confirmed.learnedName);
+        assertEquals("R.SH", learner.ps());
+    }
+
+    @Test public void psLearnerUniversalAnchorRescueLocksInternationalDynamicPs() {
+        assertFalse(RadioLogoCatalog.isKnownCleanBrand("HITRADIO"));
+
+        RadioController.PsLearner learner = new RadioController.PsLearner();
+        assertTrue(learner.onFreqAndPs(0, 10050, "", 0L).tuned);
+
+        assertFalse(learner.onFreqAndPs(0, 10050, "HITRADIO", 200L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10050, "THE BEST", 500L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10050, "MUSIC", 800L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10050, "ALL DAY", 1100L).psChanged);
+        assertTrue(learner.isDynamicPsLocked());
+        assertEquals("", learner.ps());
+
+        // Second cycle appearance of anchor does not lock yet (count = 2 < 3)
+        assertFalse(learner.onFreqAndPs(0, 10050, "HITRADIO", 1400L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10050, "ARTIST", 1700L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10050, "SONG", 2000L).psChanged);
+        assertEquals("", learner.ps());
+
+        // Third cycle appearance beats every transient fragment (3 >= 1 + 2) and locks immediately
+        RadioController.PsLearner.Result rescued = learner.onFreqAndPs(0, 10050, "HITRADIO", 2300L);
+        assertTrue(rescued.psChanged);
+        assertEquals("HITRADIO", rescued.learnedName);
+        assertEquals("HITRADIO", learner.ps());
+
+        // Subsequent scrolling fragments are ignored permanently
+        assertFalse(learner.onFreqAndPs(0, 10050, "ANOTHER", 2600L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10050, "FRAGMENT", 2900L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10050, "HITRADIO", 3200L).psChanged);
+        assertEquals("HITRADIO", learner.ps());
+    }
+
+    @Test public void psLearnerDoesNotFalseLockAlternatingSloganOrConsecutiveRepeats() {
+        RadioController.PsLearner learner = new RadioController.PsLearner();
+        assertTrue(learner.onFreqAndPs(0, 10150, "", 0L).tuned);
+
+        // 1:1 alternating 2-word slogan locks out dynamic PS and never achieves a 2-cycle lead
+        assertFalse(learner.onFreqAndPs(0, 10150, "THE BEST", 200L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "MUSIC", 500L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "THE BEST", 800L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "MUSIC", 1100L).psChanged);
+        assertTrue(learner.isDynamicPsLocked());
+        assertEquals("", learner.ps());
+
+        assertFalse(learner.onFreqAndPs(0, 10150, "THE BEST", 1400L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "MUSIC", 1700L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "THE BEST", 2000L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "MUSIC", 2300L).psChanged);
+        assertEquals("", learner.ps());
+
+        // Consecutive callbacks of a single word while dynamicPsLocked must not inflate cycle counts
+        assertFalse(learner.onFreqAndPs(0, 10150, "Mer", 2600L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "Mer", 2900L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "Mer", 3200L).psChanged);
+        assertFalse(learner.onFreqAndPs(0, 10150, "Mer", 3500L).psChanged);
+        assertEquals("", learner.ps());
+    }
 }
