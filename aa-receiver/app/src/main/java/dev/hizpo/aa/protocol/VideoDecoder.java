@@ -24,24 +24,28 @@ public final class VideoDecoder {
     private static final class VideoPacket {
         final boolean isConfig;
         final byte[] data;
+        final int off;
+        final int len;
         final int w;
         final int h;
         final long ptsUs;
 
-        private VideoPacket(boolean isConfig, byte[] data, int w, int h, long ptsUs) {
+        private VideoPacket(boolean isConfig, byte[] data, int off, int len, int w, int h, long ptsUs) {
             this.isConfig = isConfig;
             this.data = data;
+            this.off = off;
+            this.len = len;
             this.w = w;
             this.h = h;
             this.ptsUs = ptsUs;
         }
 
         static VideoPacket config(byte[] csd, int w, int h) {
-            return new VideoPacket(true, csd, w, h, 0L);
+            return new VideoPacket(true, csd, 0, csd.length, w, h, 0L);
         }
 
-        static VideoPacket frame(byte[] data, long ptsUs) {
-            return new VideoPacket(false, data, 0, 0, ptsUs);
+        static VideoPacket frame(byte[] data, int off, int len, long ptsUs) {
+            return new VideoPacket(false, data, off, len, 0, 0, ptsUs);
         }
     }
 
@@ -163,7 +167,23 @@ public final class VideoDecoder {
         if (s == null || !s.isValid()) return;
         ensureFeederStarted();
         byte[] copy = Arrays.copyOfRange(nal, off, off + len);
-        if (!inputQueue.offer(VideoPacket.frame(copy, ptsUs))) {
+        enqueueFramePacket(VideoPacket.frame(copy, 0, copy.length, ptsUs));
+    }
+
+    /**
+     * Zero-copy enqueue for callers that hand over exclusive ownership of {@code nal}
+     * (e.g., freshly decrypted AAP frame payload from {@link AaSession}).
+     */
+    public void onFrameOwned(byte[] nal, int off, int len, long ptsUs) {
+        if (released || nal == null || off < 0 || len <= 0 || off + len > nal.length) return;
+        Surface s = this.surface;
+        if (s == null || !s.isValid()) return;
+        ensureFeederStarted();
+        enqueueFramePacket(VideoPacket.frame(nal, off, len, ptsUs));
+    }
+
+    private void enqueueFramePacket(VideoPacket pkt) {
+        if (!inputQueue.offer(pkt)) {
             waitingForKeyframe = true;
             if (this.surface != null) {
                 maybeRequestKeyframe();
@@ -196,7 +216,7 @@ public final class VideoDecoder {
                         }
                     }
                 } else {
-                    applyFrame(pkt.data, pkt.ptsUs);
+                    applyFrame(pkt.data, pkt.off, pkt.len, pkt.ptsUs);
                 }
             } catch (InterruptedException e) {
                 if (released) break;
@@ -231,12 +251,12 @@ public final class VideoDecoder {
         }
     }
 
-    private void applyFrame(byte[] nal, long ptsUs) {
+    private void applyFrame(byte[] nal, int off, int len, long ptsUs) {
         if (codec == null) {
             Surface s = this.surface;
             if (s != null && s.isValid()) {
-                byte[] inlineSps = extractNalUnit(nal, 0, nal.length, 7);
-                byte[] inlinePps = extractNalUnit(nal, 0, nal.length, 8);
+                byte[] inlineSps = extractNalUnit(nal, off, len, 7);
+                byte[] inlinePps = extractNalUnit(nal, off, len, 8);
                 if (inlineSps != null && inlinePps != null) {
                     synchronized (this) {
                         if (!released) {
@@ -255,14 +275,14 @@ public final class VideoDecoder {
         }
         if (this.surface == null) return;
         if (waitingForKeyframe) {
-            if (!containsIdr(nal, 0, nal.length)) {
+            if (!containsIdr(nal, off, len)) {
                 maybeRequestKeyframe();
                 return;
             }
             waitingForKeyframe = false;
             waitingKeyframeSinceMs = 0L;
         }
-        feedBuffer(nal, 0, nal.length, ptsUs, 0);
+        feedBuffer(nal, off, len, ptsUs, 0);
     }
 
     private void maybeRequestKeyframe() {

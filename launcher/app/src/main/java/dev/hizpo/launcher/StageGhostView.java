@@ -21,15 +21,15 @@ final class StageGhostView extends View implements Theme.Themed {
     static final float ALPHA = .16f;
     static final float VIEW_ALPHA = ALPHA;
 
-    /** Night mode lifts the light-slate silhouette slightly so it reads cleanly against #0A0B0E. */
+    /** Night mode lifts the light-slate silhouette smoothly so it matches Filament on every crossfade frame. */
     static float viewAlpha(Theme t) {
-        return t != null && t.night ? VIEW_ALPHA * 1.35f : VIEW_ALPHA;
+        return t == null ? VIEW_ALPHA : VIEW_ALPHA * (1f + 0.35f * t.nightAmount);
     }
 
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Rect dst = new Rect();
     private Bitmap mask;
-    private boolean ready, released;
+    private boolean ready, released, fadeInStarted;
     private Theme theme = Theme.DAY;
 
     StageGhostView(Context c) {
@@ -50,6 +50,7 @@ final class StageGhostView extends View implements Theme.Themed {
     void showWhenReady() {
         ready = true;
         if (mask == null || released) return;
+        fadeInStarted = true;
         animate().alpha(viewAlpha(theme)).setDuration(220).setInterpolator(Ui.OUT).start();
     }
 
@@ -65,7 +66,14 @@ final class StageGhostView extends View implements Theme.Themed {
     @Override public void applyTheme(Theme t) {
         theme = t;
         paint.setColor(t.ghost);
-        if (ready && !released) showWhenReady();
+        if (ready && !released && mask != null) {
+            if (fadeInStarted && getAlpha() >= VIEW_ALPHA * 0.95f) {
+                animate().cancel();
+                setAlpha(viewAlpha(t));
+            } else {
+                showWhenReady();
+            }
+        }
         invalidate();
     }
 

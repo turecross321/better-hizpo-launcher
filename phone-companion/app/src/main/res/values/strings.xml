@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hizpo Bridge</string>
+    <string name="action_new_thread">New thread</string>
+    <string name="action_toggle_tts">Toggle spoken replies</string>
+    <string name="action_open_t3">Open T3 Code</string>
+    <string name="action_rollback">Offline Rollback Vault</string>
+    <string name="action_settings">Bridge settings</string>
+</resources>

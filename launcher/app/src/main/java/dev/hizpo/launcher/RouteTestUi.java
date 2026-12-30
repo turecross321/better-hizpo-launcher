@@ -685,7 +685,7 @@ final class RouteTestUi {
 
             stopBtn = Ui.place(this, new Btn(c).label("Stop", Ui.text(Ui.BOLD, 14)).radius(12), 458, 11, 48, 48);
             stopBtn.setContentDescription("Stop test drive");
-            stopBtn.skin((b, t) -> b.colors(Theme.alpha(t.red, t.night ? 0.24f : 0.14f), t.fillActive, t.red));
+            stopBtn.skin((b, t) -> b.colors(Theme.alpha(t.red, Theme.lerp(0.14f, 0.24f, t.nightAmount)), t.fillActive, t.red));
             stopBtn.setOnClickListener(v -> actions.onStop());
 
             hideBtn = Ui.place(this, new Btn(c).label("Hide", Ui.text(Ui.BOLD, 14)).radius(12), 510, 11, 50, 48);
@@ -778,12 +778,12 @@ final class RouteTestUi {
 
             int wrongBg = wrong == 0
                     ? theme.greenSoft
-                    : Theme.alpha(theme.red, theme.night ? 0.28f : 0.16f);
+                    : Theme.alpha(theme.red, Theme.lerp(0.16f, 0.28f, theme.nightAmount));
             int wrongFg = wrong == 0 ? theme.green : theme.red;
             x = drawBadge(c, x, 38f, wrong + " wrong", wrongBg, wrongFg);
 
             if (missingTiles > 0) {
-                int warnBg = Theme.alpha(theme.amber, theme.night ? 0.26f : 0.16f);
+                int warnBg = Theme.alpha(theme.amber, Theme.lerp(0.16f, 0.26f, theme.nightAmount));
                 drawBadge(c, x, 38f, missingTiles + " missing", warnBg, theme.amber);
             }
 

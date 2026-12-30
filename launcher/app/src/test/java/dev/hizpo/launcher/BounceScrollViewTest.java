@@ -100,4 +100,59 @@ public class BounceScrollViewTest {
         spring.step(2.0f);
         assertTrue(Float.isFinite(spring.value) && Math.abs(spring.value) <= 80f);
     }
+
+    @Test public void shouldAbsorbDownDuringActiveFlingSpringOrOverscroll() {
+        assertFalse(BounceScrollView.shouldAbsorbDown(false, false, 0f, false));
+        assertFalse(BounceScrollView.shouldAbsorbDown(false, false, 0.2f, false));
+        assertTrue(BounceScrollView.shouldAbsorbDown(true, false, 0f, false));
+        assertTrue(BounceScrollView.shouldAbsorbDown(false, true, 0f, false));
+        assertTrue(BounceScrollView.shouldAbsorbDown(false, false, 12f, false));
+        assertTrue(BounceScrollView.shouldAbsorbDown(false, false, -12f, false));
+        assertTrue(BounceScrollView.shouldAbsorbDown(false, false, 0f, true));
+    }
+
+    @Test public void isVerticalDragDisambiguatesScrollFromHorizontalAndWithinSlop() {
+        int slop = 8;
+        // Within slop: not a vertical drag
+        assertFalse(BounceScrollView.isVerticalDrag(0f, 8f, slop));
+        assertFalse(BounceScrollView.isVerticalDrag(3f, -8f, slop));
+        // Clear vertical drag: intercepted
+        assertTrue(BounceScrollView.isVerticalDrag(0f, 9f, slop));
+        assertTrue(BounceScrollView.isVerticalDrag(6f, -15f, slop));
+        // Horizontal or 45-degree drag: not intercepted as vertical
+        assertFalse(BounceScrollView.isVerticalDrag(20f, 5f, slop));
+        assertFalse(BounceScrollView.isVerticalDrag(12f, 12f, slop));
+    }
+
+    @Test public void tapGuardCancelsOnSlopOutOfBoundsOrCancel() {
+        int slop = 8;
+        BounceScrollView.TapGuard guard = new BounceScrollView.TapGuard(slop);
+
+        // Genuine tap within slop succeeds
+        guard.onDown(100f, 25f);
+        assertTrue(guard.onMove(104f, 28f, true));
+        assertTrue(guard.onUp(105f, 29f, true));
+        assertFalse(guard.isActive());
+
+        // Vertical scroll swipe > slop cancels tap
+        guard.onDown(100f, 25f);
+        assertFalse(guard.onMove(101f, 36f, true));
+        assertFalse(guard.onUp(101f, 36f, true));
+
+        // Horizontal swipe > slop cancels tap even inside wide row
+        guard.onDown(100f, 25f);
+        assertFalse(guard.onMove(115f, 26f, true));
+        assertFalse(guard.onUp(115f, 26f, true));
+
+        // Moving out of bounds cancels tap
+        guard.onDown(100f, 25f);
+        assertFalse(guard.onMove(102f, 26f, false));
+        assertFalse(guard.onUp(102f, 26f, true));
+
+        // ACTION_CANCEL aborts cleanly
+        guard.onDown(100f, 25f);
+        guard.cancel();
+        assertFalse(guard.isActive());
+        assertFalse(guard.onUp(100f, 25f, true));
+    }
 }

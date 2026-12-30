@@ -22,9 +22,9 @@ final class CallInfo {
     CallInfo(int phase, String name, String initials, String number, long talkingSince,
              boolean muted, boolean onPhone, boolean folded, boolean night, Bitmap photo) {
         this.phase = phase;
-        this.name = name;
-        this.initials = initials;
-        this.number = number;
+        this.name = name != null ? name : "";
+        this.initials = initials != null ? initials : "";
+        this.number = number != null ? number : "";
         this.talkingSince = talkingSince;
         this.muted = muted;
         this.onPhone = onPhone;

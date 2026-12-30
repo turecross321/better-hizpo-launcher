@@ -1,6 +1,5 @@
 package dev.hizpo.launcher;
 
-import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.ContentResolver;
@@ -35,6 +34,10 @@ import android.view.WindowManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -52,36 +55,43 @@ class CallOverlay {
             "com.nwd.android.phone.FloatBar");
     private static final String SERVICE = "com.bt.BTFeature";
     private static final int ANSWER = 14, HANG_UP = 15, SEND_TONE = 22, SWITCH_AUDIO = 28, SET_MUTE = 58;
-    private static final int INCOMING = 3, OUTGOING = 4; // key_bt_state; 5 and up is talking, below 3 no call
+    static final int INCOMING = 3, OUTGOING = 4; // key_bt_state; 5 and up is talking, below 3 no call
 
     private static final int NONE = 0, FULL = 1, BAR = 2; // what our window is
     private static final int LEAVE_MS = 220; // CallView's way out
     private static final int PHOTO_PX = 112;
+    private static final long OUTGOING_CONFIRM_MS = 350L;
+    private static final long CONTACT_RETRY_MS = 1200L;
+    static final long VOICE_GRACE_MS = 5000L;
 
     private static CallOverlay instance;
 
     private final Context context;
     private final ContentResolver settings;
+    private final Uri keyCallNumUri = Settings.System.getUriFor("key_call_num");
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService photoExec = Executors.newSingleThreadExecutor(r -> {
+    private final ExecutorService lookupExec = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(() -> {
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
             r.run();
-        }, "206CallPhoto");
+        }, "206CallLookup");
         t.setDaemon(true);
         return t;
     });
     private CallView view;
     private IBinder service;
 
-    private int state;
-    private String number = "", name = "", contact = "", photoKey = "", photoNumber = "";
+    private final CallSession session = new CallSession();
+    private String lookupKey = "", photoKey = "", photoNumber = "";
+    private String staleKeyCallNum = "";
+    private byte[] aaThumbBytes, photoThumbBytes;
     private Bitmap photo;
-    private int photoGen;
+    private int lookupGen;
     private long talkingSince;
     private boolean muted, onPhone, folded;
     private int shape = NONE;
     private boolean leaving;
+    private boolean outgoingConfirmScheduled, keyCallNumInFlight, keyCallNumChangedForCall, retryScheduled;
 
     /** Once per process; safe to call again. Main thread only. */
     static void start(Context context) {
@@ -94,7 +104,7 @@ class CallOverlay {
         if (o == null) return;
         // ContentObserver already tracks key_bt_state transitions; when no call is active,
         // skip the synchronous Settings.System Binder IPC and redundant HomeActivity.call(null).
-        if (!o.debug && o.state < INCOMING) return;
+        if (!o.debug && o.session.btState < INCOMING) return;
         o.update();
     }
 
@@ -117,24 +127,24 @@ class CallOverlay {
         if (spec.equals("off")) {
             o.debug = false;
             o.debugState = 0;
+            o.session.onIdle(0);
+            o.resetUiArtifacts();
         } else {
             String[] p = (spec + ":::::").split(":", -1);
             o.debug = true;
             o.debugState = p[0].startsWith("in") ? INCOMING : p[0].startsWith("out") ? OUTGOING : 5;
-            o.name = p[1];
-            o.number = p[2];
-            o.contact = o.number.isEmpty() ? "" : o.lookUp(o.number);
-            o.photo = null;
-            o.photoKey = "";
-            o.photoNumber = "";
-            o.photoGen++;
+            o.session.onIdle(0);
+            o.session.onBtState(o.debugState, SystemClock.elapsedRealtime());
+            o.session.onNumber(p[2]);
+            o.session.onAnnouncedName(p[1]);
+            o.resetUiArtifacts();
             long seconds = p[3].isEmpty() ? 0 : Long.parseLong(p[3]);
             o.talkingSince = o.debugState > OUTGOING ? Math.max(1, SystemClock.elapsedRealtime() - seconds * 1000) : 0;
             o.muted = p[4].contains("m");
             o.onPhone = p[4].contains("p");
             o.folded = p[4].contains("f");
             o.debugNight = p[4].contains("n");
-            o.state = o.debugState; // already in the call: do not reset the fold
+            o.requestLookup(false);
         }
         o.update();
     }
@@ -147,7 +157,11 @@ class CallOverlay {
             case "phone": onPhone = !onPhone; break;
             case "fold": folded = true; break;
             case "unfold": folded = false; break;
-            case "answer": debugState = 5; state = 5; talkingSince = SystemClock.elapsedRealtime(); break;
+            case "answer":
+                debugState = 5;
+                session.onBtState(5, SystemClock.elapsedRealtime());
+                talkingSince = SystemClock.elapsedRealtime();
+                break;
         }
         update();
     }
@@ -169,16 +183,37 @@ class CallOverlay {
 
         ContentObserver observer = new ContentObserver(handler) {
             @Override public void onChange(boolean self) {
+                onChange(self, null);
+            }
+
+            @Override public void onChange(boolean self, Uri uri) {
+                if (keyCallNumUri.equals(uri)) {
+                    keyCallNumChangedForCall = true;
+                    readKeyCallNumAsync(true);
+                    return;
+                }
                 update();
             }
         };
-        for (String key : new String[]{"key_bt_state", "mcu_backcar_state", "high_beam_state"}) {
+        for (String key : new String[]{"key_bt_state", "key_call_num", "mcu_backcar_state", "high_beam_state"}) {
             settings.registerContentObserver(Settings.System.getUriFor(key), false, observer);
         }
-        // Started in the middle of a call: the number was announced before we listened
-        if (Settings.System.getInt(settings, "key_bt_state", 0) >= INCOMING) {
-            setNumber(Settings.System.getString(settings, "key_call_num"));
-        }
+        // Snapshot any leftover key_call_num on startup off-thread: if a call is already in progress
+        // at process start we adopt it; if idle we record it as stale so it never triggers Assistant.
+        final int initialBtState = Settings.System.getInt(settings, "key_bt_state", 0);
+        lookupExec.execute(() -> {
+            String initialNum = readSettingString("key_call_num");
+            handler.post(() -> {
+                if (initialBtState < INCOMING && session.btState < INCOMING) {
+                    staleKeyCallNum = initialNum;
+                } else if (session.btState >= INCOMING && session.number.isEmpty() && !initialNum.isEmpty()) {
+                    if (session.onNumber(initialNum)) {
+                        requestLookup(false);
+                        update();
+                    }
+                }
+            });
+        });
         update();
     }
 
@@ -193,126 +228,257 @@ class CallOverlay {
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
             String action = intent.getAction();
+            boolean lookupNeeded = false;
             if (action.endsWith("_NUMBER")) {
-                setNumber(intent.getStringExtra("extra_phone_number"));
+                if (applyIncomingNumber(intent.getStringExtra("extra_phone_number"))) {
+                    lookupNeeded = true;
+                }
             }
-            String announced = intent.getStringExtra("extra_phone_name");
-            if (announced != null && !announced.isEmpty()) name = announced;
+            if (session.onAnnouncedName(intent.getStringExtra("extra_phone_name"))) {
+                lookupNeeded = true;
+            }
             if (action.endsWith("MIC_MUTE_STATE_CHANGE")) muted = intent.getBooleanExtra("extra_bt_mic_mute_state", muted);
             else if (action.endsWith("VOICE_AT_CAR")) onPhone = false;
             else if (action.endsWith("VOICE_AT_PHONE")) onPhone = true;
+            if (lookupNeeded) requestLookup(true);
             update();
         }
     };
 
-    private void setNumber(String value) {
-        if (value == null || value.isEmpty() || value.equals(number)) return;
-        number = value;
-        contact = lookUp(value);
+    private boolean applyIncomingNumber(String value) {
+        if (!session.onNumber(value)) return false;
+        handler.removeCallbacks(confirmOutgoing);
+        outgoingConfirmScheduled = false;
+        handler.removeCallbacks(retryLookup);
+        retryScheduled = false;
+        return true;
     }
 
-    /** The name in the Bluetooth phone book or system contacts, or empty. */
-    private String lookUp(String wanted) {
-        String end = lastDigits(wanted);
-        if (!end.isEmpty()) {
-            try (Cursor rows = settings.query(Uri.parse("content://com.nwd.bt.provider/phonebook"),
-                    new String[]{"phonebook_name", "phonebook_number"}, null, null, null)) {
-                while (rows != null && rows.moveToNext()) {
-                    String other = rows.getString(1);
-                    String found = rows.getString(0);
-                    if (other != null && lastDigits(other).equals(end) && found != null && !found.trim().isEmpty()) {
-                        return found.trim();
-                    }
-                }
-            } catch (SecurityException e) {
-                Log.w("206Home", "phone book permission missing", e);
-            } catch (RuntimeException e) {
-                Log.w("206Home", "phone book not readable", e);
-            }
+    private String readSettingString(String key) {
+        try {
+            String v = Settings.System.getString(settings, key);
+            return v != null ? v.trim() : "";
+        } catch (RuntimeException ignored) {
+            return "";
         }
-        String trimmed = wanted == null ? "" : wanted.trim();
-        if (trimmed.isEmpty()) return "";
-        Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(trimmed));
-        try (Cursor rows = settings.query(uri,
-                new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null)) {
-            if (rows != null && rows.moveToFirst()) {
-                String found = rows.getString(0);
-                if (found != null && !found.trim().isEmpty()) return found.trim();
-            }
-        } catch (SecurityException e) {
-            Log.w("206Home", "contacts permission missing", e);
-        } catch (RuntimeException e) {
-            Log.w("206Home", "contacts lookup failed", e);
-        }
-        return "";
     }
 
-    /** Queries a 112x112 contact thumbnail off-thread whenever caller number/name changes. */
-    private void requestPhoto() {
-        String who = name.isEmpty() ? contact : name;
-        String key = number + "\0" + who;
-        if (key.equals(photoKey)) return;
-        boolean sameNumber = !number.isEmpty() && number.equals(photoNumber);
-        photoKey = key;
-        if (sameNumber && photo != null) return;
-        photoNumber = number;
-        photo = null;
-        final int gen = ++photoGen;
-        final String qNum = number, qWho = who;
-        if (qNum.isEmpty() && qWho.isEmpty()) return;
-        photoExec.execute(() -> {
-            Bitmap bmp = queryPhoto(qNum, qWho);
+    private void readKeyCallNumAsync(boolean fromObserver) {
+        if (keyCallNumInFlight) return;
+        keyCallNumInFlight = true;
+        final int gen = lookupGen;
+        lookupExec.execute(() -> {
+            String num = readSettingString("key_call_num");
             handler.post(() -> {
-                if (gen != photoGen || state < INCOMING) return;
-                if (bmp != null) {
-                    photo = bmp;
+                keyCallNumInFlight = false;
+                if (gen != lookupGen) return;
+                if (session.btState < INCOMING) {
+                    staleKeyCallNum = num;
+                    return;
+                }
+                if (num.isEmpty()) return;
+                // Adopt key_call_num only if we started mid-call, key_call_num changed for this call,
+                // or it differs from the stale number that was sitting in Settings while idle.
+                boolean allowed = !session.sawIdleBeforeCall
+                        || fromObserver
+                        || keyCallNumChangedForCall
+                        || !numbersMatch(num, staleKeyCallNum);
+                if (!allowed) return;
+                if (applyIncomingNumber(num)) {
+                    requestLookup(true);
                     update();
                 }
             });
         });
     }
 
-    private Bitmap queryPhoto(String num, String who) {
-        String photoUri = null;
-        if (num != null && !num.isEmpty()) {
-            Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(num));
-            try (Cursor c = settings.query(uri,
-                    new String[]{ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI}, null, null, null)) {
-                if (c != null && c.moveToFirst()) photoUri = c.getString(0);
-            } catch (SecurityException e) {
-                Log.w("206Home", "contacts photo permission missing", e);
-                return null;
-            } catch (RuntimeException e) {
-                Log.w("206Home", "contacts photo lookup failed", e);
-            }
+    private final Runnable confirmOutgoing = () -> {
+        outgoingConfirmScheduled = false;
+        if (debug || session.btState != OUTGOING) return;
+        session.outgoingConfirmSettled = true;
+        update();
+    };
+
+    private final Runnable retryLookup = () -> {
+        retryScheduled = false;
+        if (session.btState < INCOMING) return;
+        if (!session.effectiveNumber().isEmpty() && session.displayName().isEmpty()) {
+            requestLookup(true);
         }
-        if ((photoUri == null || photoUri.isEmpty()) && who != null && !who.isEmpty()) {
-            Uri uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(who));
-            try (Cursor c = settings.query(uri,
-                    new String[]{ContactsContract.Contacts.PHOTO_THUMBNAIL_URI, ContactsContract.Contacts.DISPLAY_NAME},
-                    null, null, null)) {
-                String fallback = null;
-                while (c != null && c.moveToNext()) {
-                    String candidate = c.getString(0);
-                    if (candidate == null || candidate.isEmpty()) continue;
-                    String display = c.getString(1);
-                    if (display != null && display.trim().equalsIgnoreCase(who.trim())) {
-                        photoUri = candidate;
-                        break;
-                    }
-                    if (fallback == null) fallback = candidate;
+    };
+
+    private void resetUiArtifacts() {
+        handler.removeCallbacks(confirmOutgoing);
+        handler.removeCallbacks(retryLookup);
+        outgoingConfirmScheduled = false;
+        retryScheduled = false;
+        lookupKey = "";
+        photoKey = "";
+        photoNumber = "";
+        photoThumbBytes = null;
+        photo = null;
+        lookupGen++;
+        talkingSince = 0;
+        muted = onPhone = folded = false;
+    }
+
+    /** Queries phonebook / contacts / photo off the main thread whenever caller identity changes. */
+    private void requestLookup(boolean forceContactRetry) {
+        final String qNum = session.effectiveNumber();
+        final String currentWho = session.displayName();
+        final byte[] thumb = session.aaMatchesCurrentCall() ? aaThumbBytes : null;
+        final String nextLookupKey = qNum + "\0" + currentWho;
+        final boolean needContact = !qNum.isEmpty() && session.contact.isEmpty()
+                && (forceContactRetry || !nextLookupKey.equals(lookupKey));
+        final String nextPhotoKey = qNum + "\0" + currentWho + "\0" + (thumb != null ? thumb.length : 0);
+        final boolean sameNumber = !qNum.isEmpty() && qNum.equals(photoNumber);
+        final boolean needPhoto = (photo == null || (!sameNumber && !qNum.isEmpty()))
+                && !nextPhotoKey.equals(photoKey)
+                && (!qNum.isEmpty() || !currentWho.isEmpty() || (thumb != null && thumb.length > 0));
+        if (!needContact && !needPhoto) return;
+
+        lookupKey = nextLookupKey;
+        photoKey = nextPhotoKey;
+        if (!sameNumber) {
+            photo = null;
+            photoNumber = qNum;
+        }
+        photoThumbBytes = thumb;
+        final int gen = ++lookupGen;
+        final boolean alreadyRetried = retryScheduled;
+        lookupExec.execute(() -> {
+            LookupResult res = queryContactAndPhoto(qNum, currentWho, needContact, needPhoto, thumb);
+            handler.post(() -> {
+                if (gen != lookupGen || session.btState < INCOMING) return;
+                boolean changed = false;
+                if (!res.contactName.isEmpty() && session.onContactResolved(res.contactName, qNum)) {
+                    changed = true;
                 }
-                if (photoUri == null || photoUri.isEmpty()) photoUri = fallback;
-            } catch (SecurityException e) {
-                Log.w("206Home", "contacts photo permission missing", e);
-                return null;
-            } catch (RuntimeException e) {
-                Log.w("206Home", "contacts photo lookup failed", e);
+                if (res.photo != null && (photo == null || !qNum.equals(photoNumber) || res.photo != photo)) {
+                    photo = res.photo;
+                    photoNumber = qNum;
+                    changed = true;
+                }
+                if (changed) {
+                    update();
+                } else if (!alreadyRetried && !qNum.isEmpty() && session.displayName().isEmpty()) {
+                    retryScheduled = true;
+                    handler.postDelayed(retryLookup, CONTACT_RETRY_MS);
+                }
+            });
+        });
+    }
+
+    private static final class LookupResult {
+        final String contactName;
+        final Bitmap photo;
+
+        LookupResult(String contactName, Bitmap photo) {
+            this.contactName = contactName;
+            this.photo = photo;
+        }
+    }
+
+    private LookupResult queryContactAndPhoto(String num, String who, boolean needContact,
+                                              boolean needPhoto, byte[] aaThumb) {
+        String foundName = "";
+        String photoUri = null;
+        if (needContact && !num.isEmpty()) {
+            foundName = queryBtPhonebook(num);
+        }
+        if ((needContact && foundName.isEmpty()) || (needPhoto && photoUri == null)) {
+            if (!num.isEmpty()) {
+                for (String candidate : phoneLookupCandidates(num)) {
+                    Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                            Uri.encode(candidate));
+                    try (Cursor c = settings.query(uri,
+                            new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME,
+                                    ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI},
+                            null, null, null)) {
+                        while (c != null && c.moveToNext()) {
+                            String dn = c.getString(0);
+                            if (foundName.isEmpty() && isUsableCallerName(dn, num)) {
+                                foundName = dn.trim();
+                            }
+                            if (photoUri == null) {
+                                String p = c.getString(1);
+                                if (p != null && !p.isEmpty()) photoUri = p;
+                            }
+                            if (!foundName.isEmpty() && (!needPhoto || photoUri != null)) break;
+                        }
+                    } catch (SecurityException e) {
+                        Log.w("206Home", "contacts permission missing", e);
+                        break;
+                    } catch (RuntimeException e) {
+                        Log.w("206Home", "contacts lookup failed", e);
+                    }
+                    if (!foundName.isEmpty() && (!needPhoto || photoUri != null)) break;
+                }
             }
         }
-        if (photoUri == null || photoUri.isEmpty()) return null;
-        return decodeThumb(Uri.parse(photoUri));
+        Bitmap bmp = null;
+        if (needPhoto) {
+            if (photoUri != null && !photoUri.isEmpty()) {
+                bmp = decodeThumb(Uri.parse(photoUri));
+            }
+            if (bmp == null && aaThumb != null && aaThumb.length > 0) {
+                bmp = decodeThumbBytes(aaThumb);
+            }
+            String nameForPhoto = !foundName.isEmpty() ? foundName : who;
+            if (bmp == null && nameForPhoto != null && !nameForPhoto.isEmpty()) {
+                String byNameUri = queryContactPhotoByName(nameForPhoto);
+                if (byNameUri != null && !byNameUri.isEmpty()) {
+                    bmp = decodeThumb(Uri.parse(byNameUri));
+                }
+            }
+        }
+        return new LookupResult(foundName, bmp);
+    }
+
+    private String queryBtPhonebook(String wanted) {
+        if (normalizeDigits(wanted).isEmpty()) return "";
+        try (Cursor rows = settings.query(Uri.parse("content://com.nwd.bt.provider/phonebook"),
+                new String[]{"phonebook_name", "phonebook_number"}, null, null, null)) {
+            while (rows != null && rows.moveToNext()) {
+                String other = rows.getString(1);
+                String found = rows.getString(0);
+                if (other != null && numbersMatch(other, wanted) && isUsableCallerName(found, wanted)) {
+                    return found.trim();
+                }
+            }
+        } catch (SecurityException e) {
+            Log.w("206Home", "phone book permission missing", e);
+        } catch (RuntimeException e) {
+            Log.w("206Home", "phone book not readable", e);
+        }
+        return "";
+    }
+
+    private String queryContactPhotoByName(String who) {
+        Uri uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(who));
+        try (Cursor c = settings.query(uri,
+                new String[]{ContactsContract.Contacts.PHOTO_THUMBNAIL_URI, ContactsContract.Contacts.DISPLAY_NAME},
+                null, null, null)) {
+            String fallback = null;
+            while (c != null && c.moveToNext()) {
+                String candidate = c.getString(0);
+                if (candidate == null || candidate.isEmpty()) continue;
+                String display = c.getString(1);
+                if (display != null && display.trim().equalsIgnoreCase(who.trim())) {
+                    return candidate;
+                }
+                if (fallback == null) fallback = candidate;
+            }
+            return fallback;
+        } catch (SecurityException e) {
+            Log.w("206Home", "contacts photo permission missing", e);
+            return null;
+        } catch (RuntimeException e) {
+            Log.w("206Home", "contacts photo lookup failed", e);
+            return null;
+        }
     }
 
     private Bitmap decodeThumb(Uri uri) {
@@ -326,7 +492,19 @@ class CallOverlay {
                 if (total > 4 * 1024 * 1024) return null;
                 out.write(buf, 0, n);
             }
-            byte[] data = out.toByteArray();
+            return decodeThumbBytes(out.toByteArray());
+        } catch (IOException | SecurityException e) {
+            Log.w("206Home", "contact photo decode failed", e);
+            return null;
+        } catch (RuntimeException e) {
+            Log.w("206Home", "contact photo decode failed", e);
+            return null;
+        }
+    }
+
+    private static Bitmap decodeThumbBytes(byte[] data) {
+        if (data == null || data.length == 0) return null;
+        try {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, opts);
@@ -351,41 +529,53 @@ class CallOverlay {
             canvas.drawBitmap(raw, m, p);
             raw.recycle();
             return scaled;
-        } catch (IOException | SecurityException e) {
-            Log.w("206Home", "contact photo decode failed", e);
-            return null;
         } catch (RuntimeException e) {
-            Log.w("206Home", "contact photo decode failed", e);
+            Log.w("206Home", "contact photo bytes decode failed", e);
             return null;
         }
-    }
-
-    /** Enough of a number to match it with or without its country code. */
-    private static String lastDigits(String number) {
-        String digits = number.replaceAll("\\D", "");
-        return digits.substring(Math.max(0, digits.length() - 8));
     }
 
     /** Brings the screen in line with the call. */
     private void update() {
         int next = debug ? debugState : Settings.System.getInt(settings, "key_bt_state", 0);
         if (next < INCOMING) {
-            if (state >= INCOMING) { // the call is over
-                number = name = contact = photoKey = photoNumber = "";
-                photo = null;
-                photoGen++;
-                talkingSince = 0;
-                muted = onPhone = folded = false;
+            boolean wasInCall = session.btState >= INCOMING;
+            if (wasInCall) {
+                keyCallNumChangedForCall = false;
+                if (!debug && !session.number.isEmpty()) staleKeyCallNum = session.number;
+                session.clearAaCall();
+                aaThumbBytes = null;
+                resetUiArtifacts();
             }
-            state = next;
+            session.onIdle(next);
             HomeActivity.call(null);
             show(NONE);
             return;
         }
-        if (next == INCOMING && state != INCOMING) folded = false;
-        state = next;
-        if (state > OUTGOING && talkingSince == 0) talkingSince = SystemClock.elapsedRealtime();
-        requestPhoto();
+        if (next == INCOMING && session.btState != INCOMING) folded = false;
+        session.onBtState(next, SystemClock.elapsedRealtime());
+
+        if (!debug && session.shouldSuppress(SystemClock.elapsedRealtime())) {
+            if (next == OUTGOING && !session.outgoingConfirmSettled && !outgoingConfirmScheduled) {
+                outgoingConfirmScheduled = true;
+                handler.postDelayed(confirmOutgoing, OUTGOING_CONFIRM_MS);
+            }
+            if (session.number.isEmpty() && !keyCallNumInFlight) {
+                readKeyCallNumAsync(false);
+            }
+            HomeActivity.call(null);
+            show(NONE);
+            return;
+        }
+        if (outgoingConfirmScheduled) {
+            handler.removeCallbacks(confirmOutgoing);
+            outgoingConfirmScheduled = false;
+        }
+        if (!debug && session.number.isEmpty() && !keyCallNumInFlight) {
+            readKeyCallNumAsync(false);
+        }
+        if (session.btState > OUTGOING && talkingSince == 0) talkingSince = SystemClock.elapsedRealtime();
+        requestLookup(false);
 
         // The reverse camera matters more than the call, which carries on without a screen
         if (!debug && "1".equals(Settings.System.getString(settings, "mcu_backcar_state"))) {
@@ -427,10 +617,54 @@ class CallOverlay {
 
     static void setAndroidAutoActive(boolean active) {
         aaActive = active;
+        if (!active) {
+            CallOverlay o = instance;
+            if (o != null) {
+                o.runOnMain(() -> {
+                    o.session.clearAaAll();
+                    o.aaThumbBytes = null;
+                    o.update();
+                });
+            }
+        }
     }
 
     static void setAndroidAutoVisible(boolean visible) {
         aaProjectionVisible = visible;
+    }
+
+    /** Forwards AA voice/mic session state so Google Assistant HFP SCO never opens the call screen. */
+    static void setAaVoiceActive(boolean active) {
+        CallOverlay o = instance;
+        if (o == null) return;
+        o.runOnMain(() -> {
+            o.session.onAaVoiceActive(active, SystemClock.elapsedRealtime());
+            o.update();
+        });
+    }
+
+    /** Forwards decoded AAP CH_PHONE_STATUS caller metadata so AA contacts populate the call screen. */
+    static void setAaPhoneStatus(boolean active, int phase, String number, String name, byte[] thumbnail) {
+        CallOverlay o = instance;
+        if (o == null) return;
+        final byte[] thumbCopy = thumbnail != null && thumbnail.length > 0
+                ? Arrays.copyOf(thumbnail, thumbnail.length) : null;
+        o.runOnMain(() -> {
+            o.session.onAaPhoneStatus(active, number, name);
+            o.aaThumbBytes = active ? thumbCopy : null;
+            if (active) {
+                if (o.session.btState == INCOMING && phase == CallInfo.ACTIVE && o.talkingSince == 0) {
+                    o.talkingSince = SystemClock.elapsedRealtime();
+                }
+                o.requestLookup(false);
+            }
+            o.update();
+        });
+    }
+
+    private void runOnMain(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+        else handler.post(r);
     }
 
     private static boolean androidAuto() {
@@ -469,16 +703,310 @@ class CallOverlay {
     }
 
     private CallInfo describe() {
-        String who = name.isEmpty() ? contact : name;
+        String who = session.displayName();
+        String effectiveNum = session.effectiveNumber();
         boolean night = debug ? debugNight : "1".equals(Settings.System.getString(settings, "high_beam_state"));
-        return new CallInfo(state == INCOMING ? CallInfo.INCOMING : state == OUTGOING ? CallInfo.OUTGOING : CallInfo.ACTIVE,
-                who, initials(who), number, talkingSince, muted, onPhone, folded, night, photo);
+        int st = session.btState;
+        return new CallInfo(st == INCOMING ? CallInfo.INCOMING : st == OUTGOING ? CallInfo.OUTGOING : CallInfo.ACTIVE,
+                who, initials(who), effectiveNum, talkingSince, muted, onPhone, folded, night, photo);
     }
 
-    /** The first letters of the first and last word, or empty when no name is known. */
-    private static String initials(String name) {
-        String trimmed = name == null ? "" : name.trim();
-        if (trimmed.isEmpty()) return "";
+    /** Strips URI/extension markers and returns digits only for phone number comparison. */
+    static String normalizeDigits(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.regionMatches(true, 0, "tel:", 0, 4)) s = s.substring(4);
+        int semi = s.indexOf(';');
+        if (semi >= 0) s = s.substring(0, semi);
+        int comma = s.indexOf(',');
+        if (comma >= 0) s = s.substring(0, comma);
+        StringBuilder digits = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') digits.append(c);
+        }
+        return digits.toString();
+    }
+
+    private static String stripLeadingZeros(String digits) {
+        int i = 0;
+        while (i < digits.length() && digits.charAt(i) == '0') i++;
+        return i == 0 ? digits : digits.substring(i);
+    }
+
+    /** Matches two phone numbers across country codes, national trunk zeros, and punctuation. */
+    static boolean numbersMatch(String a, String b) {
+        String da = normalizeDigits(a), db = normalizeDigits(b);
+        if (da.isEmpty() || db.isEmpty()) return false;
+        if (da.equals(db)) return true;
+        String sa = stripLeadingZeros(da), sb = stripLeadingZeros(db);
+        if (!sa.isEmpty() && sa.equals(sb)) return true;
+        int minLen = Math.min(sa.length(), sb.length());
+        return minLen >= 7 && (sa.endsWith(sb) || sb.endsWith(sa));
+    }
+
+    /** Candidate strings to pass to ContactsContract.PhoneLookup from rawest to normalized. */
+    static List<String> phoneLookupCandidates(String raw) {
+        List<String> out = new ArrayList<>(3);
+        if (raw == null) return out;
+        String s = raw.trim();
+        if (s.regionMatches(true, 0, "tel:", 0, 4)) s = s.substring(4).trim();
+        int semi = s.indexOf(';');
+        if (semi >= 0) s = s.substring(0, semi).trim();
+        int comma = s.indexOf(',');
+        if (comma >= 0) s = s.substring(0, comma).trim();
+        if (!s.isEmpty()) out.add(s);
+        String digits = normalizeDigits(s);
+        if (!digits.isEmpty()) {
+            String plusForm = s.startsWith("+") ? "+" + digits
+                    : digits.startsWith("00") && digits.length() > 4 ? "+" + digits.substring(2)
+                    : digits;
+            if (!out.contains(plusForm)) out.add(plusForm);
+            if (!out.contains(digits)) out.add(digits);
+        }
+        return out;
+    }
+
+    static boolean isAssistantLabel(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        return s.equals("voice recognition") || s.equals("voice dial") || s.equals("voice dialing")
+                || s.equals("google assistant") || s.equals("assistant") || s.equals("siri")
+                || s.equals("voice search") || s.equals("voice command");
+    }
+
+    static boolean isPlaceholderName(String raw) {
+        if (raw == null) return true;
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        return s.isEmpty() || s.equals("null") || s.equals("(null)")
+                || s.equals("unknown") || s.equals("unknown number") || s.equals("unknown caller")
+                || s.equals("private") || s.equals("private number") || s.equals("withheld")
+                || s.equals("restricted") || s.equals("anonymous") || s.equals("no caller id")
+                || s.equals("unavailable");
+    }
+
+    static boolean looksLikePhoneNumber(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (s.isEmpty()) return false;
+        if (s.regionMatches(true, 0, "tel:", 0, 4)) s = s.substring(4).trim();
+        boolean hasDigit = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetter(c)) return false;
+            if (c >= '0' && c <= '9') hasDigit = true;
+            else if (c != '+' && c != '-' && c != '(' && c != ')' && c != '.' && c != '/'
+                    && c != '*' && c != '#' && !Character.isWhitespace(c)) {
+                return false;
+            }
+        }
+        return hasDigit;
+    }
+
+    /** True only when candidate is a real human/caller name (never blank, placeholder, assistant, or number). */
+    static boolean isUsableCallerName(String candidate, String callerNumber) {
+        if (isPlaceholderName(candidate) || isAssistantLabel(candidate) || looksLikePhoneNumber(candidate)) {
+            return false;
+        }
+        String trimmed = candidate.trim();
+        boolean hasLetter = false;
+        for (int i = 0; i < trimmed.length(); ) {
+            int cp = trimmed.codePointAt(i);
+            if (Character.isLetter(cp)) {
+                hasLetter = true;
+                break;
+            }
+            i += Character.charCount(cp);
+        }
+        if (!hasLetter) return false;
+        return callerNumber == null || callerNumber.trim().isEmpty() || !numbersMatch(trimmed, callerNumber);
+    }
+
+    /**
+     * Pure gate distinguishing Google Assistant / HFP SCO / Voice Recognition from real calls.
+     * Real incoming calls (state 3, or any call that passed through state 3) are NEVER suppressed,
+     * even when caller ID is hidden/private/empty.
+     */
+    static boolean shouldSuppressNonCall(int btState,
+                                         boolean sawIdleBeforeCall,
+                                         boolean hadIncoming,
+                                         boolean hasRealCallerInfo,
+                                         boolean aaCallActive,
+                                         boolean aaVoiceActive,
+                                         boolean withinVoiceGrace,
+                                         boolean assistantLabel,
+                                         boolean outgoingSettled) {
+        if (btState < INCOMING) return true;
+        if (btState == INCOMING || hadIncoming || aaCallActive) return false;
+        if (assistantLabel && !hasRealCallerInfo) return true;
+        if ((aaVoiceActive || withinVoiceGrace) && !hasRealCallerInfo) return true;
+        if (!hasRealCallerInfo) {
+            if (btState == OUTGOING) return true;
+            if (btState >= 5 && sawIdleBeforeCall) return true;
+            if (btState > 5) return true;
+        }
+        return false;
+    }
+
+    /** Testable pure call-session state holding HFP + contact + AA metadata and suppression state. */
+    static final class CallSession {
+        int btState;
+        boolean sawIdleBeforeCall;
+        boolean hadIncoming;
+        boolean outgoingConfirmSettled;
+        String number = "";
+        String name = "";
+        String contact = "";
+        String rawAnnouncedName = "";
+        boolean aaCallActive;
+        String aaCallNumber = "";
+        String aaCallName = "";
+        boolean aaVoiceActive;
+        long aaVoiceEndedAtMs;
+
+        void onIdle(int nextState) {
+            btState = nextState;
+            sawIdleBeforeCall = true;
+            hadIncoming = false;
+            outgoingConfirmSettled = false;
+            number = "";
+            name = "";
+            contact = "";
+            rawAnnouncedName = "";
+        }
+
+        void clearAaCall() {
+            aaCallActive = false;
+            aaCallNumber = "";
+            aaCallName = "";
+        }
+
+        void clearAaAll() {
+            clearAaCall();
+            aaVoiceActive = false;
+            aaVoiceEndedAtMs = 0L;
+        }
+
+        void onBtState(int nextState, long nowMs) {
+            if (nextState == INCOMING) {
+                hadIncoming = true;
+                outgoingConfirmSettled = false;
+            }
+            btState = nextState;
+        }
+
+        boolean onNumber(String raw) {
+            if (raw == null) return false;
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty()) return false;
+            if (isAssistantLabel(trimmed)) {
+                rawAnnouncedName = trimmed;
+                return false;
+            }
+            if (isPlaceholderName(trimmed)) return false;
+            if (!number.isEmpty() && numbersMatch(trimmed, number)) {
+                if (trimmed.length() > number.length()) number = trimmed;
+                return contact.isEmpty();
+            }
+            if (!number.isEmpty()) {
+                contact = "";
+                name = "";
+                rawAnnouncedName = "";
+            }
+            number = trimmed;
+            return true;
+        }
+
+        boolean onAnnouncedName(String raw) {
+            if (raw == null) return false;
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty()) return false;
+            rawAnnouncedName = trimmed;
+            if (isUsableCallerName(trimmed, effectiveNumber())) {
+                if (!trimmed.equals(name)) {
+                    name = trimmed;
+                    return true;
+                }
+                return false;
+            }
+            if (looksLikePhoneNumber(trimmed) && number.isEmpty()) {
+                return onNumber(trimmed);
+            }
+            return false;
+        }
+
+        boolean onContactResolved(String found, String forNumber) {
+            if (forNumber != null && !forNumber.isEmpty()
+                    && !number.isEmpty() && !numbersMatch(forNumber, number)) {
+                return false;
+            }
+            if (!isUsableCallerName(found, effectiveNumber())) return false;
+            String trimmed = found.trim();
+            if (trimmed.equals(contact)) return false;
+            contact = trimmed;
+            return true;
+        }
+
+        void onAaPhoneStatus(boolean active, String num, String callerName) {
+            aaCallActive = active;
+            if (!active) {
+                aaCallNumber = "";
+                aaCallName = "";
+                return;
+            }
+            String tNum = num != null ? num.trim() : "";
+            String tName = callerName != null ? callerName.trim() : "";
+            aaCallNumber = tNum;
+            String effNum = !effectiveNumber().isEmpty() ? effectiveNumber() : tNum;
+            aaCallName = isUsableCallerName(tName, effNum) ? tName : "";
+            if (!tNum.isEmpty() && number.isEmpty() && !isPlaceholderName(tNum) && !isAssistantLabel(tNum)) {
+                onNumber(tNum);
+            }
+        }
+
+        void onAaVoiceActive(boolean active, long nowMs) {
+            if (active) {
+                aaVoiceActive = true;
+                aaVoiceEndedAtMs = 0L;
+            } else if (aaVoiceActive) {
+                aaVoiceActive = false;
+                aaVoiceEndedAtMs = nowMs;
+            }
+        }
+
+        boolean aaMatchesCurrentCall() {
+            return aaCallActive && (number.isEmpty() || aaCallNumber.isEmpty() || numbersMatch(number, aaCallNumber));
+        }
+
+        String effectiveNumber() {
+            return !number.isEmpty() ? number : (aaCallActive ? aaCallNumber : "");
+        }
+
+        String displayName() {
+            String eff = effectiveNumber();
+            if (isUsableCallerName(name, eff)) return name;
+            if (isUsableCallerName(contact, eff)) return contact;
+            if (aaMatchesCurrentCall() && isUsableCallerName(aaCallName, eff)) return aaCallName;
+            return "";
+        }
+
+        boolean hasRealCallerInfo() {
+            return !effectiveNumber().isEmpty() || !displayName().isEmpty();
+        }
+
+        boolean shouldSuppress(long nowMs) {
+            boolean withinGrace = !aaVoiceActive && aaVoiceEndedAtMs > 0L
+                    && (nowMs - aaVoiceEndedAtMs) <= VOICE_GRACE_MS;
+            boolean assistant = isAssistantLabel(rawAnnouncedName) || isAssistantLabel(number);
+            return shouldSuppressNonCall(btState, sawIdleBeforeCall, hadIncoming, hasRealCallerInfo(),
+                    aaMatchesCurrentCall(), aaVoiceActive, withinGrace, assistant, outgoingConfirmSettled);
+        }
+    }
+
+    /** The first letters of the first and last word, or empty when no usable name is known. */
+    static String initials(String name) {
+        if (!isUsableCallerName(name, "")) return "";
+        String trimmed = name.trim();
         String first = "", last = "";
         int count = 0;
         for (String word : trimmed.split("\\s+")) {
@@ -489,17 +1017,7 @@ class CallOverlay {
             count++;
         }
         if (count == 1) return first;
-        if (count > 1) return first + last;
-        int cp = trimmed.codePointAt(0);
-        for (int i = 0; i < trimmed.length(); ) {
-            int c = trimmed.codePointAt(i);
-            if (Character.isLetterOrDigit(c)) {
-                cp = c;
-                break;
-            }
-            i += Character.charCount(c);
-        }
-        return new String(Character.toChars(Character.toUpperCase(cp)));
+        return count > 1 ? first + last : "";
     }
 
     private static String firstLetter(String word) {
@@ -528,7 +1046,7 @@ class CallOverlay {
     }
 
     private void act(String action) {
-        if (state < INCOMING) return;
+        if (session.btState < INCOMING) return;
         if (debug && !action.startsWith("key")) { debugAct(action); return; }
         switch (action) {
             case "answer": send(ANSWER, null); break;

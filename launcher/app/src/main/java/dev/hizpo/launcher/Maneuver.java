@@ -28,7 +28,12 @@ final class Maneuver {
     }
 
     static Maneuver of(NavFeed.NavInfo n) {
-        return of(n.turnEvent, n.turnSide, n.turnNumber, RoadGraph.rightHandTraffic);
+        int ev = NavFeed.refineTurnEventByAngle(n.turnEvent, n.turnAngle);
+        Maneuver m = of(ev, n.turnSide, n.turnNumber, RoadGraph.rightHandTraffic);
+        if (m.kind == Kind.ROUNDABOUT && n.turnNumber <= 0 && n.turnAngle != 0) {
+            return new Maneuver(m.kind, m.dir, m.exitNumber, NavFeed.signedTurnAngle(n.turnAngle), m.anticlockwise, m.caption);
+        }
+        return m;
     }
 
     /**

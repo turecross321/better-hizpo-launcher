@@ -1868,7 +1868,8 @@ final class MapTileStore {
             }
             if (shownWall != null && !sameWall(wall, shownWall)
                     && in.nowMs - g.headingMs <= NavMatcher.MAX_HEADING_AGE_MS
-                    && !NavMatcher.navStale(Math.max(0L, in.nowMs - g.navAliveMs), g.nav.distanceMeters, Math.max(0f, in.speedMps))) {
+                    && !NavMatcher.navStale(Math.max(0L, in.nowMs - (g.navAliveMs > 0L ? g.navAliveMs : g.navMs)),
+                            g.nav.distanceMeters, Math.max(0f, in.speedMps))) {
                 long fixAge = in.nowMs - g.fixMs;
                 if (WallHold.holds(shownWall, g.carXm, g.carYm, g.headingDeg, g.accuracyM, fixAge)
                         && (wall == null ? WallHold.reasonAllowsHold(matcher.reason) : wallFarAhead(wall, g))) {
@@ -2017,11 +2018,12 @@ final class MapTileStore {
                                      double originXm, double originYm, double cosLat, Snapshot snap) {
         long fixAge = now - g.fixMs;
         long navAge = Math.max(0L, now - g.navMs);
+        long navAliveAge = Math.max(0L, now - (g.navAliveMs > 0L ? g.navAliveMs : g.navMs));
         float v = Math.max(0f, g.speedMps);
         boolean inputsValid = g.accuracyM > 0f && g.accuracyM <= NavMatcher.KEEP_ACCURACY_M
                 && fixAge <= NavMatcher.MAX_FIX_AGE_MS
                 && !Float.isNaN(g.headingDeg) && now - g.headingMs <= NavMatcher.MAX_HEADING_AGE_MS
-                && !NavMatcher.navStale(navAge, g.nav.distanceMeters, v);
+                && !NavMatcher.navStale(navAliveAge, g.nav.distanceMeters, v);
         if (!inputsValid) {
             heldGuards.clear();
             lastGuardsNavKey = "";

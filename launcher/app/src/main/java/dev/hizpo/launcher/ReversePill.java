@@ -34,7 +34,7 @@ final class ReversePill extends View implements Theme.Themed {
         card.theme(t);
         r.setColor(0xFFFFFFFF);
         word.setColor(t.ink);
-        red = t.night ? 0xFFE03A3A : 0xFFD92B2B;
+        red = Theme.lerpColor(0xFFD92B2B, 0xFFE03A3A, t.nightAmount);
         invalidate();
     }
 

@@ -151,7 +151,9 @@ final class CarStageView implements Choreographer.FrameCallback {
     private volatile String currentPlate;
     private static final float BULB_RISE_TAU_S = 0.048f;
     private static final float BULB_FALL_TAU_S = 0.135f;
-    private float bulbIndL, bulbIndR, bulbBrake, bulbRev, bulbHead, bulbTail, bulbFogF, bulbFogR;
+    private float bulbIndL, bulbIndR, bulbBrake, bulbRev, bulbHead, bulbTail, bulbFogF, bulbFogR, bulbAuxHella;
+    private CarAccessories.State accessories = CarAccessories.State.DEFAULT;
+    private boolean lampHighBeam;
 
     // Ground shadow & headlight beams
     private int shadowEntity, beamLeftEntity, beamRightEntity;
@@ -268,8 +270,47 @@ final class CarStageView implements Choreographer.FrameCallback {
             return driving && speedKmh < 2f;
         }
 
+        static boolean canStartStunt(boolean hasAsset, boolean arrived, boolean hasMove,
+                                     boolean driving, boolean reverseOn, float speedKmh) {
+            return hasAsset && arrived && !hasMove && !driving && !reverseOn && speedKmh <= 0f;
+        }
+
         static boolean isShowingDoors(boolean facing, boolean reverseOn, boolean driving, boolean doorAjar) {
-            return facing && !reverseOn && !driving && doorAjar;
+            return isShowingDoors(facing, false, reverseOn, driving, doorAjar);
+        }
+
+        static boolean isShowingDoors(boolean facing, boolean stunt, boolean reverseOn, boolean driving, boolean doorAjar) {
+            return facing && !stunt && !reverseOn && !driving && doorAjar;
+        }
+
+        static boolean isShowingBothDoors(boolean facing, boolean stunt, boolean reverseOn, boolean driving,
+                                          boolean leftOpen, boolean rightOpen) {
+            return facing && !stunt && !reverseOn && !driving && leftOpen && rightOpen;
+        }
+
+        static boolean isOpeningAllowed(boolean arrived, boolean hasMove, float arrivalMs, float moveDurationMs) {
+            return arrived || (hasMove && arrivalMs > moveDurationMs - 1500f);
+        }
+
+        private static final float[] DOOR_LOOK_AT = {1.2f, -1.2f, 0.4f, 2.7f};
+
+        static float openYaw(boolean leftDoor, boolean rightDoor, boolean bonnet, boolean boot) {
+            if (!leftDoor && !rightDoor && !bonnet && !boot) return PARKED_YAW;
+            float best = PARKED_YAW, score = -Float.MAX_VALUE;
+            for (int i = 0; i < 72; i++) {
+                float at = (float) (i / 72.0 * Math.PI * 2.0);
+                float seen = Float.MAX_VALUE;
+                if (leftDoor) seen = Math.min(seen, (float) Math.cos(at - DOOR_LOOK_AT[0]));
+                if (rightDoor) seen = Math.min(seen, (float) Math.cos(at - DOOR_LOOK_AT[1]));
+                if (bonnet) seen = Math.min(seen, (float) Math.cos(at - DOOR_LOOK_AT[2]));
+                if (boot) seen = Math.min(seen, (float) Math.cos(at - DOOR_LOOK_AT[3]));
+                seen += 0.001f * (float) Math.cos(at - PARKED_YAW);
+                if (seen > score) {
+                    score = seen;
+                    best = at;
+                }
+            }
+            return best;
         }
 
         static float homeYaw(boolean reverseOn, boolean driving, boolean showingDoors, float openYaw,
@@ -302,6 +343,70 @@ final class CarStageView implements Choreographer.FrameCallback {
         static float wheelSpinKmh(boolean hasSpeed, float speedKmh, boolean drive, float trackSpeedMps) {
             float eff = hasSpeed ? speedKmh : (drive ? trackSpeedMps * 3.6f : 0f);
             return eff >= 3f ? eff : 0f;
+        }
+    }
+
+    /**
+     * Pure-Java synchronized Day<->Night curve evaluator shared with {@link HomeActivity}'s master clock.
+     * Supports smooth mid-flight retargeting and immediate snap ({@code durationNs <= 0}).
+     */
+    static final class NightTransition {
+        float value;
+        float from;
+        float to;
+        long startNs;
+        long durationNs;
+        boolean active;
+
+        void snap(float target) {
+            float clamped = Math.max(0f, Math.min(1f, Float.isNaN(target) ? 0f : target));
+            value = from = to = clamped;
+            startNs = 0L;
+            durationNs = 0L;
+            active = false;
+        }
+
+        void start(float fromFrac, float toFrac, long startNs, long durationNs) {
+            float f = Math.max(0f, Math.min(1f, Float.isNaN(fromFrac) ? 0f : fromFrac));
+            float t = Math.max(0f, Math.min(1f, Float.isNaN(toFrac) ? 0f : toFrac));
+            if (durationNs <= 0L || Math.abs(t - f) < 1e-4f) {
+                snap(t);
+                return;
+            }
+            this.from = f;
+            this.to = t;
+            this.startNs = startNs;
+            this.durationNs = durationNs;
+            this.value = f;
+            this.active = true;
+        }
+
+        float sampleAt(long nowNs) {
+            if (!active) return value;
+            long elapsed = nowNs - startNs;
+            if (elapsed <= 0L) return from;
+            if (elapsed >= durationNs) return to;
+            float u = (float) elapsed / (float) durationNs;
+            return from + (to - from) * Theme.ease(u);
+        }
+
+        /** Advances to {@code nowNs} (same monotonic clock as {@code startNs}); returns true while still in flight. */
+        boolean step(long nowNs) {
+            if (!active) return false;
+            long elapsed = nowNs - startNs;
+            if (elapsed <= 0L) {
+                value = from;
+                return true;
+            }
+            if (elapsed >= durationNs) {
+                value = to;
+                from = to;
+                active = false;
+                return false;
+            }
+            float u = (float) elapsed / (float) durationNs;
+            value = from + (to - from) * Theme.ease(u);
+            return true;
         }
     }
 
@@ -345,6 +450,8 @@ final class CarStageView implements Choreographer.FrameCallback {
     private float catchSpin; // the view's speed when a finger came down on it, which dies away under the finger
     private float lookBlend; // 0 framing the stunt, 1 pivoting about the car, while the view is turned
     private float stand = 1f, standAim = 1f, low = 0f, road = 0f, night = 0f, high = 0f, climb = 0f, atEase = 1f;
+    private final NightTransition nightTransition = new NightTransition();
+    private boolean nightDrivenByTheme;
     private float dockOffset = DOCK, asideWidth = 360f, lit = 1f;
     private float beamX, carY, beamZ, beamHeading, beamReach; // where the car stands, for its pools of light & visualizer
     private float smoothSpeed = -1f, accelPitch = 0f, accelPitchVel = 0f;
@@ -383,6 +490,11 @@ final class CarStageView implements Choreographer.FrameCallback {
     private Fence warming;
     private long warmStartNs;
     private volatile Consumer<Boolean> onCarReady;
+    private volatile Consumer<Boolean> onSurfaceReady;
+    private int surfaceGen; // main thread only: bumped on every surface attach/detach
+    private boolean surfaceReadyMain; // main thread only: last state delivered to onSurfaceReady
+    private int swapChainGen = -1; // GL thread only: surfaceGen owning swapChain
+    private boolean surfaceRendered; // GL thread only: true once renderer.endFrame() succeeds on swapChain
     private volatile Runnable onArrivalFinished;
     private boolean arrivalFinishedNotified;
     private boolean ghostDrawn; // whether the car's own ghost is on screen, for the page's to give way to
@@ -639,6 +751,57 @@ final class CarStageView implements Choreographer.FrameCallback {
         this.onCarReady = onCarReady;
     }
 
+    /**
+     * Told on the main thread when the active SwapChain loses its surface (synchronously with {@code false}
+     * inside {@code onDetachedFromSurface}/{@code onNativeWindowChanged} so the UI cover appears on the
+     * exact same frame) and when the first themed frame finishes rendering onto that SwapChain (posted with
+     * {@code true} right after {@code renderer.endFrame()}).
+     */
+    void setOnSurfaceReady(Consumer<Boolean> cb) {
+        this.onSurfaceReady = cb;
+        if (cb != null) cb.accept(surfaceReadyMain);
+    }
+
+    private void notifySurfaceReadyMain(boolean ready) {
+        surfaceReadyMain = ready;
+        Consumer<Boolean> cb = onSurfaceReady;
+        if (cb != null) cb.accept(ready);
+    }
+
+    /**
+     * Drives the 3D scene's {@code night} factor in exact lockstep with {@link HomeActivity}'s UI crossfade
+     * using a shared {@code SystemClock.elapsedRealtimeNanos()} start timestamp and {@link Theme#ease}.
+     * Pass {@code durationNs <= 0} to snap immediately.
+     */
+    void setNightTransition(float from, float to, long startNs, long durationNs) {
+        onGl(() -> {
+            nightDrivenByTheme = true;
+            float prev = night;
+            nightTransition.start(from, to, startNs, durationNs);
+            if (!firstCarFrameRendered || durationNs <= 0L) {
+                nightTransition.snap(to);
+            }
+            night = nightTransition.value;
+            if (engine != null && night != lastClearNight) {
+                updateClearColor();
+                lastClearNight = night;
+            }
+            // If paused behind an opaque panel when theme flips, mark the old-theme frame stale so
+            // returning to Home keeps the cover up until the first new-theme frame renders.
+            if (suspended && (Math.abs(to - prev) > 1e-3f || Math.abs(night - prev) > 1e-3f)) {
+                dirtyWhileSuspended = true;
+                if (surfaceRendered && swapChainGen >= 0) {
+                    surfaceRendered = false;
+                    final int staleGen = swapChainGen;
+                    mainHandler.post(() -> {
+                        if (staleGen == surfaceGen) notifySurfaceReadyMain(false);
+                    });
+                }
+            }
+            wake();
+        });
+    }
+
     /** Told on the app's thread once the initial drive-in entrance finishes so deferred startup work never collides with it. */
     void setOnArrivalFinished(Runnable onArrivalFinished) {
         this.onArrivalFinished = onArrivalFinished;
@@ -779,6 +942,13 @@ final class CarStageView implements Choreographer.FrameCallback {
         HomeActivity.mark("car: init done");
 
         clearOpts.clear = true;
+        if (!nightDrivenByTheme) {
+            night = lightsOn ? 1f : 0f;
+            nightTransition.snap(night);
+        } else {
+            night = nightTransition.value;
+        }
+        lastClearNight = night;
         updateClearColor();
 
     }
@@ -787,10 +957,14 @@ final class CarStageView implements Choreographer.FrameCallback {
     private void attachSurface() {
         uiHelper.setRenderCallback(new UiHelper.RendererCallback() {
             @Override public void onNativeWindowChanged(Surface surface) {
+                final int gen = ++surfaceGen;
+                notifySurfaceReadyMain(false);
                 gl.post(() -> {
                     if (engine == null) return;
                     if (swapChain != null) engine.destroySwapChain(swapChain);
                     swapChain = engine.createSwapChain(surface, 0);
+                    swapChainGen = gen;
+                    surfaceRendered = false;
                     dirtyWhileSuspended = true;
                     lateRun = 0;
                     freshWakeFrame = true;
@@ -801,12 +975,16 @@ final class CarStageView implements Choreographer.FrameCallback {
                 });
             }
             @Override public void onDetachedFromSurface() {
+                ++surfaceGen;
+                notifySurfaceReadyMain(false);
                 CountDownLatch done = new CountDownLatch(1);
                 gl.post(() -> {
                     if (swapChain != null && engine != null) {
                         engine.destroySwapChain(swapChain);
                         swapChain = null;
                     }
+                    swapChainGen = -1;
+                    surfaceRendered = false;
                     done.countDown();
                 });
                 try {
@@ -1427,6 +1605,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         }
 
         setPlateOnGl(pendingPlate);
+        syncAccessoriesOnGl();
 
         // Start entrance unless already driving
         if (!driving) {
@@ -1548,8 +1727,8 @@ final class CarStageView implements Choreographer.FrameCallback {
                     wake();
                 }
                 if (decodeDoors(value)) {
-                    follow(speedKmh, reverseOn, doors);
-                    retarget();
+                    boolean flipped = follow(speedKmh, reverseOn, doors);
+                    if (flipped || !stunt) retarget();
                     wake();
                 }
                 break;
@@ -1560,8 +1739,8 @@ final class CarStageView implements Choreographer.FrameCallback {
                     for (int i = 0; i < DOOR_KEYS.length; i++) {
                         if (o.has(DOOR_KEYS[i])) doors[i] = o.getBoolean(DOOR_KEYS[i]);
                     }
-                    follow(speedKmh, reverseOn, doors);
-                    retarget();
+                    boolean flipped = follow(speedKmh, reverseOn, doors);
+                    if (flipped || !stunt) retarget();
                     wake();
                 } catch (Exception ignored) {}
                 break;
@@ -1818,27 +1997,33 @@ final class CarStageView implements Choreographer.FrameCallback {
         if (t >= 1.6f) antennaMs = -1f;
     }
 
-    /** Whether the point is within the box around the parked car, as it appears on screen. */
+    /** Whether the point is within the box around the parked car (including any open doors), as it appears on screen. */
     private boolean onCar(float x, float y) {
+        float xMin = doors[1] ? -1.45f : -0.85f;
+        float xMax = doors[0] ? 1.45f : 0.85f;
+        float yMax = (doors[2] || doors[3]) ? 1.65f : 1.35f;
         float left = Float.MAX_VALUE, top = Float.MAX_VALUE, right = -Float.MAX_VALUE, bottom = -Float.MAX_VALUE;
         for (int i = 0; i < 8; i++) {
-            float[] at = onScreen((i & 1) == 0 ? -0.85f : 0.85f, (i & 2) == 0 ? 0f : 1.35f, (i & 4) == 0 ? -1.9f : 1.9f);
+            float[] at = onScreen((i & 1) == 0 ? xMin : xMax, (i & 2) == 0 ? 0f : yMax, (i & 4) == 0 ? -1.9f : 1.9f);
             left = Math.min(left, at[0]); right = Math.max(right, at[0]);
             top = Math.min(top, at[1]); bottom = Math.max(bottom, at[1]);
         }
         return x >= left && x <= right && y >= top && y <= bottom;
     }
 
-    /** Only when parked and shut; driving off or reversing cuts it short, like the entrance. */
+    /** Only when parked (doors may be open); driving off or reversing cuts it short, like the entrance. */
     private void showOff() {
-        if (asset == null || !arrived || move != null || driving || reverseOn || speedKmh > 0f
-                || doors[0] || doors[1] || doors[2] || doors[3]) return;
+        if (!CameraLogic.canStartStunt(asset != null, arrived, move != null, driving, reverseOn, speedKmh)) return;
+        gl.removeCallbacks(returnTask);
         int next = new Random().nextInt(CarArrivals.STUNTS.length - (lastStunt < 0 ? 0 : 1));
         if (lastStunt >= 0 && next >= lastStunt) next++; // never the same one twice running
         lastStunt = next;
         move = CarArrivals.stunt(CarArrivals.STUNTS[next]);
         stunt = true;
         looking = false;
+        pendingYaw = 0f;
+        catchSpin = 0f;
+        spin = 0f;
         skidSample = 0; // marks already there stay, and the new ones join them
         for (int w = 0; w < 4; w++) skidding[w] = false;
         arrivalMs = cutMs = 0f;
@@ -1855,7 +2040,8 @@ final class CarStageView implements Choreographer.FrameCallback {
     }
 
     private boolean showing() {
-        return CameraLogic.isShowingDoors(facing, reverseOn, driving, doors[0] || doors[1] || doors[2] || doors[3]);
+        return CameraLogic.isShowingDoors(facing, stunt, reverseOn, driving,
+                doors[0] || doors[1] || doors[2] || doors[3]);
     }
 
     private float homeYaw() {
@@ -1869,16 +2055,7 @@ final class CarStageView implements Choreographer.FrameCallback {
     }
 
     private float openYaw() {
-        float[] lookAt = {1.2f, -1.2f, 0.4f, 2.7f};
-        float best = PARKED_YAW, score = -Float.MAX_VALUE;
-        for (int i = 0; i < 72; i++) {
-            float at = (float) (i / 72.0 * Math.PI * 2.0);
-            float seen = Float.MAX_VALUE;
-            for (int d = 0; d < 4; d++) if (doors[d]) seen = Math.min(seen, (float) Math.cos(at - lookAt[d]));
-            seen += 0.001f * (float) Math.cos(at - PARKED_YAW);
-            if (seen > score) { score = seen; best = at; }
-        }
-        return best;
+        return CameraLogic.openYaw(doors[0], doors[1], doors[2], doors[3]);
     }
 
     private void retarget() {
@@ -2436,7 +2613,8 @@ final class CarStageView implements Choreographer.FrameCallback {
                 dirtyWhileSuspended = true;
             }
         }
-        if (dirtyWhileSuspended || !firstCarFrameRendered || !warmedUp || move != null || driving || spin != 0f) {
+        if (dirtyWhileSuspended || !firstCarFrameRendered || !warmedUp || !surfaceRendered
+                || nightTransition.active || move != null || driving || spin != 0f) {
             dirtyWhileSuspended = false;
             wakeOnGl();
         }
@@ -2526,7 +2704,8 @@ final class CarStageView implements Choreographer.FrameCallback {
         boolean moving = false;
 
         // 1. Openables + roof choreography
-        boolean opening = arrived || (move != null && arrivalMs > move.samples.size() * 1000f / CarArrivals.RATE - 1500f);
+        float moveDurMs = move != null ? move.samples.size() * 1000f / CarArrivals.RATE : 0f;
+        boolean opening = CameraLogic.isOpeningAllowed(arrived, move != null, arrivalMs, moveDurMs);
         boolean wantRoof = doors[8] && (arrived || move != null);
         boolean windowsDown = opened[4] > 0.95f && opened[5] > 0.95f && opened[6] > 0.95f && opened[7] > 0.95f;
         boolean roofSettled = opened[8] < 0.02f || opened[8] > 0.98f;
@@ -2719,15 +2898,27 @@ final class CarStageView implements Choreographer.FrameCallback {
         if (road != roadBefore) placeBeams();
         if (road > 0f && speedKmh > 0f) moving = true;
 
-        float nightTarget = lightsOn ? 1f : 0f;
-        if (!firstCarFrameRendered) {
-            // Snap night before the first frame so clearColor and Filament's ghost match cover/StageGhostView exactly.
-            night = nightTarget;
-        } else if (Math.abs(nightTarget - night) >= 0.002f) {
-            night += (nightTarget - night) * (1f - (float) Math.exp(-elapsedMs / 200f));
-            moving = true;
+        if (nightDrivenByTheme) {
+            if (!firstCarFrameRendered) {
+                nightTransition.snap(nightTransition.to);
+                night = nightTransition.value;
+            } else {
+                if (nightTransition.step(android.os.SystemClock.elapsedRealtimeNanos())) {
+                    moving = true;
+                }
+                night = nightTransition.value;
+            }
         } else {
-            night = nightTarget;
+            float nightTarget = lightsOn ? 1f : 0f;
+            if (!firstCarFrameRendered) {
+                // Snap night before the first frame so clearColor and Filament's ghost match cover/StageGhostView exactly.
+                night = nightTarget;
+            } else if (Math.abs(nightTarget - night) >= 0.002f) {
+                night += (nightTarget - night) * (1f - (float) Math.exp(-elapsedMs / 200f));
+                moving = true;
+            } else {
+                night = nightTarget;
+            }
         }
         if (night != lastClearNight) {
             updateClearColor();
@@ -2990,7 +3181,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         } else atEase = atEaseTarget;
         float chase = road > 0f ? (float) (road * atEase * Math.pow(Math.max(0.0, -Math.cos(yaw)), 2)) : 0f;
 
-        float bothTarget = (facing && !reverseOn && !driving && doors[0] && doors[1]) ? 1f : 0f;
+        float bothTarget = CameraLogic.isShowingBothDoors(facing, stunt, reverseOn, driving, doors[0], doors[1]) ? 1f : 0f;
         if (Math.abs(bothTarget - climb) >= 0.002f) {
             if (easeStep < 0f) easeStep = 1f - (float) Math.exp(-elapsedMs / 350f);
             climb += (bothTarget - climb) * easeStep;
@@ -3103,6 +3294,13 @@ final class CarStageView implements Choreographer.FrameCallback {
             if (begun) {
                 renderer.render(view);
                 renderer.endFrame();
+                if (!surfaceRendered && swapChainGen >= 0) {
+                    surfaceRendered = true;
+                    final int readyGen = swapChainGen;
+                    mainHandler.post(() -> {
+                        if (readyGen == surfaceGen) notifySurfaceReadyMain(true);
+                    });
+                }
                 if (mapLayer != null) mapLayer.onFrameRendered();
                 rendered = true;
                 if (arrivalHoldFrames > 0) {
@@ -3152,6 +3350,17 @@ final class CarStageView implements Choreographer.FrameCallback {
     private void warmUp(long frameTimeNanos) {
         if (warming == null) {
             if (swapChain == null) return;
+            if (nightDrivenByTheme) {
+                nightTransition.snap(nightTransition.to);
+                night = nightTransition.value;
+            } else {
+                night = lightsOn ? 1f : 0f;
+                nightTransition.snap(night);
+            }
+            if (night != lastClearNight) {
+                updateClearColor();
+                lastClearNight = night;
+            }
             warmStartNs = System.nanoTime();
             place(null);
             look(PARKED_YAW);
@@ -3188,6 +3397,32 @@ final class CarStageView implements Choreographer.FrameCallback {
     void setStuntHazards(boolean on) {
         stuntHazards = on;
         wake();
+    }
+
+    void setAccessories(CarAccessories.State next) {
+        final CarAccessories.State clean = next != null ? next : CarAccessories.State.DEFAULT;
+        onGl(() -> setAccessoriesOnGl(clean));
+    }
+
+    private void setAccessoriesOnGl(CarAccessories.State next) {
+        if (next.equals(accessories)) return;
+        accessories = next;
+        syncAccessoriesOnGl();
+        if (asset != null) applyLights(System.nanoTime(), 0f);
+        wake();
+    }
+
+    /**
+     * Hook for 3D accessory glTF assets. Entries with {@code modelReady == false} stay no-op on
+     * the render thread until their {@code assets/model/acc_*.glb} meshes are added to the catalog.
+     */
+    private void syncAccessoriesOnGl() {
+        if (engine == null || asset == null) return;
+        for (CarAccessories.Placement p : accessories.enabledPlacements()) {
+            if (!p.isModelReady()) continue;
+            // Ready for 3D asset attachment: load p.stageHook().assetPath off-thread, parent root to
+            // asset.getFirstEntityByName(p.anchor.parentNode) with p.anchor.toMatrix(mTmp, 0).
+        }
     }
 
     private void stepArrival(float elapsedMs) {
@@ -3239,7 +3474,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         }
         if (!facing && arrivalMs > move.samples.size() * 1000f / CarArrivals.RATE - 1500f) {
             facing = true;
-            if (!(stunt && looking)) retarget();
+            if (!(stunt && (looking || isDragging || spin != 0f))) retarget();
         }
         float dt = elapsedMs / 1000f;
         float most = now.slideFront ? 24f : 9f; // wheelspin has to look like it
@@ -3519,6 +3754,13 @@ final class CarStageView implements Choreographer.FrameCallback {
             setLamp("light_indicator_right", 3.4f * bulbGlow(bulbIndR));
             setIndicatorReflector(indRightOpaque, bulbIndR);
         }
+        boolean auxHellaOn = accessories.isLightAccessoryLit(
+                CarAccessories.ID_HELLA_3000, lightsOn, lampHighBeam);
+        float nextAuxHella = snap ? (auxHellaOn ? 1f : 0f) : stepBulb(bulbAuxHella, auxHellaOn, dt);
+        if (snap || nextAuxHella != bulbAuxHella) {
+            bulbAuxHella = nextAuxHella;
+            setLamp("light_aux_hella", 7.5f * bulbGlow(bulbAuxHella));
+        }
 
         return bulbHead != (lightsOn ? 1f : 0f)
                 || bulbTail != (lightsOn ? 1f : 0f)
@@ -3527,7 +3769,8 @@ final class CarStageView implements Choreographer.FrameCallback {
                 || bulbFogF != (lampFogF ? 1f : 0f)
                 || bulbFogR != (lampFogR ? 1f : 0f)
                 || bulbIndL != (iL ? 1f : 0f)
-                || bulbIndR != (iR ? 1f : 0f);
+                || bulbIndR != (iR ? 1f : 0f)
+                || bulbAuxHella != (auxHellaOn ? 1f : 0f);
     }
 
     private void setLamp(String name, float intensity) {

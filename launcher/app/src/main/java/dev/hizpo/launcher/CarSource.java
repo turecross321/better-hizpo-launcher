@@ -151,6 +151,8 @@ class CarSource {
                         Settings.System.getUriFor("mcu_current_source"), false, radioSourceObserver);
                 context.getContentResolver().registerContentObserver(
                         Settings.System.getUriFor("nwd_radio_state"), false, radioSourceObserver);
+                context.getContentResolver().registerContentObserver(
+                        Settings.System.getUriFor("high_beam_state"), false, lightsObserver);
             } catch (RuntimeException ignored) {}
             receiversRegistered = true;
             if (stopped) return;
@@ -174,6 +176,7 @@ class CarSource {
             try { context.unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) {}
             try { context.getContentResolver().unregisterContentObserver(btObserver); } catch (RuntimeException ignored) {}
             try { context.getContentResolver().unregisterContentObserver(radioSourceObserver); } catch (RuntimeException ignored) {}
+            try { context.getContentResolver().unregisterContentObserver(lightsObserver); } catch (RuntimeException ignored) {}
         }
         try { context.getSystemService(LocationManager.class).removeUpdates(location); } catch (RuntimeException ignored) {}
     }
@@ -249,6 +252,11 @@ class CarSource {
     private final android.database.ContentObserver radioSourceObserver = new android.database.ContentObserver(handler) {
         @Override public void onChange(boolean selfChange) {
             publishMedia();
+        }
+    };
+    private final android.database.ContentObserver lightsObserver = new android.database.ContentObserver(handler) {
+        @Override public void onChange(boolean selfChange) {
+            publish("lights", setting("high_beam_state"));
         }
     };
 

@@ -387,14 +387,21 @@ final class MapStageLayer {
         TextureHelper.setBitmap(engine, chevronTex, 0, bmp);
         chevronTex.generateMipmaps(engine);
         bmp.recycle();
+        TextureSampler wallSampler = new TextureSampler(
+                TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+                TextureSampler.MagFilter.LINEAR,
+                TextureSampler.WrapMode.REPEAT,
+                TextureSampler.WrapMode.CLAMP_TO_EDGE,
+                TextureSampler.WrapMode.CLAMP_TO_EDGE);
+        wallSampler.setAnisotropy(4.0f);
+
         MaterialInstance wallMi = wallMaterial.createInstance();
         wallMi.setParameter("scroll", 0f);
         wallMi.setParameter("alpha", 0f);
         wallMi.setParameter("wallLength", 100f);
-        wallMi.setParameter("endFade", 7f);
+        wallMi.setParameter("endFade", MapMesh.WALL_END_FADE_M);
         wallMi.setParameter("period", CHEVRON_PERIOD_M);
-        wallMi.setParameter("chevrons", chevronTex, new TextureSampler(
-                TextureSampler.MinFilter.LINEAR_MIPMAP_NEAREST, TextureSampler.MagFilter.LINEAR, TextureSampler.WrapMode.REPEAT));
+        wallMi.setParameter("chevrons", chevronTex, wallSampler);
         wall = new Layer(wallMi, 7, false, true, false, 1);
 
         // Side-road guards use the same animated blue chevrons as the route wall, drawn below the main wall priority.
@@ -404,8 +411,7 @@ final class MapStageLayer {
         blockMi.setParameter("wallLength", 8f);
         blockMi.setParameter("endFade", MapMesh.GUARD_END_FADE_M);
         blockMi.setParameter("period", GUARD_CHEVRON_PERIOD_M);
-        blockMi.setParameter("chevrons", chevronTex, new TextureSampler(
-                TextureSampler.MinFilter.LINEAR_MIPMAP_NEAREST, TextureSampler.MagFilter.LINEAR, TextureSampler.WrapMode.REPEAT));
+        blockMi.setParameter("chevrons", chevronTex, wallSampler);
         blockers = new Layer(blockMi, 6, false, true, false, 1);
 
         if (routeMaterial != null) {
@@ -859,65 +865,158 @@ final class MapStageLayer {
                 Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
     }
 
+    static final int CHEVRON_TEX_SIZE = 256;
+    static final int CHEVRON_ZONE_A_END_Y = 194; // Zone A: rows 0..193 (side chevron panel + foot glow)
+    static final int CHEVRON_FIN_START_Y = 194;  // Zone B: rows 194..213 (3D volumetric cross-fins)
+    static final int CHEVRON_TOP_START_Y = 214;  // Zone C: rows 214..233 (luminous top crest rail cap)
+    static final int CHEVRON_APRON_START_Y = 234;// Zone D: rows 234..255 (feathered ground base apron)
+
     /**
-     * One chevron per tile, as in Need for Speed's directional walls: a hollow, glowing cyan arrow pointing along +u,
-     * on a faint glass panel with a bright line at its foot. Alpha fades towards the top of the wall.
+     * Pure-Java pixel generator for the 3D structural texture bands (rows {@link #CHEVRON_FIN_START_Y}..255) in
+     * {@link #chevronBitmap()}, returning un-premultiplied ARGB so Day (white/cream roads) and Night (dark roads)
+     * both get rich cobalt-blue outer contrast with a bright electric-cyan/white luminous core and a gentle
+     * periodic forward-traveling energy pulse synced with the scrolling chevrons.
+     */
+    static int wallStructuralBandArgb(int x, int y, int size) {
+        double phase = 2.0 * Math.PI * (x - 165.0) / size;
+        float pulse = 0.5f + 0.5f * (float) Math.cos(phase);
+        int a, r, g, b;
+        if (y < CHEVRON_TOP_START_Y) {
+            // Zone B (194..213): 3D cross-fin vertical gradient (soft translucent top -> luminous foot)
+            float t = Math.max(0f, Math.min(1f, (y - 195.5f) / 15.0f));
+            float wave = 0.84f + 0.16f * pulse;
+            a = Math.round((68f + 78f * t) * wave);
+            r = Math.round(10f + 55f * t * t + 30f * pulse * t);
+            g = Math.round(145f + 65f * t + 22f * pulse);
+            b = 255;
+        } else if (y < CHEVRON_APRON_START_Y) {
+            // Zone C (214..233): luminous top crest rail cap (cobalt-blue edges -> neon ice-cyan spine)
+            float d = Math.max(0f, Math.min(1f, Math.abs(y - 223.5f) / 8.0f));
+            float core = 1f - d;
+            float core2 = core * core;
+            float wave = 0.88f + 0.12f * pulse;
+            a = Math.round((128f + 108f * core2) * wave);
+            r = Math.round((145f + 20f * pulse) * core2);
+            g = Math.round(128f + (108f + 12f * pulse) * core);
+            b = Math.round(240f + 15f * core);
+        } else {
+            // Zone D (234..255): ground base apron (smooth zero-alpha feathered outer edges -> bright centerline core)
+            float d = Math.max(0f, Math.min(1f, Math.abs(y - 244.5f) / 9.5f));
+            float edgeFade = 1f - d * d * (3f - 2f * d);
+            float spine = Math.max(0f, 1f - d / 0.42f);
+            spine *= spine;
+            float wave = 0.90f + 0.10f * pulse;
+            a = Math.round(245f * edgeFade * wave);
+            r = Math.round((155f + 20f * pulse) * spine);
+            g = Math.round(138f + (102f + 10f * pulse) * spine + 22f * edgeFade * (1f - spine));
+            b = Math.round(242f + 13f * edgeFade);
+        }
+        a = Math.max(0, Math.min(255, a));
+        r = Math.max(0, Math.min(255, r));
+        g = Math.max(0, Math.min(255, g));
+        b = Math.max(0, Math.min(255, b));
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    /**
+     * Power-of-two (256x256) wall atlas for clean mipmaps without cross-band bleed:
+     * <ul>
+     *   <li>Zone A (v in [0.00..0.75]): scrolling glowing cyan chevron on a frosted holographic panel with cobalt
+     *       Day-contrast halo and bright neon foot bar.</li>
+     *   <li>Zone B (v in [0.76..0.83]): luminous 3D cross-fin gradient for 75°–90° side-on solidity.</li>
+     *   <li>Zone C (v in [0.84..0.91]): crisp luminous top crest rail cap.</li>
+     *   <li>Zone D (v in [0.91..1.00]): soft-feathered ground base apron track.</li>
+     * </ul>
      */
     private static Bitmap chevronBitmap() {
-        final int w = 256, h = 160; // 4.2 m by 2.6 m on the wall: the arrow keeps its shape
+        final int w = CHEVRON_TEX_SIZE, h = CHEVRON_TEX_SIZE;
+        final int zoneH = CHEVRON_ZONE_A_END_Y;
         Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         c.drawColor(Color.TRANSPARENT);
 
-        // subtle glass panel with dark translucent negative space so chevrons stay crisp
+        // Zone A: frosted holographic glass curtain (clipped strictly above Zone B so blur never bleeds)
+        c.save();
+        c.clipRect(0, 0, w, zoneH);
         Paint panel = new Paint(Paint.ANTI_ALIAS_FLAG);
-        panel.setShader(new android.graphics.LinearGradient(0, 0, 0, h,
-                new int[]{Color.argb(0, 0, 150, 240), Color.argb(26, 0, 165, 255), Color.argb(68, 0, 180, 255)},
-                new float[]{0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
-        c.drawRect(0, 0, w, h, panel);
+        panel.setShader(new android.graphics.LinearGradient(0, 0, 0, zoneH,
+                new int[]{
+                        Color.argb(0, 0, 145, 240),
+                        Color.argb(42, 0, 165, 250),
+                        Color.argb(62, 0, 180, 255),
+                        Color.argb(115, 0, 195, 255)
+                },
+                new float[]{0f, 0.22f, 0.62f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, zoneH, panel);
 
-        // the chevron: > with a flat back, tall, high-contrast cyan/white core
+        // Subtle luminous upper rim inside Zone A so side faces meet the top crest rail seamlessly
+        Paint topRim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        topRim.setColor(Color.argb(72, 0, 170, 250));
+        topRim.setMaskFilter(new BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL));
+        c.drawRect(-10, zoneH * 0.14f, w + 10, zoneH * 0.21f, topRim);
+
+        // High-contrast chevron (>): cobalt outer halo for white Day roads + bright electric cyan/white neon core
         Path p = new Path();
-        float x0 = 58f, x1 = 112f, x2 = 200f, top = h * 0.22f, bot = h * 0.80f, mid = (top + bot) / 2f;
+        float x0 = 50f, x1 = 114f, x2 = 206f, top = zoneH * 0.22f, bot = zoneH * 0.80f, mid = (top + bot) / 2f;
         p.moveTo(x0, top);
         p.lineTo(x1, top);
         p.lineTo(x2, mid);
         p.lineTo(x1, bot);
         p.lineTo(x0, bot);
-        p.lineTo(x0 + 88f, mid);
+        p.lineTo(x0 + 92f, mid);
         p.close();
+        Paint contrastHalo = new Paint(Paint.ANTI_ALIAS_FLAG);
+        contrastHalo.setStyle(Paint.Style.STROKE);
+        contrastHalo.setStrokeWidth(18f);
+        contrastHalo.setStrokeJoin(Paint.Join.ROUND);
+        contrastHalo.setColor(Color.argb(185, 0, 110, 225));
+        contrastHalo.setMaskFilter(new BlurMaskFilter(6f, BlurMaskFilter.Blur.NORMAL));
+        c.drawPath(p, contrastHalo);
         Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
         glow.setStyle(Paint.Style.STROKE);
-        glow.setStrokeWidth(14f);
+        glow.setStrokeWidth(12f);
         glow.setStrokeJoin(Paint.Join.ROUND);
-        glow.setColor(Color.argb(225, 0, 180, 255));
-        glow.setMaskFilter(new BlurMaskFilter(7f, BlurMaskFilter.Blur.NORMAL));
+        glow.setColor(Color.argb(230, 0, 185, 255));
+        glow.setMaskFilter(new BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL));
         c.drawPath(p, glow);
         Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(Color.argb(145, 0, 200, 255));
+        fill.setColor(Color.argb(175, 0, 195, 255));
         c.drawPath(p, fill);
         Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
         line.setStyle(Paint.Style.STROKE);
-        line.setStrokeWidth(7.5f);
+        line.setStrokeWidth(8f);
         line.setStrokeJoin(Paint.Join.ROUND);
-        line.setColor(Color.argb(255, 0, 210, 255));
+        line.setColor(Color.argb(255, 0, 218, 255));
         c.drawPath(p, line);
         Paint core = new Paint(Paint.ANTI_ALIAS_FLAG);
         core.setStyle(Paint.Style.STROKE);
-        core.setStrokeWidth(2.4f);
+        core.setStrokeWidth(3.0f);
         core.setStrokeJoin(Paint.Join.ROUND);
-        core.setColor(Color.argb(250, 230, 252, 255));
+        core.setColor(Color.argb(255, 235, 253, 255));
         c.drawPath(p, core);
 
-        // crisp neon foot glow strip along up in [0.88, 1.0] (seamless across tile)
+        // Crisp neon foot glow strip along the bottom of Zone A (seamless across tile)
         Paint foot = new Paint(Paint.ANTI_ALIAS_FLAG);
-        foot.setColor(Color.argb(220, 0, 205, 255));
+        foot.setColor(Color.argb(235, 0, 195, 255));
         foot.setMaskFilter(new BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL));
-        c.drawRect(-10, h * 0.88f, w + 10, h - 2, foot);
+        c.drawRect(-10, zoneH - 22, w + 10, zoneH, foot);
         Paint footCore = new Paint();
-        footCore.setColor(Color.argb(255, 175, 246, 255));
-        c.drawRect(0, h - 7, w, h - 2, footCore);
+        footCore.setColor(Color.argb(255, 185, 248, 255));
+        c.drawRect(0, zoneH - 8, w, zoneH, footCore);
+        c.restore();
+
+        // Zones B, C, D: pixel-exact structural bands (cross-fins, top crest rail, ground base apron)
+        int bandH = h - CHEVRON_FIN_START_Y;
+        int[] bandPx = new int[w * bandH];
+        for (int row = 0; row < bandH; row++) {
+            int y = CHEVRON_FIN_START_Y + row;
+            int rowOff = row * w;
+            for (int x = 0; x < w; x++) {
+                bandPx[rowOff + x] = wallStructuralBandArgb(x, y, w);
+            }
+        }
+        bmp.setPixels(bandPx, 0, w, 0, CHEVRON_FIN_START_Y, w, bandH);
         return bmp;
     }
 

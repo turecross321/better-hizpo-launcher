@@ -54,6 +54,8 @@ import java.util.Map;
 public class HomeActivity extends Activity {
     private static final int W = 1024, H = 600, RAIL = 88;
     private static final String REVERSE_LAUNCH = "reverse_launch";
+    /** Unified Day<->Night crossfade duration shared between UI Choreographer and Filament 3D stage. */
+    static final long THEME_TRANSITION_NS = 360_000_000L;
 
     private static boolean visible;
     private static HomeActivity current;
@@ -62,9 +64,14 @@ public class HomeActivity extends Activity {
     private SharedPreferences homePrefs;
     private HomeState state;
     private Theme theme = Theme.DAY;
+    private float themeNightFrac, themeFromFrac, themeToFrac;
+    private long themeStartNs;
+    private boolean themeTargetNight, themeTransitionActive;
+    private boolean aaNightPushed, lastPushedAaNight;
     private Screen screen = Screen.HOME;
     private boolean cinemaOn;
-    private boolean resumed, shown, wasShown, destroyed, restStarted, carReady, arrivalFinished, busy, carInteracting;
+    private boolean resumed, shown, wasShown, destroyed, restStarted, carReady, carSurfaceReady,
+            firstHudFrameDrawn, arrivalFinished, busy, carInteracting;
     private Runnable[] pendingWarmSteps;
     private int pendingWarmIndex;
     private final SharedPreferences.OnSharedPreferenceChangeListener tabPrefsListener = (sp, key) -> {
@@ -195,12 +202,49 @@ public class HomeActivity extends Activity {
 
     static boolean isAlive() { return current != null; }
 
+    /** True when the 88 px left RailView is on screen and not covered by a full-screen surface. */
+    static boolean railShowing() {
+        HomeActivity h = current;
+        return visible && h != null && h.state != null
+                && !h.cinemaOn && !h.state.reverse
+                && !h.offlineMapOpen() && !h.searchOpen()
+                && !h.aaPreviewOpen() && !h.carBridgeOpen();
+    }
+
+    /** True when the center 3D car / driving map stage (x=88..664) is visible (Home or Settings). */
+    static boolean stageShowing() {
+        HomeActivity h = current;
+        return railShowing() && h != null && !h.auxCdOpen
+                && (h.screen == Screen.HOME || h.screen == Screen.SETTINGS);
+    }
+
+    /** True when bottom-left of the car stage (x=104..360, y=468..584) is occupied by SpeedHudView. */
+    static boolean stageBottomLeftOccupied() {
+        HomeActivity h = current;
+        if (!stageShowing() || h == null) return false;
+        return h.drivingMode || (h.speedHud != null && h.speedHud.getVisibility() == View.VISIBLE);
+    }
+
+    /** True when a top-left bar/header occupies y=8..80 at the volume dial's X column. */
+    static boolean topLeftBarShowing() {
+        HomeActivity h = current;
+        if (!visible || h == null || h.state == null || h.state.reverse) return false;
+        if (railShowing()) {
+            if (h.auxCdOpen) return true;
+            if (h.screen == Screen.HOME) return h.quickBarShown || h.routeTestRunning;
+            if (h.screen == Screen.SETTINGS) return h.routeTestRunning;
+            return false;
+        }
+        return h.offlineMapOpen() || h.aaPreviewOpen() || h.cinemaOn;
+    }
+
     /** Whether the car and its cards are what is on screen (not an app list, not another app). */
     static boolean dockShowing() {
         return visible && current != null && current.screen == Screen.HOME
                 && !current.auxCdOpen && !current.cinemaOn
                 && !current.state.reverse && !current.offlineMapOpen()
-                && !current.searchOpen() && !current.aaPreviewOpen();
+                && !current.searchOpen() && !current.aaPreviewOpen()
+                && !current.carBridgeOpen();
     }
 
     /** True when the top-left StageQuickBar (AA voice mic / recent-app shortcuts) is visible on Home. */
@@ -406,7 +450,9 @@ public class HomeActivity extends Activity {
 
             @Override public void onMicStateChanged(boolean active, float level) {
                 ui.post(() -> {
-                    if (!destroyed && quickBar != null) quickBar.setLiveMic(active, level);
+                    if (destroyed) return;
+                    CallOverlay.setAaVoiceActive(active);
+                    if (quickBar != null) quickBar.setLiveMic(active, level);
                 });
             }
 
@@ -440,6 +486,12 @@ public class HomeActivity extends Activity {
                     if (!destroyed && source != null) source.setAaMedia(media);
                 });
             }
+
+            @Override public void onPhoneStatusChanged(boolean active, int phase, String number, String name, byte[] thumbnail) {
+                ui.post(() -> {
+                    if (!destroyed) CallOverlay.setAaPhoneStatus(active, phase, number, name, thumbnail);
+                });
+            }
         });
         navFeed.start();
 
@@ -464,6 +516,7 @@ public class HomeActivity extends Activity {
         root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 root.getViewTreeObserver().removeOnPreDrawListener(this);
+                firstHudFrameDrawn = true;
                 mark("first HUD frame");
                 ghost.showWhenReady();
                 // Defer AA service IPC & binding until right after the first HUD frame so onCreate stays fast.
@@ -558,6 +611,12 @@ public class HomeActivity extends Activity {
         }), 104 - StageQuickBar.PAD, 16 - StageQuickBar.PAD, StageQuickBar.MAX_W, StageQuickBar.H);
         quickBar.setVisibility(View.GONE);
         refreshQuickBar();
+        showAiBtnPref = getSharedPreferences("car_bridge_hu", MODE_PRIVATE).getBoolean("show_ai_btn", false);
+        agentPill = new CarBridgeOverlayView.PillView(this);
+        Ui.place(hud, agentPill,
+                ThermalPillView.RIGHT_X - agentPill.desiredWidth(), ThermalPillView.TOP_Y,
+                agentPill.desiredWidth(), CarBridgeOverlayView.PillView.HEIGHT);
+        agentPill.setOnClickListener(v -> openCarBridge());
         resetCamBtn = Ui.place(hud, new Btn(this)
                 .label("Reset camera", Ui.text(Ui.BOLD, 13.5f))
                 .radius(20f)
@@ -640,6 +699,11 @@ public class HomeActivity extends Activity {
             cameraOverridden = overridden;
             updateResetCamVisibility(false);
         });
+        carStage.setOnSurfaceReady(ready -> {
+            if (destroyed || carSurfaceReady == ready) return;
+            carSurfaceReady = ready;
+            updateCover(false);
+        });
         carStage.setOnCarReady(ghostCarried -> {
             mark("car first frame");
             // Once the frame is on screen. When Filament has drawn its own ghost silhouette in the
@@ -664,6 +728,9 @@ public class HomeActivity extends Activity {
         carStage.setPlate(state.plate);
         carStage.setRideHeight(state.rideFront, state.rideRear);
         carStage.setStuntHazards(state.stuntHazards);
+        carStage.setAccessories(state.accessories);
+        float initNight = state.night ? 1f : 0f;
+        carStage.setNightTransition(initNight, initNight, 0L, 0L);
         applyLayout();
         source.replay(); // what it has missed
         ui.postDelayed(restFallback, 15_000); // should the car never be ready
@@ -730,7 +797,7 @@ public class HomeActivity extends Activity {
             } else {
                 cover.setAlpha(1f);
             }
-        } else if (!carReady) {
+        } else if (!carReady || !carSurfaceReady) {
             cover.animate().cancel();
             cover.setAlpha(1f);
             cover.setBackgroundColor(theme.bg);
@@ -739,7 +806,7 @@ public class HomeActivity extends Activity {
             cover.animate().cancel();
             if (shown && !snapHide) {
                 cover.animate().alpha(0f).setDuration(200L).setInterpolator(Ui.IN).withEndAction(() -> {
-                    if (carReady && !(cinemaOn && !state.reverse)) {
+                    if (carReady && carSurfaceReady && !(cinemaOn && !state.reverse)) {
                         cover.setVisibility(View.GONE);
                         cover.setAlpha(1f);
                     }
@@ -753,6 +820,9 @@ public class HomeActivity extends Activity {
 
     private OfflineMapView offlineMapView;
     private SearchOverlayView searchOverlay;
+    private CarBridgeOverlayView carBridgeOverlay;
+    private CarBridgeOverlayView.PillView agentPill;
+    private boolean showAiBtnPref, agentPillShown;
     private double lastGpsLat = Double.NaN, lastGpsLon = Double.NaN;
 
     private boolean offlineMapOpen() {
@@ -763,11 +833,16 @@ public class HomeActivity extends Activity {
         return searchOverlay != null && searchOverlay.isOpen();
     }
 
+    private boolean carBridgeOpen() {
+        return carBridgeOverlay != null && carBridgeOverlay.isOpen();
+    }
+
     private boolean aaPreviewOpen() {
         return aaPreviewOverlay != null && aaPreviewOverlay.isOpen();
     }
 
     private void openOfflineMaps() {
+        if (carBridgeOpen()) carBridgeOverlay.close();
         if (aaPreviewOpen()) closeAaPreview();
         if (searchOpen()) searchOverlay.close();
         if (offlineMapView == null) {
@@ -792,6 +867,7 @@ public class HomeActivity extends Activity {
 
     private void openSearch(String initialQuery) {
         if (state.reverse) return;
+        if (carBridgeOpen()) carBridgeOverlay.close();
         if (aaPreviewOpen()) closeAaPreview();
         if (offlineMapOpen()) offlineMapView.close();
         if (searchOverlay == null) {
@@ -807,11 +883,37 @@ public class HomeActivity extends Activity {
         applyLayout();
     }
 
+    private void openCarBridge() {
+        if (state.reverse) return;
+        if (aaPreviewOpen()) closeAaPreview();
+        if (offlineMapOpen()) offlineMapView.close();
+        if (searchOpen()) searchOverlay.close();
+        if (carBridgeOverlay == null) {
+            carBridgeOverlay = Ui.place(hud, new CarBridgeOverlayView(this), 0, 0, W, H);
+            carBridgeOverlay.applyTheme(theme);
+            carBridgeOverlay.setOnClose(() -> {
+                applyLayout();
+                if (settings != null) settings.refreshDevice();
+            });
+            carBridgeOverlay.setStatusListener((label, active) -> {
+                if (agentPill != null) {
+                    agentPill.updateStatus(label, active);
+                    positionAgentPill();
+                }
+                applyLayout();
+            });
+        }
+        carBridgeOverlay.bringToFront();
+        if (toast != null) toast.bringToFront();
+        carBridgeOverlay.open();
+        applyLayout();
+    }
+
     private boolean carWanted() {
         return !state.reverse
                 && (screen == Screen.HOME || screen == Screen.SETTINGS)
                 && !cinemaOn && !auxCdOpen
-                && !offlineMapOpen() && !searchOpen() && !aaPreviewOpen();
+                && !offlineMapOpen() && !searchOpen() && !aaPreviewOpen() && !carBridgeOpen();
     }
 
     /** What nobody is waiting for: overlays, the app list, then the panels, staggered one per idle slot. */
@@ -1077,6 +1179,16 @@ public class HomeActivity extends Activity {
                 HomeActivity.this.openOfflineMaps();
             }
 
+            @Override public void openCarBridge() {
+                HomeActivity.this.openCarBridge();
+            }
+
+            @Override public void carBridgeSettingsChanged() {
+                showAiBtnPref = getSharedPreferences("car_bridge_hu", MODE_PRIVATE).getBoolean("show_ai_btn", false);
+                if (carBridgeOverlay != null) carBridgeOverlay.syncSettings();
+                applyLayout();
+            }
+
             @Override public void tabsChanged() {
                 applyTabVisibility();
             }
@@ -1093,6 +1205,12 @@ public class HomeActivity extends Activity {
             @Override public void stuntHazards(boolean on) {
                 state.setStuntHazards(on);
                 if (carStage != null) carStage.setStuntHazards(state.stuntHazards);
+            }
+
+            @Override public void accessories(CarAccessories.State next) {
+                if (state.setAccessories(next) != 0 && carStage != null) {
+                    carStage.setAccessories(state.accessories);
+                }
             }
 
             @Override public void reset() {
@@ -1194,6 +1312,8 @@ public class HomeActivity extends Activity {
         if (warn != thermalWarningActive) {
             thermalWarningActive = warn;
             updateThermalPillVisibility(false);
+        updateAgentPillVisibility(false);
+        VolumeOverlay.follow();
         }
     }
 
@@ -1288,7 +1408,7 @@ public class HomeActivity extends Activity {
                     preserveAudioUntilMs = 0L;
                     preserveRadioOnLink = false;
                 }
-                AndroidAuto.setNightMode(this, state.night);
+                pushAaNightMode(state.night);
             } else {
                 if (navFeed != null) navFeed.clear();
                 if (aaUiOn && !shown) {
@@ -1310,13 +1430,23 @@ public class HomeActivity extends Activity {
             AndroidAuto.sendMediaKey(this, android.view.KeyEvent.KEYCODE_MEDIA_PAUSE);
             if (radio != null) radio.activateAudio();
         }
+        if (shouldSyncAaNightImmediately(changed)) {
+            pushAaNightMode(state.night);
+        }
         // Nothing is drawn for a screen nobody sees; onStart brings it up to date
-        if (!shown) pendingChanges |= changed;
-        else render(changed);
+        if (!shown) {
+            if ((changed & HomeState.NIGHT) != 0 && carStage != null) {
+                float snap = state.night ? 1f : 0f;
+                carStage.setNightTransition(snap, snap, 0L, 0L);
+            }
+            pendingChanges |= changed;
+        } else {
+            render(changed);
+        }
     }
 
     private void render(int changed) {
-        if ((changed & HomeState.NIGHT) != 0) applyTheme(Theme.of(state.night));
+        if ((changed & HomeState.NIGHT) != 0) applyTheme(state.night, shown && firstHudFrameDrawn);
         if ((changed & HomeState.REVERSE) != 0) {
             syncCamera();
             applyLayout();
@@ -1401,24 +1531,102 @@ public class HomeActivity extends Activity {
                 carStage.setPlate(state.plate);
                 carStage.setRideHeight(state.rideFront, state.rideRear);
                 carStage.setStuntHazards(state.stuntHazards);
+                carStage.setAccessories(state.accessories);
             }
         }
     }
 
-    private void applyTheme(Theme t) {
+    private final android.view.Choreographer.FrameCallback themeFrameCallback =
+            new android.view.Choreographer.FrameCallback() {
+                @Override public void doFrame(long frameTimeNanos) {
+                    if (!themeTransitionActive || destroyed) return;
+                    long nowNs = android.os.SystemClock.elapsedRealtimeNanos();
+                    long elapsed = nowNs - themeStartNs;
+                    if (elapsed >= THEME_TRANSITION_NS) {
+                        themeTransitionActive = false;
+                        themeNightFrac = themeToFrac;
+                        applyThemeVisual(Theme.of(themeTargetNight), true);
+                        return;
+                    }
+                    float u = elapsed <= 0L ? 0f : (float) elapsed / (float) THEME_TRANSITION_NS;
+                    float p = themeFromFrac + (themeToFrac - themeFromFrac) * Theme.ease(u);
+                    themeNightFrac = p;
+                    applyThemeVisual(Theme.blend(p), false);
+                    android.view.Choreographer.getInstance().postFrameCallback(this);
+                }
+            };
+
+    private void cancelThemeTransition() {
+        if (!themeTransitionActive) return;
+        themeTransitionActive = false;
+        android.view.Choreographer.getInstance().removeFrameCallback(themeFrameCallback);
+    }
+
+    private void applyTheme(boolean targetNight, boolean animate) {
+        themeTargetNight = targetNight;
+        reverseCamera.setNight(targetNight);
+        if (!aaNightPushed || lastPushedAaNight != targetNight) {
+            pushAaNightMode(targetNight);
+        }
+        float targetFrac = targetNight ? 1f : 0f;
+        if (!animate || !shown || !firstHudFrameDrawn) {
+            cancelThemeTransition();
+            themeNightFrac = targetFrac;
+            if (carStage != null) carStage.setNightTransition(targetFrac, targetFrac, 0L, 0L);
+            applyThemeVisual(Theme.of(targetNight), true);
+            return;
+        }
+        long nowNs = android.os.SystemClock.elapsedRealtimeNanos();
+        if (themeTransitionActive) {
+            long elapsed = nowNs - themeStartNs;
+            float u = elapsed <= 0L ? 0f
+                    : (elapsed >= THEME_TRANSITION_NS ? 1f : (float) elapsed / (float) THEME_TRANSITION_NS);
+            themeNightFrac = themeFromFrac + (themeToFrac - themeFromFrac) * Theme.ease(u);
+        }
+        if (Math.abs(targetFrac - themeNightFrac) < 1e-4f) {
+            cancelThemeTransition();
+            themeNightFrac = targetFrac;
+            if (carStage != null) carStage.setNightTransition(targetFrac, targetFrac, 0L, 0L);
+            applyThemeVisual(Theme.of(targetNight), true);
+            return;
+        }
+        themeFromFrac = themeNightFrac;
+        themeToFrac = targetFrac;
+        themeStartNs = nowNs;
+        themeTransitionActive = true;
+        if (carStage != null) {
+            carStage.setNightTransition(themeFromFrac, themeToFrac, nowNs, THEME_TRANSITION_NS);
+        }
+        android.view.Choreographer ch = android.view.Choreographer.getInstance();
+        ch.removeFrameCallback(themeFrameCallback);
+        ch.postFrameCallback(themeFrameCallback);
+    }
+
+    private void applyThemeVisual(Theme t, boolean fullTree) {
         if (t == null) return;
-        boolean nightChanged = theme == null || theme.night != t.night;
         theme = t;
-        Ui.theme(hud, t);
-        updateCover();
-        reverseCamera.setNight(t.night);
-        if (nightChanged) AndroidAuto.setNightMode(this, t.night);
+        if (fullTree) Ui.theme(hud, t);
+        else Ui.themeVisible(hud, t);
+        if (cover != null && cover.getVisibility() == View.VISIBLE && !(cinemaOn && !state.reverse)) {
+            cover.setBackgroundColor(t.bg);
+        }
+        if (toast != null && toast.getVisibility() == View.VISIBLE) {
+            toastBg.setColor(t.ink);
+            toast.setTextColor(t.bg);
+        }
+    }
+
+    private void pushAaNightMode(boolean night) {
+        aaNightPushed = true;
+        lastPushedAaNight = night;
+        if (aaClient != null) aaClient.setNightMode(night);
+        else AndroidAuto.setNightMode(this, night);
     }
 
     /** The equaliser bars and AA spinner pause cleanly while the 3D car stage owns the GPU. */
     private void updateEq() {
         boolean homeVisible = shown && screen == Screen.HOME && !auxCdOpen && !state.reverse && !cinemaOn
-                && !searchOpen() && !offlineMapOpen() && !aaPreviewOpen();
+                && !searchOpen() && !offlineMapOpen() && !aaPreviewOpen() && !carBridgeOpen();
         boolean live = homeVisible && !bentoTransitioning;
         boolean calm = !busy;
         bento.setLive(live && resumed, calm, live && calm, !carInteracting);
@@ -1719,6 +1927,7 @@ public class HomeActivity extends Activity {
         if (rev && aaPreviewOpen()) closeAaPreview();
         if (rev && offlineMapOpen()) offlineMapView.close();
         if (rev && searchOpen()) searchOverlay.close();
+        if (rev && carBridgeOpen()) carBridgeOverlay.close();
         if (rev && restartOverlay != null && restartOverlay.isOpen()) restartOverlay.dismiss(true);
         boolean holdOverlayBehindPanel = activePanel != null && !snapHide && !homeOccluded;
         if (holdOverlayBehindPanel) {
@@ -1727,6 +1936,7 @@ public class HomeActivity extends Activity {
             updateQuickBarVisibility(snapHide || cin || wasHomeOccluded);
             updateResetCamVisibility(snapHide || cin || wasHomeOccluded);
             updateThermalPillVisibility(snapHide || cin || wasHomeOccluded);
+            updateAgentPillVisibility(snapHide || cin || wasHomeOccluded);
         }
         boolean hideHomeBackdrop = cin || offlineMapOpen() || homeOccluded;
         stageView.setVisibility(hideHomeBackdrop ? View.INVISIBLE : View.VISIBLE);
@@ -1772,6 +1982,7 @@ public class HomeActivity extends Activity {
         boolean showSpeed = drivingMode && !rev && !cin && !auxCdOpen && !aaPreviewOpen()
                 && (screen == Screen.HOME || screen == Screen.SETTINGS);
         speedHud.show(showSpeed, immediate || rev || cin);
+        VolumeOverlay.follow();
     }
 
     private void updateQuickBarVisibility(boolean immediate) {
@@ -1780,7 +1991,7 @@ public class HomeActivity extends Activity {
         boolean anyVisible = quickBar.hasContent();
         boolean show = anyVisible && screen == Screen.HOME && !auxCdOpen && !rev && !cin
                 && !aaPreviewOpen()
-                && !routeTestRunning && !offlineMapOpen() && !searchOpen();
+                && !routeTestRunning && !offlineMapOpen() && !searchOpen() && !carBridgeOpen();
         if (!immediate && show == quickBarShown) return;
         quickBarShown = show;
         if (!show) quickBar.stopListeningPulse();
@@ -1799,7 +2010,7 @@ public class HomeActivity extends Activity {
         boolean rev = state.reverse, cin = cinemaOn && !rev;
         boolean show = cameraOverridden && screen == Screen.HOME && !auxCdOpen
                 && !rev && !cin && !aaPreviewOpen()
-                && !offlineMapOpen() && !searchOpen();
+                && !offlineMapOpen() && !searchOpen() && !carBridgeOpen();
         if (!immediate && show == resetCamShown) return;
         resetCamShown = show;
         if (immediate || !shown) {
@@ -1822,8 +2033,11 @@ public class HomeActivity extends Activity {
         boolean routeBarVisible = routeTestRunning && !routeHudHidden;
         boolean show = thermalWarningActive && screen == Screen.HOME && !auxCdOpen
                 && !rev && !cin && !homeOccluded && !aaPreviewOpen()
-                && !offlineMapOpen() && !searchOpen() && !routeBarVisible;
-        if (!immediate && show == thermalPillShown) return;
+                && !offlineMapOpen() && !searchOpen() && !carBridgeOpen() && !routeBarVisible;
+        if (!immediate && show == thermalPillShown) {
+            positionAgentPill();
+            return;
+        }
         thermalPillShown = show;
         if (immediate || !shown) {
             Ui.cancelAnim(thermalPill);
@@ -1836,6 +2050,41 @@ public class HomeActivity extends Activity {
             Ui.popIn(thermalPill, Ui.DUR_MEDIUM);
         } else {
             Ui.popOut(thermalPill, Ui.DUR_EXIT);
+        }
+        positionAgentPill();
+    }
+
+    private void positionAgentPill() {
+        if (agentPill == null) return;
+        int w = agentPill.desiredWidth();
+        int topY = thermalPillShown
+                ? ThermalPillView.TOP_Y + ThermalPillView.HEIGHT + 8
+                : ThermalPillView.TOP_Y;
+        Ui.move(agentPill, ThermalPillView.RIGHT_X - w, topY, w, CarBridgeOverlayView.PillView.HEIGHT);
+    }
+
+    private void updateAgentPillVisibility(boolean immediate) {
+        if (agentPill == null) return;
+        boolean rev = state.reverse, cin = cinemaOn && !rev;
+        boolean routeBarVisible = routeTestRunning && !routeHudHidden;
+        boolean activeSession = carBridgeOverlay != null && carBridgeOverlay.isSessionActive();
+        boolean show = (showAiBtnPref || activeSession) && screen == Screen.HOME && !auxCdOpen
+                && !rev && !cin && !homeOccluded && !aaPreviewOpen()
+                && !offlineMapOpen() && !searchOpen() && !carBridgeOpen() && !routeBarVisible;
+        positionAgentPill();
+        if (!immediate && show == agentPillShown) return;
+        agentPillShown = show;
+        if (immediate || !shown) {
+            Ui.cancelAnim(agentPill);
+            agentPill.setAlpha(1f);
+            agentPill.setTranslationY(0f);
+            agentPill.setScaleX(1f);
+            agentPill.setScaleY(1f);
+            agentPill.setVisibility(show ? View.VISIBLE : View.GONE);
+        } else if (show) {
+            Ui.popIn(agentPill, Ui.DUR_MEDIUM);
+        } else {
+            Ui.popOut(agentPill, Ui.DUR_EXIT);
         }
     }
 
@@ -2051,6 +2300,11 @@ public class HomeActivity extends Activity {
 
     // ---- the rest -----------------------------------------------------------------------------
 
+    /** True when car-event change flags include night mode, which must reach AA even while Home is stopped. */
+    static boolean shouldSyncAaNightImmediately(int changed) {
+        return (changed & HomeState.NIGHT) != 0;
+    }
+
     /** True while AaService is actively negotiating a wireless/USB session (never fail-toast during this). */
     static boolean isAutoActivelyConnecting(String link, String stage) {
         if (AndroidAuto.CONNECTING.equals(link)) return true;
@@ -2259,6 +2513,7 @@ public class HomeActivity extends Activity {
 
     private void openAaPreview() {
         if (state.reverse) return;
+        if (carBridgeOpen()) carBridgeOverlay.close();
         if (searchOpen()) searchOverlay.close();
         if (offlineMapOpen()) offlineMapView.close();
         if (aaPreviewOverlay == null) {
@@ -2605,13 +2860,20 @@ public class HomeActivity extends Activity {
         if (pendingChanges != 0) {
             int c = pendingChanges;
             pendingChanges = 0;
-            render(c);
+            if ((c & HomeState.NIGHT) != 0) {
+                applyTheme(state.night, false);
+                c &= ~HomeState.NIGHT;
+            }
+            if (c != 0) render(c);
         }
         refreshQuickBar();
     }
 
     @Override protected void onStop() {
         shown = visible = false;
+        if (themeTransitionActive) {
+            applyTheme(themeTargetNight, false);
+        }
         ui.removeCallbacks(clearOpeningAuto);
         if (quickBar != null) quickBar.stopListeningPulse();
         if (restartOverlay != null && restartOverlay.isOpen()) restartOverlay.dismiss(true);
@@ -2684,6 +2946,7 @@ public class HomeActivity extends Activity {
             carStage.routeTestOffline(false);
         }
         destroyed = true;
+        cancelThemeTransition();
         if (bento != null) SafeFallback.markCleanExit(this);
         if (homePrefs != null) homePrefs.unregisterOnSharedPreferenceChangeListener(tabPrefsListener);
         HeadUnitSettings.stopLedCycle();
@@ -2700,6 +2963,7 @@ public class HomeActivity extends Activity {
         if (source != null) source.stop(); // null if startup was cut short (recovery)
         if (carStage != null) carStage.destroy();
         if (reverseCamera != null) reverseCamera.destroy();
+        if (carBridgeOverlay != null) carBridgeOverlay.destroy();
         speedLimitExec.shutdownNow();
         ioExec.shutdownNow();
         if (offlineSpeedLookup != null) offlineSpeedLookup.close();
@@ -2724,6 +2988,10 @@ public class HomeActivity extends Activity {
         }
         if (searchOpen()) {
             searchOverlay.close();
+            return;
+        }
+        if (carBridgeOpen()) {
+            carBridgeOverlay.close();
             return;
         }
         if (offlineMapOpen()) {
@@ -2765,6 +3033,10 @@ public class HomeActivity extends Activity {
         if (stalkAction(what)) return; // toggles, radio seeks and the phone link: no change of screen
         if (what.equals("search")) {
             openSearch();
+            return;
+        }
+        if (what.equals("agent")) {
+            openCarBridge();
             return;
         }
         if (what.equals("aux")) {
@@ -3017,6 +3289,8 @@ public class HomeActivity extends Activity {
             }
         }
         updateThermalPillVisibility(false);
+        updateAgentPillVisibility(false);
+        VolumeOverlay.follow();
     }
 
     private void toggleCorpusPause() {
@@ -4163,7 +4437,7 @@ public class HomeActivity extends Activity {
         }
 
         @Override public void applyTheme(Theme t) {
-            scrim.setBackgroundColor(t.night ? 0x80000000 : 0x52000000);
+            scrim.setBackgroundColor(t.scrim);
             card.applyTheme(t);
         }
 
@@ -4210,7 +4484,7 @@ public class HomeActivity extends Activity {
                 title.setColor(t.ink);
                 body.setColor(t.ink2);
                 note.setColor(t.ink3);
-                badgeFill = Theme.alpha(t.red, t.night ? 0.22f : 0.14f);
+                badgeFill = Theme.alpha(t.red, Theme.lerp(0.14f, 0.22f, t.nightAmount));
                 powerIcon.setTint(t.red);
                 cancelBtn.colors(t.fill, t.fillActive, t.ink);
                 restartBtn.colors(t.red, Theme.over(0x33000000, t.red), 0xFFFFFFFF);

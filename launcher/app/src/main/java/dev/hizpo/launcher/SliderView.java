@@ -25,17 +25,63 @@ class SliderView extends View implements Theme.Themed {
     }
 
     private static final long TAP_ANIM_MS = 200L;
+    static final float HORIZONTAL_BIAS = 1.15f;
+
+    enum MoveResult { PENDING, LOCK_HORIZONTAL, YIELD_VERTICAL, DRAGGING }
+
+    /** Pure-Java touch disambiguation state machine for {@link SliderView}. */
+    static final class TouchGate {
+        boolean active;
+        boolean dragging;
+        float downX;
+        float downY;
+
+        void onDown(float x, float y) {
+            active = true;
+            dragging = false;
+            downX = x;
+            downY = y;
+        }
+
+        MoveResult onMove(float x, float y, int touchSlop) {
+            if (!active) return MoveResult.YIELD_VERTICAL;
+            if (dragging) return MoveResult.DRAGGING;
+            float adx = Math.abs(x - downX);
+            float ady = Math.abs(y - downY);
+            if (adx > touchSlop && adx > ady * HORIZONTAL_BIAS) {
+                dragging = true;
+                return MoveResult.LOCK_HORIZONTAL;
+            }
+            if (ady > touchSlop) {
+                active = false;
+                dragging = false;
+                return MoveResult.YIELD_VERTICAL;
+            }
+            return MoveResult.PENDING;
+        }
+
+        boolean shouldTapOnUp(float x, float y, int touchSlop) {
+            return active && !dragging
+                    && Math.abs(x - downX) <= touchSlop
+                    && Math.abs(y - downY) <= touchSlop;
+        }
+
+        void reset() {
+            active = false;
+            dragging = false;
+        }
+    }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
     private final float trackH, thumbR;
     private final int touchSlop;
+    private final TouchGate touchGate = new TouchGate();
     private float min = 0, max = 1, value, displayValue, step;
     private float lastNotified = Float.NaN;
     private int accent, track;
     private Listener listener;
-    private boolean dragging, movedPastSlop, enabledTrack = true;
-    private float downX;
+    private boolean movedPastSlop, enabledTrack = true;
     private float thumbScale = 1f;
     private float tapTarget;
     private boolean pendingStop;
@@ -94,13 +140,15 @@ class SliderView extends View implements Theme.Themed {
     boolean syncPlayback(String path, long duration, long position) {
         if (duration <= 0 || !java.util.Objects.equals(mediaPath, path)) {
             mediaPath = path;
-            pendingStop = dragging = false;
+            pendingStop = false;
+            movedPastSlop = false;
+            touchGate.reset();
             suppressExternalUntilMs = 0;
             cancelTapAnim();
             if (scaleAnim != null) scaleAnim.cancel();
             thumbScale = 1f;
         }
-        if (dragging) return false;
+        if (touchGate.dragging) return false;
         setLive(duration > 0);
         setMax(duration);
         setValue(position);
@@ -108,12 +156,12 @@ class SliderView extends View implements Theme.Themed {
     }
 
     boolean dragging() {
-        return dragging;
+        return touchGate.dragging;
     }
 
     /** True while actively dragged, gliding to a tapped target, or inside the post-tap settle window. */
     boolean isSettling() {
-        return dragging || (tapAnim != null && tapAnim.isRunning())
+        return touchGate.dragging || (tapAnim != null && tapAnim.isRunning())
                 || SystemClock.uptimeMillis() < suppressExternalUntilMs;
     }
 
@@ -271,7 +319,8 @@ class SliderView extends View implements Theme.Themed {
 
     @Override protected void onDetachedFromWindow() {
         boolean fireStop = pendingStop && mediaPath == null;
-        dragging = false;
+        touchGate.reset();
+        movedPastSlop = false;
         suppressExternalUntilMs = 0;
         pendingStop = false;
         cancelTapAnim();
@@ -321,76 +370,78 @@ class SliderView extends View implements Theme.Themed {
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
-        if (!enabledTrack) return false;
+        if (!isEnabled() || !enabledTrack) return false;
         switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN: {
-                dragging = true;
+            case MotionEvent.ACTION_DOWN:
                 pendingStop = false;
-                downX = e.getX();
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                if (listener != null) listener.onStart();
-                animateThumbScale(1.12f, 120L);
-                float grabRadius = Math.max(thumbR * 1.85f, 26f);
-                float curThumbX = thumbCenterX(displayValue);
-                if (Math.abs(downX - curThumbX) <= grabRadius) {
+                movedPastSlop = false;
+                touchGate.onDown(e.getX(), e.getY());
+                return true;
+
+            case MotionEvent.ACTION_MOVE: {
+                MoveResult res = touchGate.onMove(e.getX(), e.getY(), touchSlop);
+                if (res == MoveResult.LOCK_HORIZONTAL) {
                     movedPastSlop = true;
+                    pendingStop = false;
                     cancelTapAnim();
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    if (listener != null) listener.onStart();
+                    animateThumbScale(1.12f, 120L);
                     follow(e);
-                } else {
+                    return true;
+                }
+                if (res == MoveResult.DRAGGING) {
+                    follow(e);
+                    return true;
+                }
+                if (res == MoveResult.YIELD_VERTICAL) {
                     movedPastSlop = false;
-                    float target = valueAt(downX);
-                    value = target;
-                    suppressExternalUntilMs = SystemClock.uptimeMillis() + 450L;
-                    lastNotified = quantize(displayValue);
-                    animateDisplayTo(target);
+                    return false;
                 }
                 return true;
             }
-            case MotionEvent.ACTION_MOVE:
-                if (dragging) {
-                    if (!movedPastSlop && Math.abs(e.getX() - downX) > touchSlop) {
-                        movedPastSlop = true;
-                        pendingStop = false;
-                        cancelTapAnim();
-                        follow(e);
-                    } else if (movedPastSlop) {
-                        follow(e);
-                    }
+
+            case MotionEvent.ACTION_UP: {
+                float x = e.getX(), y = e.getY();
+                if (touchGate.dragging) {
+                    touchGate.reset();
+                    movedPastSlop = false;
+                    animateThumbScale(1f, 140L);
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    pendingStop = false;
+                    follow(e);
+                    suppressExternalUntilMs = SystemClock.uptimeMillis() + 250L;
+                    if (listener != null) listener.onStop(value);
+                    return true;
+                }
+                boolean isTap = touchGate.shouldTapOnUp(x, y, touchSlop);
+                touchGate.reset();
+                movedPastSlop = false;
+                if (!isTap) return false;
+
+                if (listener != null) listener.onStart();
+                float target = valueAt(x);
+                value = target;
+                suppressExternalUntilMs = SystemClock.uptimeMillis() + 450L;
+                lastNotified = quantize(displayValue);
+                animateDisplayTo(target);
+                if (tapAnim != null && tapAnim.isRunning()) {
+                    // Let the glide finish cleanly before emitting onStop so brightness/seek never flash
+                    pendingStop = true;
+                } else if (listener != null) {
+                    listener.onStop(value);
                 }
                 return true;
-            case MotionEvent.ACTION_UP:
+            }
+
             case MotionEvent.ACTION_CANCEL:
-                animateThumbScale(1f, 140L);
-                if (dragging) {
-                    dragging = false;
-                    if (e.getActionMasked() == MotionEvent.ACTION_UP) {
-                        if (movedPastSlop) {
-                            pendingStop = false;
-                            follow(e);
-                            suppressExternalUntilMs = SystemClock.uptimeMillis() + 250L;
-                            if (listener != null) listener.onStop(value);
-                        } else {
-                            float target = valueAt(e.getX());
-                            value = target;
-                            suppressExternalUntilMs = SystemClock.uptimeMillis() + 450L;
-                            animateDisplayTo(target);
-                            if (tapAnim != null && tapAnim.isRunning()) {
-                                // Let the glide finish cleanly before emitting onStop so brightness/seek never flash
-                                pendingStop = true;
-                            } else if (listener != null) {
-                                listener.onStop(value);
-                            }
-                        }
-                    } else {
-                        pendingStop = false;
-                        cancelTapAnim();
-                        value = displayValue = quantize(displayValue);
-                        notifyIfChanged(value);
-                        if (listener != null) listener.onStop(value);
-                    }
-                }
+                if (touchGate.dragging) animateThumbScale(1f, 140L);
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                touchGate.reset();
+                movedPastSlop = false;
+                pendingStop = false;
                 return true;
         }
-        return true;
+        return false;
     }
 }

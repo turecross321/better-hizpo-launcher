@@ -20,7 +20,10 @@ final class CarArrivals {
     private static final String[] NAMES = {"roll", "handbrake", "jturn", "sideways", "emergency", "sweep", "drop"};
 
     /** What a tap on the car can set off; the car is front wheel drive. Each starts and ends parked, so the car never jumps into place. */
-    static final String[] STUNTS = {"lowrider", "jturn2", "handbrake2", "burnout", "parallel", "twowheels"};
+    static final String[] STUNTS = {
+            "lowrider", "jturn2", "handbrake2", "burnout", "parallel", "twowheels",
+            "figure8", "flick360", "donut", "stoppie", "flatspin", "slalom"
+    };
 
     static final class Sample {
         float x, y, z, h, steer, heave, pitch, roll, tilt, bank;
@@ -527,6 +530,241 @@ final class CarArrivals {
         return samples;
     }
 
+    /** Path specification for scripted stunts with automatic spring lean, steering, wheel spin, and tire skids. */
+    private interface DriftPath {
+        /** out = {x, y, z, h, tilt, bank, handbrake, wheelspin, brake, heaveTarget, landed} */
+        void at(float time, float[] out);
+    }
+
+    /**
+     * Samples a stunt path into physics-coupled Samples: suspension springs react to acceleration
+     * and landing impacts, front wheels steer (or counter-steer when drifting), and skids/spins match
+     * tire slip and ground contact.
+     */
+    private static List<Sample> followDrift(float seconds, DriftPath path) {
+        float dt = 1f / RATE;
+        int total = (int) (seconds * RATE);
+        List<Sample> samples = new ArrayList<>(total + 1);
+        Spring pitching = new Spring(1.7f, 0.36f);
+        Spring rolling = new Spring(1.6f, 0.35f);
+        Spring heaving = new Spring(2.4f, 0.35f);
+        float[] before = new float[11], now = new float[11], after = new float[11];
+        float steer = 0f;
+        for (int n = 0; n <= total; n++) {
+            float t = n * dt;
+            Arrays.fill(before, 0f);
+            Arrays.fill(now, 0f);
+            Arrays.fill(after, 0f);
+            path.at(Math.max(0f, t - dt), before);
+            path.at(t, now);
+            path.at(Math.min(seconds, t + dt), after);
+
+            float vx, vz, ax, az, r;
+            if (n > 0 && n < total) {
+                vx = (after[0] - before[0]) / (2f * dt);
+                vz = (after[2] - before[2]) / (2f * dt);
+                ax = (after[0] - 2f * now[0] + before[0]) / (dt * dt);
+                az = (after[2] - 2f * now[2] + before[2]) / (dt * dt);
+                r = (after[3] - before[3]) / (2f * dt);
+            } else {
+                vx = vz = ax = az = r = 0f;
+            }
+
+            float sin = (float) Math.sin(now[3]), cos = (float) Math.cos(now[3]);
+            float u = vx * sin + vz * cos;
+            float v = vx * cos - vz * sin;
+            float speed = (float) Math.hypot(u, v);
+
+            float wantedSteer;
+            if (speed < 0.15f) {
+                wantedSteer = 0f;
+            } else if (u >= -0.05f) {
+                wantedSteer = (float) Math.atan2(v + FRONT * r, Math.abs(u) + 0.8f);
+            } else {
+                wantedSteer = (float) -Math.atan2(-v + FRONT * r, -u + 0.8f);
+            }
+            steer += clamp(clamp(wantedSteer, -0.68f, 0.68f) - steer, -4.5f * dt, 4.5f * dt);
+
+            float onGround = now[1] < 0.05f ? 1f : 0f;
+            float aAlong = ax * sin + az * cos;
+            float aAcross = ax * cos - az * sin;
+            float heaveTarget = now[9];
+
+            Sample s = new Sample();
+            s.x = now[0];
+            s.y = Math.max(0f, now[1]);
+            s.z = now[2];
+            s.h = now[3];
+            s.tilt = now[4];
+            s.bank = now[5];
+            s.steer = steer;
+            s.pitch = clamp(pitching.step(-aAlong * 0.0065f * onGround - heaveTarget * 0.45f, dt), -0.08f, 0.08f);
+            s.roll = clamp(rolling.step(aAcross * 0.0085f * onGround, dt), -0.085f, 0.085f);
+            s.heave = clamp(heaving.step(heaveTarget, dt), -0.11f, 0.08f);
+
+            boolean hand = now[6] > 0.5f;
+            boolean spin = now[7] > 0.5f;
+            float cosS = (float) Math.cos(steer), sinS = (float) Math.sin(steer);
+            float sideF = v + FRONT * r;
+            float alongF = u * cosS + sideF * sinS;
+            float acrossF = sideF * cosS - u * sinS;
+            float rearSide = v - REAR * r;
+            float rearSpeed = (float) Math.hypot(u, rearSide);
+
+            s.spinFront = spin ? 26f : alongF / RADIUS;
+            s.spinRear = hand ? 0f : u / RADIUS;
+            boolean frontGrounded = now[1] <= 0.03f;
+            boolean rearGrounded = now[1] <= 0.03f && Math.abs(now[4]) <= 0.03f;
+            s.slideFront = frontGrounded && (spin || (Math.abs(acrossF) > 1.8f && Math.hypot(alongF, acrossF) > 2.2f));
+            s.slideRear = rearGrounded && (hand ? rearSpeed > 1.2f : Math.abs(rearSide) > 1.7f && rearSpeed > 2.0f);
+            s.brake = now[8] > 0.5f;
+            s.landed = now[10] > 0.5f;
+            samples.add(s);
+        }
+        return rested(samples);
+    }
+
+    /**
+     * Gymkhana Figure-8 drift: blasts out into a wide left drift loop (+2pi), snaps cleanly across
+     * the origin into a matching right drift loop (-2pi), and settles back to (0, 0, 0).
+     */
+    private static List<Sample> figure8() {
+        float radius = between(1.85f, 2.15f), stretch = between(2.45f, 2.75f);
+        float pi = (float) Math.PI, halfPi = 0.5f * pi;
+        return followDrift(6.8f, (t, out) -> {
+            float p = 2f * pi * ease(t, 0.15f, 6.35f);
+            float sinP = (float) Math.sin(p), cosP = (float) Math.cos(p);
+            float sin2P = (float) Math.sin(2f * p), cos2P = (float) Math.cos(2f * p);
+            out[0] = 2f * radius * sinP * sinP * sinP;
+            out[2] = stretch * sin2P;
+
+            float dxDp = 6f * radius * sinP * sinP * cosP;
+            float dzDp = 2f * stretch * cos2P;
+            float course;
+            if (p > halfPi && p < 1.5f * pi) {
+                course = (float) Math.atan2(Math.max(0f, -dxDp), -dzDp) + pi;
+            } else {
+                course = (float) Math.atan2(Math.max(0f, dxDp), dzDp);
+            }
+            float slip = 0.45f * sinP * sinP * sinP;
+            out[3] = course + slip;
+            out[7] = Math.abs(slip) > 0.24f ? 1f : 0f;
+            out[8] = (p > 0.15f && p < 0.45f) || (p > 2f * pi - 0.55f && p < 2f * pi - 0.15f) ? 1f : 0f;
+        });
+    }
+
+    /**
+     * Rally Scandinavian Flick 360: accelerates forward, flicks left to load the suspension, whips
+     * hard right with a handbrake snap through a full 360-degree spin, brakes, and reverses home.
+     */
+    private static List<Sample> flick360() {
+        float pi = (float) Math.PI;
+        float reach = between(5.1f, 5.7f);
+        float flick = between(0.28f, 0.36f);
+        return followDrift(6.2f, (t, out) -> {
+            out[0] = 0.55f * ease(t, 0.90f, 1.60f) - 1.35f * ease(t, 1.60f, 3.20f) + 0.80f * ease(t, 4.25f, 5.85f);
+            out[2] = reach * ease(t, 0.15f, 3.85f) - reach * ease(t, 4.25f, 5.85f);
+            out[3] = flick * ease(t, 1.05f, 1.60f) - (2f * pi + flick) * ease(t, 1.55f, 3.60f);
+            out[6] = (t >= 1.62f && t <= 2.35f) ? 1f : 0f;
+            out[7] = (t >= 2.40f && t <= 3.35f) ? 1f : 0f;
+            out[8] = (t >= 3.65f && t <= 4.10f) ? 1f : 0f;
+        });
+    }
+
+    /**
+     * 720-degree FWD handbrake pivot donut: pulls out, locks the rear wheels, and whips the front
+     * around the rear axle for two full rotations before unwinding cleanly back into place.
+     */
+    private static List<Sample> donut() {
+        float pi = (float) Math.PI;
+        float pivot = between(1.08f, 1.22f), reach = between(1.45f, 1.65f);
+        return followDrift(6.4f, (t, out) -> {
+            float h = 4f * pi * ease(t, 0.70f, 4.85f);
+            out[0] = pivot * (float) Math.sin(h);
+            out[2] = reach * (ease(t, 0.15f, 0.95f) - ease(t, 5.05f, 6.05f)) + pivot * ((float) Math.cos(h) - 1f);
+            out[3] = h;
+            out[6] = (t >= 0.80f && t <= 4.75f) ? 1f : 0f;
+            out[7] = (t >= 0.80f && t <= 4.75f) ? 1f : 0f;
+            out[8] = (t >= 4.80f && t <= 5.02f) ? 1f : 0f;
+        });
+    }
+
+    /**
+     * Hard-brake nose-stand stoppie: charges forward, slams the front brakes to hoist the rear axle
+     * high into the air on the front wheels, slams back onto its springs, and reverses to the mark.
+     */
+    private static List<Sample> stoppie() {
+        float pi = (float) Math.PI;
+        float reach = between(4.7f, 5.3f), peak = between(0.19f, 0.22f);
+        return followDrift(5.8f, (t, out) -> {
+            float zBase = reach * ease(t, 0.15f, 2.25f) - reach * ease(t, 3.65f, 5.45f);
+            float wobble = 0.012f * (float) Math.sin(2f * pi * 2.2f * (t - 2.30f))
+                    * ease(t, 2.25f, 2.45f) * (1f - ease(t, 2.70f, 2.95f));
+            float up = Math.max(0f, peak * ease(t, 1.85f, 2.40f) * (1f - ease(t, 2.75f, 3.25f)) + wobble);
+            out[1] = 1.221f * (float) Math.sin(up);
+            out[2] = zBase + 1.221f * (1f - (float) Math.cos(up));
+            out[4] = up;
+            out[8] = (t >= 1.80f && t <= 3.15f) ? 1f : 0f;
+            if (t >= 3.22f && t <= 3.30f) {
+                out[9] = -0.14f * (float) Math.sin(pi * (t - 3.22f) / 0.08f);
+            }
+        });
+    }
+
+    /**
+     * 360-degree aerial flatspin: backs up for a run-up, launches full throttle into a 1.5 m high
+     * ballistic arc while spinning 360 degrees in mid-air, lands with a heavy suspension slam, and
+     * reverses cleanly to origin.
+     */
+    private static List<Sample> flatspin() {
+        float pi = (float) Math.PI;
+        float back = between(2.4f, 2.8f), surge = between(7.4f, 8.1f), height = between(1.38f, 1.58f);
+        return followDrift(6.0f, (t, out) -> {
+            float airS = clamp((t - 2.40f) / 1.20f, 0f, 1f);
+            boolean airborne = airS > 0f && airS < 1f;
+            float sinAir = (float) Math.sin(pi * airS);
+            float sin2Air = (float) Math.sin(2f * pi * airS);
+            out[1] = airborne ? height * sinAir * sinAir : 0f;
+            out[2] = -back * ease(t, 0.15f, 1.30f) + surge * ease(t, 1.50f, 4.10f) - (surge - back) * ease(t, 4.35f, 5.65f);
+            out[3] = 2f * pi * ease(t, 2.38f, 3.65f);
+            out[4] = airborne ? -0.11f * sin2Air * sinAir : 0f;
+            out[5] = airborne ? 0.09f * sin2Air * sinAir : 0f;
+            out[7] = (t >= 1.55f && t <= 2.40f) ? 1f : 0f;
+            out[8] = ((t >= 1.28f && t <= 1.48f) || (t >= 3.65f && t <= 4.12f)) ? 1f : 0f;
+            if (t >= 3.60f && t <= 3.69f) {
+                out[9] = -0.17f * (float) Math.sin(pi * (t - 3.60f) / 0.09f);
+            }
+            if (Math.abs(t - 3.60f) < 0.5f / RATE) out[10] = 1f;
+        });
+    }
+
+    /**
+     * Gymkhana slalom and double hairpin: weaves through outbound chicanes, snaps a 180-degree
+     * handbrake hairpin at the far end, weaves back, and sweeps a second hairpin straight home.
+     */
+    private static List<Sample> slalom() {
+        float pi = (float) Math.PI;
+        float sweep = between(2.25f, 2.55f), length = between(3.8f, 4.2f), shift = 2.4f;
+        return followDrift(7.2f, (t, out) -> {
+            float p = 2f * pi * ease(t, 0.15f, 6.75f);
+            float sinP = (float) Math.sin(p), cosP = (float) Math.cos(p);
+            float sin2P = (float) Math.sin(2f * p);
+
+            out[0] = sweep * (1f - cosP) + 0.55f * sinP * sin2P;
+            out[2] = length * sinP + shift * (1f - cosP);
+
+            float dxDp = sinP * (sweep + 1.10f * (2f - 3f * sinP * sinP));
+            float dzDp = length * cosP + shift * sinP;
+            float course = p <= pi
+                    ? (float) Math.atan2(Math.max(0f, dxDp), dzDp)
+                    : (float) Math.atan2(Math.max(0f, -dxDp), -dzDp) + pi;
+            float slip = 0.30f * sinP * sinP;
+            out[3] = course + slip;
+            out[6] = (Math.abs(p - 0.5f * pi) < 0.42f || Math.abs(p - 1.5f * pi) < 0.42f) ? 1f : 0f;
+            out[8] = (p > 0.2f && p < 0.5f) || (p > 2f * pi - 0.55f && p < 2f * pi - 0.15f) ? 1f : 0f;
+        });
+    }
+
     // How far from the middle of the view a stunt may take the car, across it and away from the camera
     private static final float ACROSS = 0.6f, AWAY = 0.8f;
 
@@ -655,6 +893,12 @@ final class CarArrivals {
             case "parallel": return new Move(rested(parallelPark()), 1.25f, Float.NaN);
             case "twowheels": return twoWheels();
             case "burnout": return new Move(rested(burnout()), 1.15f, Float.NaN);
+            case "figure8": return new Move(figure8(), 1.40f, Float.NaN);
+            case "flick360": return new Move(flick360(), 1.35f, Float.NaN);
+            case "donut": return new Move(donut(), 1.20f, Float.NaN);
+            case "stoppie": return new Move(stoppie(), 1.20f, Float.NaN);
+            case "flatspin": return new Move(flatspin(), 1.35f, Float.NaN);
+            case "slalom": return new Move(slalom(), 1.40f, Float.NaN);
             default: { // roll
                 List<Sample> s = drive(5.5f, (t, u, v, r, turned, out) -> {
                     // coasts a moment first, to start from behind the side panel

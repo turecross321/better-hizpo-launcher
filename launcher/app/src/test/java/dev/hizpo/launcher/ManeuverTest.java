@@ -60,4 +60,17 @@ public class ManeuverTest {
         assertArrayEquals(new String[]{"1.2", "km"}, Maneuver.splitDistance("1.2 km"));
         assertArrayEquals(new String[]{"", ""}, Maneuver.splitDistance(null));
     }
+
+    @Test public void navInfoNinetyDegreeSlightTurnRefinesToNormalTurn() {
+        NavFeed.NavInfo slight90 = new NavFeed.NavInfo(true, "Main St", "100 m", 100,
+                NavFeed.SIDE_RIGHT, NavFeed.TURN_SLIGHT_TURN, 0, 90, null);
+        Maneuver m = Maneuver.of(slight90);
+        assertEquals(Maneuver.Kind.TURN, m.kind);
+        assertEquals(1, m.dir);
+        assertEquals("Turn right", m.caption);
+
+        NavFeed.NavInfo slight30 = new NavFeed.NavInfo(true, "Main St", "100 m", 100,
+                NavFeed.SIDE_RIGHT, NavFeed.TURN_SLIGHT_TURN, 0, 30, null);
+        assertEquals(Maneuver.Kind.SLIGHT, Maneuver.of(slight30).kind);
+    }
 }

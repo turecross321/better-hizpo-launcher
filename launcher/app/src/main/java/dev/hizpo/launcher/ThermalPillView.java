@@ -95,17 +95,16 @@ final class ThermalPillView extends View implements Theme.Themed {
 
     private void applyColors() {
         Theme t = theme;
+        float n = t.nightAmount;
         boolean hot = shownLevel == ThermalMonitor.Level.HOT;
         int accent = hot ? t.red : t.amber;
-        fgColor = hot
-                ? (t.night ? t.red : 0xFFD92B2B)
-                : (t.night ? t.amber : 0xFFC86D00);
+        fgColor = hot ? t.redInk : t.amberInk;
         statusColor = t.ink;
-        int tintedSurface = Theme.over(Theme.alpha(accent, t.night ? 0.22f : 0.14f), t.surface);
-        int fill = Theme.alpha(tintedSurface, t.night ? 0.90f : 0.93f);
-        int border = Theme.alpha(accent, t.night ? 0.72f : 0.54f);
-        badgeFill = Theme.alpha(accent, t.night ? 0.22f : 0.15f);
-        pressOverlay = Theme.alpha(accent, t.night ? 0.18f : 0.12f);
+        int tintedSurface = Theme.over(Theme.alpha(accent, Theme.lerp(0.14f, 0.22f, n)), t.surface);
+        int fill = Theme.alpha(tintedSurface, Theme.lerp(0.93f, 0.90f, n));
+        int border = Theme.alpha(accent, Theme.lerp(0.54f, 0.72f, n));
+        badgeFill = Theme.alpha(accent, Theme.lerp(0.15f, 0.22f, n));
+        pressOverlay = Theme.alpha(accent, Theme.lerp(0.12f, 0.18f, n));
 
         card.theme(t).fill(fill).border(border);
         tempPaint.setColor(fgColor);

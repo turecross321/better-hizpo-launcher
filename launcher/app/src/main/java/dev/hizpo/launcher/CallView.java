@@ -256,7 +256,7 @@ final class CallView extends FrameLayout {
         void set(CallInfo i) {
             active = i.phase == CallInfo.ACTIVE;
             nameText = i.title();
-            numberText = i.name.isEmpty() ? "" : i.number;
+            numberText = (i.name.isEmpty() || i.name.equals(i.number)) ? "" : i.number;
             stat.setTypeface(active ? Ui.BOLD : Ui.MEDIUM);
             if (i.photo != photoBmp) {
                 photoBmp = i.photo;

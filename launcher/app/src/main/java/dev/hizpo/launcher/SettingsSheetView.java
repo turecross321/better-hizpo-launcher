@@ -46,6 +46,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         void plate(String text);
         void ride(boolean front, int mm);
         void stuntHazards(boolean on);
+        default void accessories(CarAccessories.State accessories) {}
         void reset();
         void launch(AppCatalog.App app);
         void openAndroidAuto();
@@ -62,6 +63,8 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         void openWifiSettings();
         void restartUnit();
         default void openOfflineMaps() {}
+        default void openCarBridge() {}
+        default void carBridgeSettingsChanged() {}
         default void tabsChanged() {}
         default void aaNavChanged(boolean on) {}
         default void toast(String msg) {}
@@ -79,6 +82,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             CAR_H = 354 + ROW_H,
             FUEL_H = 268,
             LINK_H = 38 + 8 * ROW_H + 6 + 48 + 16,
+            AGENT_H = 432,
             STALK_H = 38 + StalkKeys.LABELS.length * ROW_H + 6 + 44 + 40,
             DRIVE_H = 38 + ROW_H + 34,
             TABS_H = 38 + 4 * ROW_H + 8,
@@ -91,8 +95,10 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     private final Actions actions;
     private final FrameLayout content;
     private final CarCard carCard;
+    private final AccessoriesSettingsCard accessoriesCard;
     private final FuelCard fuelCard;
     private final AndroidAutoCard aaCard;
+    private final AgentCard agentCard;
     private final RouteCard routeCard;
     private final MapTilesCard mapTilesCard;
     private volatile double lastLat = Double.NaN, lastLon = Double.NaN;
@@ -102,7 +108,10 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
     private final DeviceCard deviceCard;
     private final SystemCard systemCard;
     private final AboutCard aboutCard;
-    private final int soundY;
+    private final int accessoriesY;
+    private final int baseAccessoriesH;
+    private int lastAccessoriesH;
+    private final int baseSoundY;
     private ObjectAnimator scrollAnim;
     private Theme theme = Theme.DAY;
     private List<AppCatalog.App> apps = java.util.Collections.emptyList();
@@ -132,10 +141,18 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         int y = 12;
         carCard = Ui.place(content, new CarCard(c), 12, y, CARD_W, CAR_H);
         y += CAR_H + CARD_GAP;
+        accessoriesY = y;
+        accessoriesCard = new AccessoriesSettingsCard(c, actions::accessories);
+        lastAccessoriesH = baseAccessoriesH = accessoriesCard.cardHeight();
+        accessoriesCard.onHeightChanged(this::relayoutFromAccessories);
+        Ui.place(content, accessoriesCard, 12, accessoriesY, CARD_W, lastAccessoriesH);
+        y += lastAccessoriesH + CARD_GAP;
         fuelCard = Ui.place(content, new FuelCard(c), 12, y, CARD_W, FUEL_H);
         y += FUEL_H + CARD_GAP;
         aaCard = Ui.place(content, new AndroidAutoCard(c), 12, y, CARD_W, LINK_H);
         y += LINK_H + CARD_GAP;
+        agentCard = Ui.place(content, new AgentCard(c), 12, y, CARD_W, AGENT_H);
+        y += AGENT_H + CARD_GAP;
         Ui.place(content, new StalkCard(c), 12, y, CARD_W, STALK_H);
         y += STALK_H + CARD_GAP;
         driveCard = Ui.place(content, new DriveCard(c), 12, y, CARD_W, DRIVE_H);
@@ -148,10 +165,10 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         y += ROUTE_H + CARD_GAP;
         Ui.place(content, new VolumeCard(c), 12, y, CARD_W, VOLUME_H);
         y += VOLUME_H + CARD_GAP;
-        soundY = y;
+        baseSoundY = y;
         soundCard = new SoundSettingsCard(c);
         soundCard.onHeightChanged(this::relayoutFromSound);
-        Ui.place(content, soundCard, 12, soundY, CARD_W, soundCard.cardHeight());
+        Ui.place(content, soundCard, 12, soundY(), CARD_W, soundCard.cardHeight());
         hardwareCard = new HardwareSettingsCard(c);
         hardwareCard.onHeightChanged(this::relayoutFromHardware);
         Ui.place(content, hardwareCard, 12, hardwareY(), CARD_W, hardwareCard.cardHeight());
@@ -276,6 +293,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
     void bind(HomeState s) {
         carCard.bind(s);
+        accessoriesCard.bind(s.accessories);
         fuelCard.refresh();
         aaCard.setAutoConnect(s.autoConnect);
         aaCard.setAutoOpen(s.autoOpen);
@@ -306,6 +324,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         hardwareCard.refresh();
         routeCard.ensureLoaded();
         fuelCard.refresh();
+        agentCard.refresh();
         tabsCard.refresh();
         carCard.refreshUnits();
     }
@@ -340,8 +359,12 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         Ui.theme(systemCard, theme);
     }
 
+    private int soundY() {
+        return baseSoundY + (accessoriesCard.cardHeight() - baseAccessoriesH);
+    }
+
     private int hardwareY() {
-        return soundY + soundCard.cardHeight() + CARD_GAP;
+        return soundY() + soundCard.cardHeight() + CARD_GAP;
     }
 
     private int thermalsY() {
@@ -360,8 +383,24 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         return systemY() + systemCard.height() + CARD_GAP;
     }
 
+    private void relayoutFromAccessories() {
+        int nextH = accessoriesCard.cardHeight();
+        int delta = nextH - lastAccessoriesH;
+        if (delta == 0) return;
+        lastAccessoriesH = nextH;
+        Ui.move(accessoriesCard, 12, accessoriesY, CARD_W, nextH);
+        int accIdx = content.indexOfChild(accessoriesCard);
+        int soundIdx = content.indexOfChild(soundCard);
+        for (int i = accIdx + 1; i < soundIdx; i++) {
+            View v = content.getChildAt(i);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+            Ui.move(v, lp.leftMargin, lp.topMargin + delta, lp.width, lp.height);
+        }
+        relayoutFromSound();
+    }
+
     private void relayoutFromSound() {
-        Ui.move(soundCard, 12, soundY, CARD_W, soundCard.cardHeight());
+        Ui.move(soundCard, 12, soundY(), CARD_W, soundCard.cardHeight());
         relayoutFromHardware();
     }
 
@@ -392,6 +431,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
     @Override public void applyTheme(Theme t) {
         theme = t;
+        if (accessoriesCard != null) accessoriesCard.applyTheme(t);
         if (soundCard != null) soundCard.applyTheme(t);
         if (hardwareCard != null) hardwareCard.applyTheme(t);
         if (thermalsCard != null) thermalsCard.applyTheme(t);
@@ -1028,6 +1068,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         private final RectF r = new RectF();
         private final String[] labels;
         private final Listener listener;
+        private final BounceScrollView.TapGuard tapGuard;
         private int selected;
         private float indicatorPos;
         private android.animation.ValueAnimator anim;
@@ -1037,6 +1078,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             super(c);
             this.labels = labels;
             this.listener = listener;
+            this.tapGuard = new BounceScrollView.TapGuard(android.view.ViewConfiguration.get(c).getScaledTouchSlop());
             text.setTextAlign(Paint.Align.CENTER);
             setClickable(true);
             setSoundEffectsEnabled(false);
@@ -1084,14 +1126,23 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
 
         @Override public boolean onTouchEvent(android.view.MotionEvent e) {
             if (!isEnabled()) return false;
-            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) return true;
-            if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
-                float x = e.getX(), y = e.getY();
-                if (x >= 0 && x <= getWidth() && y >= -8 && y <= getHeight() + 8 && getWidth() > 0) {
-                    setIndex(Math.max(0, Math.min(labels.length - 1, (int) (x * labels.length / getWidth()))), true);
-                    performClick();
-                }
-                return true;
+            float x = e.getX(), y = e.getY();
+            boolean inBounds = x >= 0f && x <= getWidth() && y >= 0f && y <= getHeight() && getWidth() > 0;
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    tapGuard.onDown(x, y);
+                    return true;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    return tapGuard.onMove(x, y, inBounds);
+                case android.view.MotionEvent.ACTION_UP:
+                    if (tapGuard.onUp(x, y, inBounds)) {
+                        setIndex(Math.max(0, Math.min(labels.length - 1, (int) (x * labels.length / getWidth()))), true);
+                        performClick();
+                    }
+                    return true;
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    tapGuard.cancel();
+                    return true;
             }
             return super.onTouchEvent(e);
         }
@@ -3098,6 +3149,324 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             card.draw(c);
             c.drawText("DRIVING VIEW", 19, 27, eyebrow);
             c.drawText(fittedNote, 19, DRIVE_H - 16, note);
+        }
+    }
+
+    /** AI Assistant / Car Bridge settings: bridge link mode, Home shortcut, TTS readback, model & workspace. */
+    private final class AgentCard extends FrameLayout implements Theme.Themed {
+        private final String[] MODEL_LABELS = {"Neon", "Hydro", "Claude", "Codex"};
+        private final String[] MODEL_PROVIDERS = {"antigravity", "antigravity", "claude", "codex"};
+        private final String[] MODEL_SLUGS = {"gemini-4-neon", "gemini-4-hydrogen", "claude-sonnet-4-5", "gpt-5-codex"};
+        private final String[] PROVIDER_HINTS = {"Antigravity", "Antigravity", "Claude", "Codex"};
+        private final String[] MODE_LABELS = {"Main", "New branch"};
+        private final CardDrawable card = new CardDrawable(22);
+        private final Paint divider = new Paint();
+        private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f),
+                label = Ui.text(Ui.MEDIUM, 18f),
+                secLabel = Ui.text(Ui.MEDIUM, 16.5f),
+                hint = Ui.text(Ui.MEDIUM, 13.5f);
+        private final CarBridgeClient bridge;
+        private final Btn directBtn;
+        private final ToggleRow showBtnRow, ttsRow;
+        private final SegmentBar modelBar, modeBar;
+        private final Btn openBtn;
+        private Theme t = Theme.DAY;
+        private String modelHint = PROVIDER_HINTS[0];
+        private String modeHint = "Live repo";
+        private boolean hasDirectOverride;
+        private Dialog configDialog;
+
+        AgentCard(Context c) {
+            super(c);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            hint.setTextAlign(Paint.Align.RIGHT);
+            bridge = new CarBridgeClient(c);
+
+            directBtn = Ui.place(this, new Btn(c)
+                    .label("Auto \u00b7 Phone", Ui.text(Ui.BOLD, 13.5f))
+                    .radius(12f)
+                    .skin((b, th) -> {
+                        if (hasDirectOverride) {
+                            b.colors(th.accentSoft, th.fillActive, th.accent)
+                                    .stroke(Theme.alpha(th.accent, th.night ? 0.50f : 0.36f), 1f);
+                        } else {
+                            b.colors(th.fill, th.fillActive, th.ink2).stroke(0, 0f);
+                        }
+                    }), 179, 38 + (ROW_H - 34) / 2, 134, 34);
+            directBtn.setContentDescription("Configure Hizpo Bridge endpoint");
+            directBtn.setOnClickListener(v -> showDirectConfigDialog());
+
+            showBtnRow = Ui.place(this, new ToggleRow(c, "Home shortcut", on -> {
+                bridge.setShowAiButton(on);
+                actions.carBridgeSettingsChanged();
+            }), 0, 38 + ROW_H, CARD_W, ROW_H);
+
+            ttsRow = Ui.place(this, new ToggleRow(c, "Voice responses", on -> {
+                bridge.setTtsEnabled(on);
+                actions.carBridgeSettingsChanged();
+            }), 0, 38 + 2 * ROW_H, CARD_W, ROW_H);
+
+            modelBar = Ui.place(this, new SegmentBar(c, MODEL_LABELS, i -> {
+                bridge.setSelectedModel(MODEL_PROVIDERS[i], MODEL_SLUGS[i]);
+                modelHint = PROVIDER_HINTS[i];
+                invalidate(19, 204, 313, 236);
+                actions.carBridgeSettingsChanged();
+            }), 19, 236, 294, 40);
+            modelBar.setContentDescription("Default AI model");
+
+            modeBar = Ui.place(this, new SegmentBar(c, MODE_LABELS, i -> {
+                boolean branch = i == 1;
+                bridge.setWorkspaceMode(branch ? "worktree" : "direct");
+                modeHint = branch ? "Isolated worktree" : "Live repo";
+                invalidate(19, 282, 313, 314);
+                actions.carBridgeSettingsChanged();
+            }), 19, 314, 294, 40);
+            modeBar.setContentDescription("Workspace mode");
+
+            openBtn = Ui.place(this, new Btn(c)
+                    .icon(R.drawable.ic_sparkle, 18)
+                    .label("Open Assistant", Ui.text(Ui.BOLD, 16f))
+                    .gap(7f)
+                    .radius(14f)
+                    .skin((b, th) -> b.colors(th.accent, Theme.over(0x33000000, th.accent), 0xFFFFFFFF)),
+                    19, 368, 294, 48);
+            openBtn.setContentDescription("Open AI Assistant");
+            openBtn.setOnClickListener(v -> actions.openCarBridge());
+
+            refresh();
+            applyTheme(Theme.DAY);
+        }
+
+        void refresh() {
+            showBtnRow.set(bridge.isShowAiButton());
+            ttsRow.set(bridge.isTtsEnabled());
+
+            int mIdx = 0;
+            String curModel = bridge.getSelectedModel();
+            for (int i = 0; i < MODEL_SLUGS.length; i++) {
+                if (MODEL_SLUGS[i].equals(curModel)) {
+                    mIdx = i;
+                    break;
+                }
+            }
+            modelBar.select(mIdx);
+            modelHint = PROVIDER_HINTS[mIdx];
+
+            boolean branch = "worktree".equals(bridge.getWorkspaceMode());
+            modeBar.select(branch ? 1 : 0);
+            modeHint = branch ? "Isolated worktree" : "Live repo";
+
+            String url = bridge.getDirectUrl();
+            hasDirectOverride = url != null && !url.trim().isEmpty();
+            directBtn.label(hasDirectOverride ? "Direct \u00b7 LAN" : "Auto \u00b7 Phone", Ui.text(Ui.BOLD, 13.5f));
+            directBtn.applyTheme(t);
+            invalidate();
+        }
+
+        private void showDirectConfigDialog() {
+            if (configDialog != null && configDialog.isShowing()) {
+                configDialog.dismiss();
+                configDialog = null;
+            }
+            final Context c = getContext();
+            final Theme th = t;
+            final Dialog dialog = new Dialog(c);
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+            final int dlgW = 468, pad = 12, margin = 22, innerW = dlgW - margin * 2, dlgH = 278;
+            final FrameLayout outer = new FrameLayout(c);
+            outer.setPadding(pad, pad, pad, pad);
+            outer.setClipChildren(false);
+            outer.setClipToPadding(false);
+
+            final CardDrawable cardBg = new CardDrawable(24).theme(th);
+            FrameLayout box = new FrameLayout(c) {
+                @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+                    cardBg.setBounds(0, 0, w, h);
+                }
+                @Override protected void onDraw(Canvas canvas) {
+                    cardBg.draw(canvas);
+                }
+            };
+            box.setWillNotDraw(false);
+            box.setClipChildren(true);
+            outer.addView(box, new FrameLayout.LayoutParams(dlgW, dlgH));
+
+            final TextPaint titlePaint = Ui.text(Ui.BOLD, 20f), subPaint = Ui.text(Ui.REGULAR, 13.5f);
+            titlePaint.setColor(th.ink);
+            subPaint.setColor(th.ink2);
+            View header = new View(c) {
+                @Override protected void onDraw(Canvas canvas) {
+                    canvas.drawText("Direct Bridge Override", 0f, 24f, titlePaint);
+                    canvas.drawText("Leave blank to auto-connect via Phone Proxy on AA SoftAP.", 0f, 47f, subPaint);
+                }
+            };
+            Ui.place(box, header, margin, 20, innerW, 54);
+
+            final GradientDrawable urlBg = new GradientDrawable();
+            urlBg.setColor(th.surface2);
+            urlBg.setCornerRadius(14f);
+            urlBg.setStroke(1, th.hairline);
+
+            final EditText urlEd = new EditText(c);
+            urlEd.setSingleLine();
+            urlEd.setTypeface(Ui.MEDIUM);
+            urlEd.setTextSize(15.5f);
+            urlEd.setTextColor(th.ink);
+            urlEd.setHintTextColor(th.ink3);
+            urlEd.setHighlightColor(th.accentSoft);
+            urlEd.setPadding(16, 0, 16, 0);
+            urlEd.setGravity(Gravity.CENTER_VERTICAL);
+            urlEd.setBackground(urlBg);
+            urlEd.setSoundEffectsEnabled(false);
+            urlEd.setHint("http://192.168.1.180:8765 (optional LAN URL)");
+            urlEd.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            urlEd.setImeOptions(EditorInfo.IME_ACTION_NEXT | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            urlEd.setText(bridge.getDirectUrl());
+            urlEd.setSelection(urlEd.getText().length());
+            urlEd.setOnFocusChangeListener((v, focus) -> {
+                urlBg.setStroke(focus ? 2 : 1, focus ? th.accent : th.hairline);
+                urlEd.invalidate();
+            });
+            Ui.place(box, urlEd, margin, 84, innerW, 48);
+
+            final GradientDrawable tokBg = new GradientDrawable();
+            tokBg.setColor(th.surface2);
+            tokBg.setCornerRadius(14f);
+            tokBg.setStroke(1, th.hairline);
+
+            final EditText tokEd = new EditText(c);
+            tokEd.setSingleLine();
+            tokEd.setTypeface(Ui.MEDIUM);
+            tokEd.setTextSize(15.5f);
+            tokEd.setTextColor(th.ink);
+            tokEd.setHintTextColor(th.ink3);
+            tokEd.setHighlightColor(th.accentSoft);
+            tokEd.setPadding(16, 0, 16, 0);
+            tokEd.setGravity(Gravity.CENTER_VERTICAL);
+            tokEd.setBackground(tokBg);
+            tokEd.setSoundEffectsEnabled(false);
+            tokEd.setHint("Bridge bearer token (direct LAN only)");
+            tokEd.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            tokEd.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            tokEd.setText(bridge.getDirectToken());
+            tokEd.setOnFocusChangeListener((v, focus) -> {
+                tokBg.setStroke(focus ? 2 : 1, focus ? th.accent : th.hairline);
+                tokEd.invalidate();
+            });
+            Ui.place(box, tokEd, margin, 142, innerW, 48);
+
+            Runnable commit = () -> {
+                bridge.setDirectOverride(urlEd.getText().toString(), tokEd.getText().toString());
+                refresh();
+                actions.carBridgeSettingsChanged();
+                actions.toast(hasDirectOverride ? "Direct LAN bridge saved" : "Using automatic Phone Proxy");
+                Ui.dismissDialog(dialog, outer, null);
+            };
+
+            tokEd.setOnEditorActionListener((v, id, ev) -> {
+                if (id == EditorInfo.IME_ACTION_DONE
+                        || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                    if (ev == null || ev.getAction() == KeyEvent.ACTION_DOWN) commit.run();
+                    return true;
+                }
+                return false;
+            });
+
+            int btnY = 206, gap = 10;
+            int resetW = hasDirectOverride ? 96 : 0;
+            int cancelW = 108;
+            int saveW = innerW - cancelW - gap - (resetW > 0 ? resetW + gap : 0);
+            int x = margin;
+
+            if (resetW > 0) {
+                Btn clear = new Btn(c).label("Auto", Ui.text(Ui.BOLD, 15f)).radius(14f);
+                clear.colors(Theme.alpha(th.red, th.night ? 0.22f : 0.14f), th.fillActive, th.red);
+                clear.setOnClickListener(v -> {
+                    bridge.setDirectOverride("", "");
+                    refresh();
+                    actions.carBridgeSettingsChanged();
+                    actions.toast("Reset to automatic Phone Proxy");
+                    Ui.dismissDialog(dialog, outer, null);
+                });
+                Ui.place(box, clear, x, btnY, resetW, 48);
+                x += resetW + gap;
+            }
+
+            Btn cancel = new Btn(c).label("Cancel", Ui.text(Ui.BOLD, 15.5f)).radius(14f);
+            cancel.colors(th.fill, th.fillActive, th.ink2);
+            cancel.setOnClickListener(v -> Ui.dismissDialog(dialog, outer, null));
+            Ui.place(box, cancel, x, btnY, cancelW, 48);
+            x += cancelW + gap;
+
+            Btn save = new Btn(c).label("Save", Ui.text(Ui.BOLD, 15.5f)).radius(14f);
+            save.colors(th.accent, Theme.over(0x33000000, th.accent), 0xFFFFFFFF);
+            save.setOnClickListener(v -> commit.run());
+            Ui.place(box, save, x, btnY, saveW, 48);
+
+            dialog.setContentView(outer);
+            dialog.setOnDismissListener(d -> {
+                if (configDialog == dialog) configDialog = null;
+                InputMethodManager imm = c.getSystemService(InputMethodManager.class);
+                if (imm != null && getWindowToken() != null) {
+                    imm.hideSoftInputFromWindow(getWindowToken(), 0);
+                }
+            });
+            Window win = dialog.getWindow();
+            if (win != null) {
+                win.setBackgroundDrawableResource(android.R.color.transparent);
+                win.setDimAmount(0.55f);
+                win.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            }
+            configDialog = dialog;
+            Ui.showDialog(dialog, outer);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (configDialog != null && configDialog.isShowing()) {
+                configDialog.dismiss();
+                configDialog = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void applyTheme(Theme theme) {
+            t = theme;
+            card.theme(t);
+            divider.setColor(t.hairline);
+            eyebrow.setColor(t.ink3);
+            label.setColor(t.ink);
+            secLabel.setColor(t.ink);
+            hint.setColor(t.ink2);
+            directBtn.applyTheme(t);
+            showBtnRow.applyTheme(t);
+            ttsRow.applyTheme(t);
+            modelBar.applyTheme(t);
+            modeBar.applyTheme(t);
+            openBtn.applyTheme(t);
+            invalidate();
+        }
+
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            card.setBounds(0, 0, w, h);
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            card.draw(c);
+            c.drawText("AI ASSISTANT", 19, 27, eyebrow);
+            c.drawText("Bridge", 19, 38 + ROW_H / 2f + 6.5f, label);
+
+            int divY = 38 + 3 * ROW_H;
+            c.drawRect(19, divY, 313, divY + 1, divider);
+
+            c.drawText("Default model", 19, 226, secLabel);
+            c.drawText(modelHint, 313, 226, hint);
+
+            c.drawText("Workspace", 19, 304, secLabel);
+            c.drawText(modeHint, 313, 304, hint);
         }
     }
 

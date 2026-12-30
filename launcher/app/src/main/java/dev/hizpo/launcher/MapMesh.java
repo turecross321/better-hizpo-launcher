@@ -543,11 +543,50 @@ final class MapMesh {
     }
 
     /**
-     * The arrow wall along a path: a tapered 3D holographic prism ({@link #WALL_BASE_HALF_THICK_M} at foot to
-     * {@link #WALL_TOP_HALF_THICK_M} at top), u in chevron periods along it, v from 1 at the foot to 0 at the top.
-     * Outward CCW side faces allow back-face culling without double-chevron ghosting.
+     * The arrow wall along a path: a sculpted 3D holographic prism ({@link #WALL_BASE_HALF_THICK_M} at foot to
+     * {@link #WALL_TOP_HALF_THICK_M} at top) with outward CCW chevron side faces, a luminous top crest rail cap,
+     * a feathered ground base apron ({@link #WALL_APRON_HALF_WIDTH_M}), and interior 3D volumetric cross-fins
+     * spaced every {@link #WALL_FIN_SPACING_M} m so the wall remains solid and readable even at 90° side-on /
+     * grazing angles.
      */
     static final float WALL_END_FADE_M = 7.0f;
+    static final float GUARD_END_FADE_M = 0.55f;
+    static final float WALL_BASE_HALF_THICK_M = 0.20f;
+    static final float WALL_TOP_HALF_THICK_M = 0.12f;
+    static final float WALL_APRON_HALF_WIDTH_M = 0.44f;
+    static final float WALL_APRON_Y = 0.030f;
+    static final float WALL_BASE_Y = 0.035f;
+    static final float WALL_FIN_SPACING_M = 3.0f;
+    static final float WALL_FIN_INSET = 0.96f;
+    static final int MAX_WALL_FINS = 128;
+
+    // Texture atlas vertical bands in MapStageLayer.chevronBitmap() (256x256, WrapMode.CLAMP_TO_EDGE on T):
+    // Zone A [0.00..0.75]: scrolling chevron glass panel + foot glow;
+    // Zone B [0.76..0.83]: 3D volumetric cross-fins;
+    // Zone C [0.84..0.91]: luminous top crest rail cap;
+    // Zone D [0.91..1.00]: feathered ground base apron.
+    static final float WALL_SIDE_V_TOP = 0.120f;
+    static final float WALL_SIDE_V_BOT = 0.742f;
+    static final float WALL_FIN_V_TOP = 0.766f;
+    static final float WALL_FIN_V_BOT = 0.824f;
+    static final float WALL_TOP_CAP_V_LEFT = 0.844f;
+    static final float WALL_TOP_CAP_V_RIGHT = 0.902f;
+    static final float WALL_APRON_V_LEFT = 0.918f;
+    static final float WALL_APRON_V_RIGHT = 0.996f;
+
+    static int wallFinCount(float totalLen, float endFade) {
+        if (totalLen <= 1e-4f) return 0;
+        float margin = Math.min(totalLen * 0.25f, Math.max(0.5f, endFade * 0.55f));
+        float bodySpan = Math.max(0f, totalLen - 2f * margin);
+        int count = bodySpan < WALL_FIN_SPACING_M * 0.5f
+                ? 1
+                : Math.max(2, Math.round(bodySpan / WALL_FIN_SPACING_M) + 1);
+        return Math.min(MAX_WALL_FINS, count);
+    }
+
+    static int wallVertBudget(int pointCount, float totalLen, float endFade) {
+        return pointCount * 8 + wallFinCount(totalLen, endFade) * 4;
+    }
 
     static MapMesh buildWall(NavMatcher.GuidanceWall wall, float height, float period) {
         Builder b = new Builder();
@@ -561,15 +600,15 @@ final class MapMesh {
         float longest = primaryLen;
         int fitExtraCount = 0;
         if (extras != null && !extras.isEmpty()) {
-            int budgetVerts = (n + 2) * 4;
+            int budgetVerts = wallVertBudget(n + 2, primaryLen, WALL_END_FADE_M);
             for (int i = 0, m = extras.size(); i < m; i++) {
                 float[] extra = extras.get(i);
                 if (extra == null || extra.length < 4) continue;
-                int need = (extra.length / 2 + 2) * 4;
+                float elen = polylineLength(extra);
+                int need = wallVertBudget(extra.length / 2 + 2, elen, WALL_END_FADE_M);
                 if (budgetVerts + need > MAX_VERTS) break;
                 budgetVerts += need;
                 fitExtraCount = i + 1;
-                float elen = polylineLength(extra);
                 if (elen > longest) longest = elen;
             }
         }
@@ -624,14 +663,14 @@ final class MapMesh {
         if (len <= 1e-4f) return;
 
         if (targetLength <= 0f || Math.abs(targetLength - len) < 1e-3f) {
-            if (b.vc + n * 4 > MAX_VERTS) return;
+            if (b.vc + wallVertBudget(n, len, endFade) > MAX_VERTS) return;
             float[] uCoords = new float[n];
             for (int i = 0; i < n; i++) uCoords[i] = cum[i] / period;
-            extrudeWallPrism(b, xy, uCoords, n, 0.03f, height);
+            extrudeWallPrism(b, xy, uCoords, n, height, endFade);
             return;
         }
 
-        if (b.vc + (n + 2) * 4 > MAX_VERTS) return;
+        if (b.vc + wallVertBudget(n + 2, len, endFade) > MAX_VERTS) return;
         float delta = targetLength - len;
         int nPeriods = Math.max(0, Math.round(delta / period));
         float edge = endFade + nPeriods * period - delta;
@@ -694,16 +733,12 @@ final class MapMesh {
             }
             oc++;
         }
-        extrudeWallPrism(b, outPts, outU, oc, 0.03f, height);
+        extrudeWallPrism(b, outPts, outU, oc, height, endFade);
     }
 
-    static final float GUARD_END_FADE_M = 0.55f;
-    static final float WALL_BASE_HALF_THICK_M = 0.09f;
-    static final float WALL_TOP_HALF_THICK_M = 0.02f;
-
     /**
-     * The "stay on this road" barriers: a tapered 3D prism across each way not to take. u runs along the
-     * barrier in chevron periods (the barrier texture repeats every {@code period}), v as in {@link #buildWall}.
+     * The "stay on this road" barriers: a sculpted 3D prism with top rail, ground apron, and cross-fins across each
+     * way not to take. u runs along the barrier in chevron periods (the barrier texture repeats every {@code period}).
      */
     static MapMesh buildGuards(List<float[]> blockers, float height, float period, double originXm, double originYm, double cosLat) {
         return buildGuards(blockers, height, period, GUARD_END_FADE_M, originXm, originYm, cosLat);
@@ -716,7 +751,9 @@ final class MapMesh {
     static MapMesh buildGuards(List<float[]> blockers, float height, float period, float endFade,
                                double originXm, double originYm, double cosLat) {
         Builder b = new Builder();
-        b.ensure(blockers.size() * 20, blockers.size() * 36);
+        int estVerts = Math.min(MAX_VERTS, blockers.size() * 64);
+        int estIdx = Math.min(MAX_VERTS * 3, blockers.size() * 144);
+        b.ensure(estVerts, estIdx);
         float longest = 0f;
         for (float[] k : blockers) longest = Math.max(longest, (float) Math.hypot(k[2] - k[0], k[3] - k[1]));
         float[] pts = new float[10];
@@ -725,6 +762,7 @@ final class MapMesh {
             float dx = k[2] - k[0], dz = k[3] - k[1];
             float len = (float) Math.hypot(dx, dz);
             if (len <= 1e-4f) continue;
+            if (b.vc + wallVertBudget(5, len, endFade) > MAX_VERTS) break;
             float ux = dx / len, uz = dz / len;
             if (len <= 2f * endFade) {
                 if (Math.abs(longest - len) < 1e-4f) {
@@ -732,7 +770,7 @@ final class MapMesh {
                     pts[2] = k[2]; pts[3] = k[3];
                     uCoords[0] = 0f;
                     uCoords[1] = len / period;
-                    extrudeWallPrism(b, pts, uCoords, 2, 0.03f, height);
+                    extrudeWallPrism(b, pts, uCoords, 2, height, endFade);
                 } else {
                     float mx = k[0] + ux * (len * 0.5f), mz = k[1] + uz * (len * 0.5f);
                     pts[0] = k[0]; pts[1] = k[1];
@@ -743,7 +781,7 @@ final class MapMesh {
                     uCoords[1] = endFade / period;
                     uCoords[2] = (longest - endFade) / period;
                     uCoords[3] = longest / period;
-                    extrudeWallPrism(b, pts, uCoords, 4, 0.03f, height);
+                    extrudeWallPrism(b, pts, uCoords, 4, height, endFade);
                 }
                 continue;
             }
@@ -767,7 +805,7 @@ final class MapMesh {
             uCoords[2] = (endFade + (len - 2f * edge)) / period;
             uCoords[3] = (longest - endFade) / period;
             uCoords[4] = longest / period;
-            extrudeWallPrism(b, pts, uCoords, 5, 0.03f, height);
+            extrudeWallPrism(b, pts, uCoords, 5, height, endFade);
         }
         MapMesh mesh = b.finish(originXm, originYm, cosLat);
         mesh.lengthM = longest;
@@ -781,17 +819,28 @@ final class MapMesh {
     }
 
     /**
-     * Extrudes a tapered thin holographic prism ({@link #WALL_BASE_HALF_THICK_M} at ground to
-     * {@link #WALL_TOP_HALF_THICK_M} at top) along a polyline in (east, north) space, emitting outward-facing
-     * CCW left and right side faces only (dead transparent top and end caps are omitted).
+     * Extrudes a sculpted 3D holographic wall along a polyline in (east, north) space:
+     * <ol>
+     *   <li>Outward CCW left and right tapered chevron side faces ({@link #WALL_BASE_HALF_THICK_M} to
+     *       {@link #WALL_TOP_HALF_THICK_M})</li>
+     *   <li>Outward +Y luminous top crest rail cap connecting the left and right top edges</li>
+     *   <li>Outward +Y feathered luminous ground base apron ({@link #WALL_APRON_HALF_WIDTH_M}) at
+     *       {@link #WALL_APRON_Y}</li>
+     *   <li>Interior 3D volumetric cross-fins (outward -T and +T CCW faces) spaced every
+     *       {@link #WALL_FIN_SPACING_M} m so 75°–90° grazing/side-on views stay solid and readable</li>
+     * </ol>
      * Consecutive coincident points (length &lt;= 1e-4 m) act as UV seams without emitting interior faces.
+     * Indices are emitted in painter's order (apron → cross-fins → chevron sides → top crest rail).
      */
-    private static void extrudeWallPrism(Builder b, float[] pts, float[] uCoords, int count, float yBot, float height) {
-        if (count < 2 || b.vc + count * 4 > MAX_VERTS) return;
+    private static void extrudeWallPrism(Builder b, float[] pts, float[] uCoords, int count, float height, float endFade) {
+        if (count < 2 || b.vc + count * 8 > MAX_VERTS) return;
         float[] segDx = new float[count - 1];
         float[] segDz = new float[count - 1];
+        float[] segLen = new float[count - 1];
         boolean[] segValid = new boolean[count - 1];
-        boolean anyValid = false;
+        int validSegs = 0;
+        int lastValidSeg = -1;
+        float totalLen = 0f;
         for (int i = 0; i < count - 1; i++) {
             float dx = pts[(i + 1) * 2] - pts[i * 2];
             float dz = pts[(i + 1) * 2 + 1] - pts[i * 2 + 1];
@@ -799,14 +848,23 @@ final class MapMesh {
             if (len > 1e-4f) {
                 segDx[i] = dx / len;
                 segDz[i] = dz / len;
+                segLen[i] = len;
                 segValid[i] = true;
-                anyValid = true;
+                validSegs++;
+                lastValidSeg = i;
+                totalLen += len;
             }
         }
-        if (!anyValid) return;
+        if (validSegs == 0) return;
 
-        b.ensure(count * 4, (count - 1) * 12);
-        int baseVert = b.vc;
+        int finCount = Math.min(wallFinCount(totalLen, endFade), (MAX_VERTS - b.vc - count * 8) / 4);
+        int needVerts = count * 8 + finCount * 4;
+        int needIdx = validSegs * 24 + finCount * 12;
+        b.ensure(needVerts, needIdx);
+
+        // Compute mitered left normals per vertex once for side faces, top rail cap, and ground base apron.
+        float[] mitNx = new float[count];
+        float[] mitNz = new float[count];
         int prevValid = -1;
         for (int i = 0; i < count; i++) {
             int nextValid = -1;
@@ -837,19 +895,111 @@ final class MapMesh {
                 nx = -segDz[s];
                 nz = segDx[s];
             }
-            float bx = nx * WALL_BASE_HALF_THICK_M, bz = nz * WALL_BASE_HALF_THICK_M;
-            float tx = nx * WALL_TOP_HALF_THICK_M, tz = nz * WALL_TOP_HALF_THICK_M;
-            float x = pts[i * 2], z = pts[i * 2 + 1], u = uCoords[i];
-            b.vert(-(x + bx), yBot,   z + bz, u, 1f);
-            b.vert(-(x + tx), height, z + tz, u, 0f);
-            b.vert(-(x - bx), yBot,   z - bz, u, 1f);
-            b.vert(-(x - tx), height, z - tz, u, 0f);
+            mitNx[i] = nx;
+            mitNz[i] = nz;
             if (i < count - 1 && segValid[i]) prevValid = i;
         }
 
+        // 1. Side chevron face vertices (vertex 0 stays at polyline start with u = uCoords[0])
+        int sideBase = b.vc;
+        for (int i = 0; i < count; i++) {
+            float nx = mitNx[i], nz = mitNz[i];
+            float bx = nx * WALL_BASE_HALF_THICK_M, bz = nz * WALL_BASE_HALF_THICK_M;
+            float tx = nx * WALL_TOP_HALF_THICK_M, tz = nz * WALL_TOP_HALF_THICK_M;
+            float x = pts[i * 2], z = pts[i * 2 + 1], u = uCoords[i];
+            b.vert(-(x + bx), WALL_BASE_Y, z + bz, u, WALL_SIDE_V_BOT);
+            b.vert(-(x + tx), height,      z + tz, u, WALL_SIDE_V_TOP);
+            b.vert(-(x - bx), WALL_BASE_Y, z - bz, u, WALL_SIDE_V_BOT);
+            b.vert(-(x - tx), height,      z - tz, u, WALL_SIDE_V_TOP);
+        }
+
+        // 2. Luminous top crest rail cap vertices (+Y outward)
+        int topBase = b.vc;
+        for (int i = 0; i < count; i++) {
+            float nx = mitNx[i], nz = mitNz[i];
+            float tx = nx * WALL_TOP_HALF_THICK_M, tz = nz * WALL_TOP_HALF_THICK_M;
+            float x = pts[i * 2], z = pts[i * 2 + 1], u = uCoords[i];
+            b.vert(-(x + tx), height, z + tz, u, WALL_TOP_CAP_V_LEFT);
+            b.vert(-(x - tx), height, z - tz, u, WALL_TOP_CAP_V_RIGHT);
+        }
+
+        // 3. Feathered ground base apron vertices (+Y outward, cleanly above road/route/border layers)
+        int apronBase = b.vc;
+        for (int i = 0; i < count; i++) {
+            float nx = mitNx[i], nz = mitNz[i];
+            float ax = nx * WALL_APRON_HALF_WIDTH_M, az = nz * WALL_APRON_HALF_WIDTH_M;
+            float x = pts[i * 2], z = pts[i * 2 + 1], u = uCoords[i];
+            b.vert(-(x + ax), WALL_APRON_Y, z + az, u, WALL_APRON_V_LEFT);
+            b.vert(-(x - ax), WALL_APRON_Y, z - az, u, WALL_APRON_V_RIGHT);
+        }
+
+        // 4. 3D volumetric cross-fin vertices (-T and +T outward faces)
+        int finBase = b.vc;
+        if (finCount > 0) {
+            float margin = Math.min(totalLen * 0.25f, Math.max(0.5f, endFade * 0.55f));
+            float bodySpan = Math.max(0f, totalLen - 2f * margin);
+            float fbw = WALL_BASE_HALF_THICK_M * WALL_FIN_INSET;
+            float ftw = WALL_TOP_HALF_THICK_M * WALL_FIN_INSET;
+            float finTopY = Math.max(WALL_BASE_Y + 0.05f, height - 0.01f);
+            int segIdx = 0;
+            float segStartS = 0f;
+            while (segIdx < count - 1 && !segValid[segIdx]) segIdx++;
+            for (int f = 0; f < finCount; f++) {
+                float targetS = finCount == 1
+                        ? totalLen * 0.5f
+                        : margin + bodySpan * f / (finCount - 1);
+                while (segIdx < count - 1) {
+                    if (!segValid[segIdx]) {
+                        segIdx++;
+                        continue;
+                    }
+                    if (segStartS + segLen[segIdx] >= targetS - 1e-4f) break;
+                    segStartS += segLen[segIdx];
+                    segIdx++;
+                    while (segIdx < count - 1 && !segValid[segIdx]) segIdx++;
+                }
+                if (segIdx >= count - 1 || !segValid[segIdx]) {
+                    segIdx = lastValidSeg;
+                    segStartS = totalLen - segLen[lastValidSeg];
+                }
+                float sl = segLen[segIdx];
+                float t = sl > 1e-6f ? Math.max(0f, Math.min(1f, (targetS - segStartS) / sl)) : 0.5f;
+                float fx = pts[segIdx * 2] + (pts[(segIdx + 1) * 2] - pts[segIdx * 2]) * t;
+                float fz = pts[segIdx * 2 + 1] + (pts[(segIdx + 1) * 2 + 1] - pts[segIdx * 2 + 1]) * t;
+                float fu = uCoords[segIdx] + (uCoords[segIdx + 1] - uCoords[segIdx]) * t;
+                float fnx = -segDz[segIdx], fnz = segDx[segIdx];
+                float bx = fnx * fbw, bz = fnz * fbw;
+                float tx = fnx * ftw, tz = fnz * ftw;
+                b.vert(-(fx + bx), WALL_BASE_Y, fz + bz, fu, WALL_FIN_V_BOT);
+                b.vert(-(fx + tx), finTopY,     fz + tz, fu, WALL_FIN_V_TOP);
+                b.vert(-(fx - bx), WALL_BASE_Y, fz - bz, fu, WALL_FIN_V_BOT);
+                b.vert(-(fx - tx), finTopY,     fz - tz, fu, WALL_FIN_V_TOP);
+            }
+        }
+
+        // Emit indices in painter's order for depthWrite=false transparent compositing:
+        // (a) Ground base apron (+Y CCW)
         for (int i = 0; i < count - 1; i++) {
             if (!segValid[i]) continue;
-            int a = baseVert + i * 4;
+            int a = apronBase + i * 2;
+            int n = a + 2;
+            b.tri(a, a + 1, n + 1);
+            b.tri(a, n + 1, n);
+        }
+        // (b) Interior 3D cross-fins (-T and +T outward CCW; back-face culling ensures only 1 side draws)
+        for (int f = 0; f < finCount; f++) {
+            int a = finBase + f * 4;
+            // Facing -T (toward approaching car)
+            b.tri(a, a + 2, a + 3);
+            b.tri(a, a + 3, a + 1);
+            // Facing +T (reverse view)
+            b.tri(a, a + 1, a + 3);
+            b.tri(a, a + 3, a + 2);
+        }
+        // (c) Left & right tapered chevron side faces (outward CCW)
+        for (int i = 0; i < count - 1; i++) {
+            if (!segValid[i]) continue;
+            int a = sideBase + i * 4;
             int n = a + 4;
             // Left outward face (CCW)
             b.tri(a, a + 1, n + 1);
@@ -857,6 +1007,14 @@ final class MapMesh {
             // Right outward face (CCW)
             b.tri(a + 2, n + 2, n + 3);
             b.tri(a + 2, n + 3, a + 3);
+        }
+        // (d) Luminous top crest rail cap (+Y CCW)
+        for (int i = 0; i < count - 1; i++) {
+            if (!segValid[i]) continue;
+            int a = topBase + i * 2;
+            int n = a + 2;
+            b.tri(a, a + 1, n + 1);
+            b.tri(a, n + 1, n);
         }
     }
 

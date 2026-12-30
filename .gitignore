@@ -13,4 +13,9 @@ aa-receiver/.gradle/
 aa-receiver/build/
 aa-receiver/app/build/
 aa-receiver/local.properties
+phone-companion/.gradle/
+phone-companion/build/
+phone-companion/app/build/
+phone-companion/local.properties
+tools/car-bridge/node_modules/
 sites/van-wiring/

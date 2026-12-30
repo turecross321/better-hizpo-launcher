@@ -183,7 +183,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
             buttons[i].badgeColor(t.accent);
         }
         applyButtonColors();
-        powerBtn.colors(0, Theme.alpha(t.red, t.night ? 0.24f : 0.16f), t.ink2);
+        powerBtn.colors(0, Theme.alpha(t.red, Theme.lerp(0.16f, 0.24f, t.nightAmount)), t.ink2);
         status.theme(t);
         invalidate();
     }

@@ -110,4 +110,68 @@ public class CarStageViewTest {
         assertTrue(AppsGridView.CULL_MARGIN_PX > BounceScrollView.MAX_OVERSCROLL_PX);
         assertTrue(RadioPanelView.ROW_CULL_MARGIN_PX > BounceScrollView.MAX_OVERSCROLL_PX);
     }
+
+    @Test public void stuntCanStartWithOpenDoorsWhenParked() {
+        // Parked and arrived at 0 km/h: stunt starts regardless of open doors/bonnet/boot
+        assertTrue(CarStageView.CameraLogic.canStartStunt(true, true, false, false, false, 0f));
+
+        // Still blocked when model missing, entrance still running, stunt/move active, driving, reversing, or rolling
+        assertFalse(CarStageView.CameraLogic.canStartStunt(false, true, false, false, false, 0f));
+        assertFalse(CarStageView.CameraLogic.canStartStunt(true, false, false, false, false, 0f));
+        assertFalse(CarStageView.CameraLogic.canStartStunt(true, true, true, false, false, 0f));
+        assertFalse(CarStageView.CameraLogic.canStartStunt(true, true, false, true, false, 0f));
+        assertFalse(CarStageView.CameraLogic.canStartStunt(true, true, false, false, true, 0f));
+        assertFalse(CarStageView.CameraLogic.canStartStunt(true, true, false, false, false, 5f));
+    }
+
+    @Test public void stuntWithOpenDoorsKeepsDoorsOpenWithoutFightingStuntCameraAndRestoresAfter() {
+        float openYawBoot = CarStageView.CameraLogic.openYaw(false, false, false, true);
+        float openYawBoth = CarStageView.CameraLogic.openYaw(true, true, false, false);
+        assertTrue("boot openYaw faces rear quarter away from PARKED_YAW", Math.abs(openYawBoot - PARKED) > 1.0f);
+
+        // 1. Before stunt: parked with both doors + boot open -> showing doors & high-angle bothTarget active
+        assertFalse(CarStageView.CameraLogic.followDriving(false, 0f, false, false, true));
+        assertTrue(CarStageView.CameraLogic.isShowingDoors(true, false, false, false, true));
+        assertTrue(CarStageView.CameraLogic.isShowingBothDoors(true, false, false, false, true, true));
+        assertEquals(openYawBoth,
+                CarStageView.CameraLogic.homeYaw(false, false, true, openYawBoth, true, false, Float.NaN), 1e-5f);
+
+        // 2. Stunt starts (arrived stays true, facing=false, stunt=true, hasMove=true):
+        //    Open doors remain visually open from frame 0, while door-inspection camera yields to stunt framing
+        assertTrue("open doors must stay open during stunt because arrived remains true",
+                CarStageView.CameraLogic.isOpeningAllowed(true, true, 0f, 6000f));
+        assertFalse("cold entrance waits until final 1500 ms before opening doors",
+                CarStageView.CameraLogic.isOpeningAllowed(false, true, 200f, 3000f));
+        assertTrue("cold entrance allows opening doors in final 1500 ms",
+                CarStageView.CameraLogic.isOpeningAllowed(false, true, 1600f, 3000f));
+
+        boolean showingStart = CarStageView.CameraLogic.isShowingDoors(false, true, false, false, true);
+        assertFalse(showingStart);
+        assertFalse(CarStageView.CameraLogic.isShowingBothDoors(false, true, false, false, true, true));
+        assertEquals(PARKED,
+                CarStageView.CameraLogic.homeYaw(false, false, showingStart, openYawBoot, false, true, Float.NaN), 1e-5f);
+
+        // 3. Final 1500 ms of stunt (facing flips true to ease zoom back, stunt still true):
+        //    Door-inspection yaw & high-angle climb must NOT hijack the stunt camera mid-slide/reverse
+        boolean showingLateStunt = CarStageView.CameraLogic.isShowingDoors(true, true, false, false, true);
+        assertFalse("door camera must not hijack active stunt in final 1500 ms", showingLateStunt);
+        assertFalse("both-doors high camera must not hijack active stunt in final 1500 ms",
+                CarStageView.CameraLogic.isShowingBothDoors(true, true, false, false, true, true));
+        assertEquals(PARKED,
+                CarStageView.CameraLogic.homeYaw(false, false, showingLateStunt, openYawBoot, true, true, Float.NaN), 1e-5f);
+
+        // 4. Stunt finishes (stunt=false, hasMove=false, settle() sets arrived=facing=true):
+        //    Camera smoothly returns to framing the still-open doors (and high-angle view if both doors open)
+        boolean showingAfter = CarStageView.CameraLogic.isShowingDoors(true, false, false, false, true);
+        assertTrue(showingAfter);
+        assertTrue(CarStageView.CameraLogic.isShowingBothDoors(true, false, false, false, true, true));
+        assertEquals(openYawBoot,
+                CarStageView.CameraLogic.homeYaw(false, false, showingAfter, openYawBoot, true, false, Float.NaN), 1e-5f);
+
+        // If doors were shut before stunt ended, camera settles cleanly at PARKED_YAW
+        boolean showingClosedAfter = CarStageView.CameraLogic.isShowingDoors(true, false, false, false, false);
+        assertFalse(showingClosedAfter);
+        assertEquals(PARKED,
+                CarStageView.CameraLogic.homeYaw(false, false, showingClosedAfter, PARKED, true, false, Float.NaN), 1e-5f);
+    }
 }

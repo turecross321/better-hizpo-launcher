@@ -73,4 +73,15 @@ public class AaIntegrationTest {
         assertEquals(84, AndroidAuto.KEY_SEARCH);
         assertEquals(AndroidAuto.KEY_SEARCH, AndroidAuto.KEY_VOICE);
     }
+
+    @Test
+    public void nightModeSyncsImmediatelyEvenWhileHomeIsStopped() {
+        assertTrue(HomeActivity.shouldSyncAaNightImmediately(HomeState.NIGHT));
+        assertTrue(HomeActivity.shouldSyncAaNightImmediately(HomeState.NIGHT | HomeState.MEDIA));
+        assertTrue(HomeActivity.shouldSyncAaNightImmediately(HomeState.NIGHT | HomeState.REVERSE | HomeState.LINK));
+        assertFalse(HomeActivity.shouldSyncAaNightImmediately(0));
+        assertFalse(HomeActivity.shouldSyncAaNightImmediately(HomeState.MEDIA));
+        assertFalse(HomeActivity.shouldSyncAaNightImmediately(HomeState.REVERSE));
+        assertFalse(HomeActivity.shouldSyncAaNightImmediately(HomeState.MEDIA | HomeState.LINK));
+    }
 }

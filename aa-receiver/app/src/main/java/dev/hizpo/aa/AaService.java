@@ -10,13 +10,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -84,11 +87,13 @@ public final class AaService extends Service {
     private static final String ACTION_MCU_POWER_OFF = "com.nwd.action.ACTION_MCU_POWER_OFF";
     private static final String ACTION_MCU_ACC_OFF = "com.nwd.action.ACTION_MCU_ACC_OFF";
     private static final String ACTION_AUTO_SLEEP_WAKE = "com.nwd.ACTION_AUTO_SLEEP_WAKE_STATE";
+    private static final String ACTION_ILL_STATE_CHANGE = "com.nwd.ACTION_ILL_STATE_CHANGE";
 
     private static volatile AaService instance;
 
     private final Object stateLock = new Object();
     private final Object retryLock = new Object();
+    private final Object nightLock = new Object();
     private final AtomicLong attemptSeq = new AtomicLong();
     private final AtomicLong wakeEpoch = new AtomicLong();
     private final ExecutorService exec = Executors.newCachedThreadPool();
@@ -129,6 +134,8 @@ public final class AaService extends Service {
     private volatile long lastAutoBtWakeMs;
     private volatile long lastSleepOffset;
     private volatile boolean nightMode;
+    private ContentObserver lightsObserver;
+    private boolean lightsObserverRegistered;
     private volatile int density = 220;
     private volatile int driverPos = 0;
     private volatile int videoRes = 2;
@@ -279,11 +286,10 @@ public final class AaService extends Service {
                     break;
                 }
                 case ACTION_NIGHT_MODE:
-                    nightMode = intent.getBooleanExtra("night", false);
-                    controlExec.execute(() -> {
-                        AaSession sess = activeSession;
-                        if (sess != null) sess.setNightMode(nightMode);
-                    });
+                    applyNightMode(intent.getBooleanExtra("night", false), "intent");
+                    break;
+                case ACTION_ILL_STATE_CHANGE:
+                    applyNightMode(readIllStateExtra(intent), "ill_broadcast");
                     break;
                 case ACTION_BACKCAR:
                     backcarActive = intent.getBooleanExtra("active", false);
@@ -427,6 +433,7 @@ public final class AaService extends Service {
             suppressAutoReconnectForBtSession = false;
             if (zbtClient != null) postZbt(() -> { if (zbtClient != null) zbtClient.requestLinkInfo(); });
         }
+        refreshNightModeFromSettingsAsync("wake_refresh");
         if (autoConnect) postSession(() -> proactiveAutoConnect(epoch));
     }
 
@@ -631,6 +638,7 @@ public final class AaService extends Service {
         f.addAction(ACTION_DISCONNECT);
         f.addAction(ACTION_CONFIG);
         f.addAction(ACTION_NIGHT_MODE);
+        f.addAction(ACTION_ILL_STATE_CHANGE);
         f.addAction(ACTION_BACKCAR);
         f.addAction(ACTION_MEDIA_KEY);
         f.addAction(ACTION_MCU_STATE_CHANGE);
@@ -642,6 +650,17 @@ public final class AaService extends Service {
         f.addAction(Intent.ACTION_USER_UNLOCKED);
         f.addAction(Intent.ACTION_SHUTDOWN);
         registerReceiver(cmdRx, f);
+
+        lightsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override public void onChange(boolean selfChange) {
+                refreshNightModeFromSettingsAsync("settings_observer");
+            }
+        };
+        try {
+            getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor("high_beam_state"), false, lightsObserver);
+            lightsObserverRegistered = true;
+        } catch (RuntimeException ignored) { }
 
         emitState();
     }
@@ -862,11 +881,7 @@ public final class AaService extends Service {
         }
 
         @Override public void setNightMode(boolean night) {
-            nightMode = night;
-            controlExec.execute(() -> {
-                AaSession sess = activeSession;
-                if (sess != null) sess.setNightMode(night);
-            });
+            applyNightMode(night, "aidl");
         }
 
         @Override public void setBackcar(boolean active) {
@@ -918,6 +933,11 @@ public final class AaService extends Service {
         wakeEpoch.incrementAndGet();
         if (instance == this) instance = null;
         cancelAllRetries();
+        if (lightsObserverRegistered && lightsObserver != null) {
+            lightsObserverRegistered = false;
+            try { getContentResolver().unregisterContentObserver(lightsObserver); }
+            catch (RuntimeException ignored) { }
+        }
         try { unregisterReceiver(cmdRx); } catch (IllegalArgumentException ignored) { }
         aidlCallbacks.kill();
         // Never perform blocking network I/O on main thread during onDestroy; close handles directly.
@@ -1159,6 +1179,7 @@ public final class AaService extends Service {
             ServerSocket srv = new ServerSocket();
             try {
                 srv.setReuseAddress(true);
+                srv.setReceiveBufferSize(256 * 1024);
                 srv.bind(new InetSocketAddress(TCP_PORT));
                 srv.setSoTimeout(TCP_ACCEPT_SLICE_MS);
                 return srv;
@@ -1304,7 +1325,7 @@ public final class AaService extends Service {
 
             @Override public void onVideoFrame(byte[] nalData, int offset, int length, long timestampUs) {
                 if (activeSession != holder[0]) return;
-                videoDecoder.onFrame(nalData, offset, length, timestampUs);
+                videoDecoder.onFrameOwned(nalData, offset, length, timestampUs);
                 if (uiVisible && surfaceReady) {
                     ProjectionActivity.notifyVideoFrameReady();
                 }
@@ -1644,6 +1665,55 @@ public final class AaService extends Service {
                 .build();
     }
 
+    static boolean readIllStateExtra(Intent intent) {
+        Bundle extras = intent != null ? intent.getExtras() : null;
+        return extras != null && parseIllStateValue(extras.get("extra_ill_state"));
+    }
+
+    static boolean parseIllStateValue(Object v) {
+        return v != null && ("1".equals(String.valueOf(v)) || Boolean.TRUE.equals(v));
+    }
+
+    private void refreshNightModeFromSettingsAsync(String source) {
+        if (destroyed) return;
+        try {
+            controlExec.execute(() -> {
+                if (destroyed) return;
+                try {
+                    boolean night = Settings.System.getInt(getContentResolver(), "high_beam_state", 0) != 0;
+                    applyNightMode(night, source, true);
+                } catch (RuntimeException ignored) { }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    }
+
+    private void applyNightMode(boolean night, String source) {
+        applyNightMode(night, source, false);
+    }
+
+    private void applyNightMode(boolean night, String source, boolean onControlThread) {
+        if (destroyed) return;
+        synchronized (nightLock) {
+            boolean changed = nightMode != night;
+            nightMode = night;
+            if (changed) {
+                Log.i(TAG, "Night mode -> " + night + " (" + source + ")");
+            }
+        }
+        Runnable push = () -> {
+            if (destroyed) return;
+            AaSession sess = activeSession;
+            if (sess != null) sess.setNightMode(night);
+        };
+        if (onControlThread) {
+            push.run();
+        } else {
+            try {
+                controlExec.execute(push);
+            } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+        }
+    }
+
     static int normalizeKeyCode(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || keyCode == 1500) {
             return KeyEvent.KEYCODE_SEARCH;
@@ -1871,8 +1941,9 @@ public final class AaService extends Service {
         }
         if (scheduleIdleCheck && !destroyed) {
             synchronized (retryLock) {
-                if (aaAudioIdleFuture != null) aaAudioIdleFuture.cancel(false);
-                aaAudioIdleFuture = retryExec.schedule(this::checkAaAudioIdle, 3200L, TimeUnit.MILLISECONDS);
+                if (aaAudioIdleFuture == null || aaAudioIdleFuture.isDone()) {
+                    aaAudioIdleFuture = retryExec.schedule(this::checkAaAudioIdle, 3200L, TimeUnit.MILLISECONDS);
+                }
             }
         }
     }

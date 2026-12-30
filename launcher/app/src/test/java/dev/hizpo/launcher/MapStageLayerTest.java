@@ -98,4 +98,54 @@ public class MapStageLayerTest {
             last = s;
         }
     }
+
+    @Test
+    public void structuralWallAtlasBandsAreDisjointFullVisibilityAndSeamless() {
+        int size = MapStageLayer.CHEVRON_TEX_SIZE;
+        assertEquals(256, size); // power of two for clean mipmaps
+
+        // All structural UV bands sit strictly above 0.34 so nfs_wall.mat smoothstep(0.0, 0.34, up) == 1.0
+        assertTrue(MapMesh.WALL_SIDE_V_TOP < MapMesh.WALL_SIDE_V_BOT);
+        assertTrue(MapMesh.WALL_SIDE_V_BOT < MapMesh.WALL_FIN_V_TOP);
+        assertTrue(MapMesh.WALL_FIN_V_TOP > 0.34f && MapMesh.WALL_FIN_V_TOP < MapMesh.WALL_FIN_V_BOT);
+        assertTrue(MapMesh.WALL_FIN_V_BOT < MapMesh.WALL_TOP_CAP_V_LEFT);
+        assertTrue(MapMesh.WALL_TOP_CAP_V_LEFT < MapMesh.WALL_TOP_CAP_V_RIGHT);
+        assertTrue(MapMesh.WALL_TOP_CAP_V_RIGHT < MapMesh.WALL_APRON_V_LEFT);
+        assertTrue(MapMesh.WALL_APRON_V_LEFT < MapMesh.WALL_APRON_V_RIGHT && MapMesh.WALL_APRON_V_RIGHT < 1.0f);
+
+        // Zone B (cross-fins): never drops dark across u, brightens from top to foot
+        int finTopRow = Math.round(MapMesh.WALL_FIN_V_TOP * size);
+        int finBotRow = Math.round(MapMesh.WALL_FIN_V_BOT * size);
+        for (int x = 0; x < size; x += 8) {
+            int topArgb = MapStageLayer.wallStructuralBandArgb(x, finTopRow, size);
+            int botArgb = MapStageLayer.wallStructuralBandArgb(x, finBotRow, size);
+            int aTop = (topArgb >>> 24) & 0xFF;
+            int aBot = (botArgb >>> 24) & 0xFF;
+            assertTrue("fin top must stay translucent & visible, got " + aTop, aTop >= 50 && aTop <= 110);
+            assertTrue("fin foot must be brighter than top: " + aBot + " vs " + aTop, aBot > aTop && aBot <= 165);
+        }
+
+        // Zone C (top crest rail): rich cobalt Day-contrast edges and bright cyan-white Night core spine
+        int railEdgeRow = Math.round(MapMesh.WALL_TOP_CAP_V_LEFT * size);
+        int railCenterRow = Math.round((MapMesh.WALL_TOP_CAP_V_LEFT + MapMesh.WALL_TOP_CAP_V_RIGHT) * 0.5f * size);
+        int edgePx = MapStageLayer.wallStructuralBandArgb(165, railEdgeRow, size);
+        int spinePx = MapStageLayer.wallStructuralBandArgb(165, railCenterRow, size);
+        assertTrue("rail spine must be brighter than edge", ((spinePx >>> 24) & 0xFF) > ((edgePx >>> 24) & 0xFF));
+        assertTrue("rail edge blue > red for Day contrast", (edgePx & 0xFF) > ((edgePx >>> 16) & 0xFF) + 150);
+        assertTrue("rail spine must be bright cyan-white", ((spinePx >>> 16) & 0xFF) >= 120 && ((spinePx >>> 8) & 0xFF) >= 220);
+
+        // Zone D (ground base apron): feathered to 0 alpha on outer rows, bright core in center, periodic across x=0/255
+        int apronLeftPx = MapStageLayer.wallStructuralBandArgb(165, MapStageLayer.CHEVRON_APRON_START_Y, size);
+        int apronRightPx = MapStageLayer.wallStructuralBandArgb(165, size - 1, size);
+        int apronCoreRow = Math.round((MapMesh.WALL_APRON_V_LEFT + MapMesh.WALL_APRON_V_RIGHT) * 0.5f * size);
+        int apronCorePx = MapStageLayer.wallStructuralBandArgb(165, apronCoreRow, size);
+        assertEquals("apron outer left edge must feather to 0", 0, (apronLeftPx >>> 24) & 0xFF);
+        assertEquals("apron outer right edge must feather to 0", 0, (apronRightPx >>> 24) & 0xFF);
+        assertTrue("apron core must be bright", ((apronCorePx >>> 24) & 0xFF) >= 220);
+
+        int wrap0 = MapStageLayer.wallStructuralBandArgb(0, railCenterRow, size);
+        int wrapEnd = MapStageLayer.wallStructuralBandArgb(size - 1, railCenterRow, size);
+        assertTrue("periodic horizontal wrap across tile seam",
+                Math.abs(((wrap0 >>> 24) & 0xFF) - ((wrapEnd >>> 24) & 0xFF)) <= 2);
+    }
 }

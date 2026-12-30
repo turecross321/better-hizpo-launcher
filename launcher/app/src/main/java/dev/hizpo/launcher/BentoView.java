@@ -47,6 +47,34 @@ final class BentoView extends FrameLayout implements Theme.Themed {
     // (thumbnail and text; then the seek bar, when the track has a length; then the pills)
     private static final int AUTO_H = 88, MID_Y = 16 + AUTO_H + 12, CALL_H = 104,
             MEDIA_H = 170, MEDIA_SEEK_H = 202, MEDIA_SHORT_H = 100;
+    static final int DAY_AMBER_INK = 0xFFA85800;
+    static final int DAY_GREEN_CARD_INK = 0xFF187933;
+    static final int DAY_AVATAR_ACCENT_INK = 0xFF0062CC;
+    static final int NIGHT_AVATAR_ACCENT_INK = 0xFF409CFF;
+
+    static int costPillFill(Theme t, boolean amber) {
+        return amber ? Theme.over(Theme.alpha(t.amber, Theme.lerp(0.14f, 0.18f, t.nightAmount)), t.surface) : t.surface2;
+    }
+
+    static int costPillBorder(Theme t) {
+        return Theme.alpha(t.amber, Theme.lerp(0.28f, 0.36f, t.nightAmount));
+    }
+
+    static int costPillInk(Theme t, boolean amber) {
+        return amber ? t.amberInk : t.ink2;
+    }
+
+    static int amberStatusInk(Theme t) {
+        return t.amberInk;
+    }
+
+    static int greenCardInk(Theme t) {
+        return t.greenInk;
+    }
+
+    static int avatarInitialsInk(Theme t) {
+        return Theme.lerpColor(DAY_AVATAR_ACCENT_INK, NIGHT_AVATAR_ACCENT_INK, t.nightAmount);
+    }
 
     private final Actions actions;
     private final AutoCard auto;
@@ -567,7 +595,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             boolean connected = phase == CONNECTED;
             fillTo = connected ? t.greenCard : t.surface;
             borderTo = connected ? t.greenBorder : t.hairline;
-            subColor = connected ? t.green : phase == FAILED ? t.amber : phase == IDLE ? t.ink2 : t.accent;
+            subColor = connected ? greenCardInk(t) : phase == FAILED ? amberStatusInk(t) : phase == IDLE ? t.ink2 : t.accent;
             subFace = phase == IDLE ? Ui.REGULAR : Ui.MEDIUM;
             busyTo = (phase == OPENING || phase == CONNECTING || phase == BT_CONNECTING) ? 1f : 0f;
         }
@@ -1397,9 +1425,9 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             avatarFill = t.surface;
             accentSoft = Theme.over(t.accentSoft, t.surface);
             hairline = t.hairline;
-            initials.setColor(t.accent);
+            initials.setColor(avatarInitialsInk(t));
             name.setColor(t.ink);
-            time.setColor(t.green);
+            time.setColor(greenCardInk(t));
             person.setTint(t.ink2);
             hangUp.colors(0xFFD64545, 0xFFB93A3A, 0xFFFFFFFF);
             invalidate();
@@ -1810,7 +1838,7 @@ final class BentoView extends FrameLayout implements Theme.Themed {
                 km = Ui.text(Ui.MEDIUM, 20), value = Ui.text(Ui.BOLD, 24, -.02f), unit = Ui.text(Ui.MEDIUM, 11.5f),
                 label = Ui.text(Ui.REGULAR, 12.5f), costPill = Ui.text(Ui.BOLD, 11.5f);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF tray = new RectF(), pillRect = new RectF();
+        private final RectF tray = new RectF(), pillRect = new RectF(), pillBorderRect = new RectF();
         private final Drawable fuel;
         private final SharedPreferences prefs;
         private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (sp, key) -> {
@@ -1953,9 +1981,17 @@ final class BentoView extends FrameLayout implements Theme.Themed {
             if (!costPillText.isEmpty()) {
                 pillRect.set(313 - costPillW, 13, 313, 35);
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(costPillAmber ? Theme.over(Theme.alpha(t.amber, 0x26), t.surface) : t.surface2);
+                paint.setColor(costPillFill(t, costPillAmber));
                 c.drawRoundRect(pillRect, 11, 11, paint);
-                costPill.setColor(costPillAmber ? t.amber : t.ink2);
+                if (costPillAmber) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(1f);
+                    paint.setColor(costPillBorder(t));
+                    pillBorderRect.set(pillRect.left + 0.5f, pillRect.top + 0.5f,
+                            pillRect.right - 0.5f, pillRect.bottom - 0.5f);
+                    c.drawRoundRect(pillBorderRect, 10.5f, 10.5f, paint);
+                }
+                costPill.setColor(costPillInk(t, costPillAmber));
                 c.drawText(costPillText, pillRect.centerX(), 28f, costPill);
             }
             float trayTop = h - 96; // the tray sits 96 px above the card's bottom

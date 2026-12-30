@@ -271,7 +271,9 @@ final class AndroidAuto {
     static void setNightMode(Context c, boolean night) {
         if (c == null) return;
         c.getApplicationContext().sendBroadcast(new Intent("dev.hizpo.aa.action.NIGHT_MODE")
-                .setPackage(PACKAGE).putExtra("night", night));
+                .setPackage(PACKAGE)
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                .putExtra("night", night));
     }
 
     /** Sends a standard Android media keycode to the active AA receiver. */

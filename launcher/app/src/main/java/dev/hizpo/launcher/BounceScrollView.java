@@ -78,6 +78,98 @@ class BounceScrollView extends ScrollView {
         return false;
     }
 
+    @Override public boolean shouldDelayChildPressedState() {
+        return true;
+    }
+
+    static boolean shouldAbsorbDown(boolean flingActive, boolean springRunning,
+                                    float overscrollY, boolean superIntercepted) {
+        return flingActive || springRunning || Math.abs(overscrollY) > 0.5f || superIntercepted;
+    }
+
+    static boolean isVerticalDrag(float dx, float dy, int touchSlop) {
+        float adx = Math.abs(dx);
+        float ady = Math.abs(dy);
+        return ady > touchSlop && ady > adx;
+    }
+
+    /**
+     * Tracks pointer slop and bounds for tap controls inside {@link BounceScrollView} so scroll
+     * swipes, diagonal drags, and {@code ACTION_CANCEL} never trigger accidental clicks.
+     */
+    static final class TapGuard {
+        private final int touchSlop;
+        private boolean active;
+        private float downX;
+        private float downY;
+
+        TapGuard(int touchSlop) {
+            this.touchSlop = Math.max(0, touchSlop);
+        }
+
+        void onDown(float x, float y) {
+            active = true;
+            downX = x;
+            downY = y;
+        }
+
+        boolean onMove(float x, float y, boolean inBounds) {
+            if (!active) return false;
+            if (!inBounds || Math.abs(x - downX) > touchSlop || Math.abs(y - downY) > touchSlop) {
+                active = false;
+                return false;
+            }
+            return true;
+        }
+
+        boolean onUp(float x, float y, boolean inBounds) {
+            boolean tap = active && inBounds
+                    && Math.abs(x - downX) <= touchSlop
+                    && Math.abs(y - downY) <= touchSlop;
+            active = false;
+            return tap;
+        }
+
+        void cancel() {
+            active = false;
+        }
+
+        boolean isActive() {
+            return active;
+        }
+
+        boolean onClickableTouch(MotionEvent e, boolean inBounds,
+                                 java.util.function.Predicate<MotionEvent> superTouch) {
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                onDown(e.getX(), e.getY());
+                return superTouch.test(e);
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                if (!active) return false;
+                if (!onMove(e.getX(), e.getY(), inBounds)) {
+                    MotionEvent cancel = MotionEvent.obtain(e);
+                    if (cancel != null) {
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        superTouch.test(cancel);
+                        cancel.recycle();
+                    }
+                    return false;
+                }
+                return superTouch.test(e);
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                if (!onUp(e.getX(), e.getY(), inBounds)) return false;
+                return superTouch.test(e);
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                cancel();
+                return superTouch.test(e);
+            }
+            return superTouch.test(e);
+        }
+    }
+
     /** Asymptotic rubber-band curve: odd, monotonic, sub-linear, and strictly bounded by maxDim. */
     static float rubberBand(float delta, float maxDim) {
         if (delta == 0f || maxDim <= 0f || Float.isNaN(delta) || Float.isNaN(maxDim)) return 0f;
@@ -233,8 +325,6 @@ class BounceScrollView extends ScrollView {
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            flingActive = false;
-            stopSpring();
             if (velocityTracker == null) {
                 velocityTracker = VelocityTracker.obtain();
             } else {
@@ -259,7 +349,10 @@ class BounceScrollView extends ScrollView {
     @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
         int action = ev.getActionMasked();
         switch (action) {
-            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_DOWN: {
+                boolean wasFling = flingActive;
+                boolean wasSpring = springRunning;
+                float prevOverscroll = overscrollY;
                 flingActive = false;
                 stopSpring();
                 activePointerId = ev.getPointerId(0);
@@ -268,8 +361,17 @@ class BounceScrollView extends ScrollView {
                 lastTouchY = downY;
                 scrollAccum = 0f;
                 rawOverscroll = invRubberBand(overscrollY, maxOverscrollDim());
-                isBeingDraggedVertically = super.onInterceptTouchEvent(ev);
-                return isBeingDraggedVertically;
+                boolean superIntercepted = super.onInterceptTouchEvent(ev);
+                // Wait for touchSlop before setting isBeingDraggedVertically so a tap that stops
+                // an active fling or bounce is absorbed without starting a false fling.
+                isBeingDraggedVertically = false;
+                boolean absorb = shouldAbsorbDown(wasFling, wasSpring, prevOverscroll, superIntercepted);
+                if (absorb) {
+                    ViewParent parent = getParent();
+                    if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
+                }
+                return absorb;
+            }
 
             case MotionEvent.ACTION_MOVE: {
                 if (isBeingDraggedVertically) return true;
@@ -278,9 +380,7 @@ class BounceScrollView extends ScrollView {
                 if (idx < 0) return false;
                 float x = ev.getX(idx);
                 float y = ev.getY(idx);
-                float dx = Math.abs(x - downX);
-                float dy = Math.abs(y - downY);
-                if (dy > touchSlop && dy > dx) {
+                if (isVerticalDrag(x - downX, y - downY, touchSlop)) {
                     isBeingDraggedVertically = true;
                     lastTouchY = y;
                     scrollAccum = 0f;
@@ -336,9 +436,7 @@ class BounceScrollView extends ScrollView {
                 float x = ev.getX(idx);
                 float y = ev.getY(idx);
                 if (!isBeingDraggedVertically) {
-                    float dx = Math.abs(x - downX);
-                    float dy = Math.abs(y - downY);
-                    if (dy > touchSlop && dy > dx) {
+                    if (isVerticalDrag(x - downX, y - downY, touchSlop)) {
                         isBeingDraggedVertically = true;
                         lastTouchY = y;
                         scrollAccum = 0f;

@@ -95,8 +95,10 @@ public final class AaSession {
     private final int touchW;
     private final int touchH;
     private final int[] channelSessions = new int[16];
+    private final byte[][] cachedMediaAcks = new byte[16][];
 
     private final Object videoFocusLock = new Object();
+    private final Object sensorLock = new Object();
     private final AtomicBoolean endedNotified = new AtomicBoolean(false);
     private final AtomicBoolean closedFlag = new AtomicBoolean(false);
     private TlsChannel tls;
@@ -108,6 +110,8 @@ public final class AaSession {
     private volatile boolean shutdownByPeer;
     private volatile boolean nightMode;
     private volatile boolean sensorStarted;
+    private boolean lastSentNightMode;
+    private boolean nightModeSentOnce;
     private volatile boolean videoSetupDone;
     private volatile boolean videoProjected;
     private boolean voiceVideoLease;
@@ -132,6 +136,8 @@ public final class AaSession {
         this.touchW = ServiceDiscovery.videoWidth(videoRes);
         this.touchH = ServiceDiscovery.videoHeight(videoRes);
         this.callbacks = callbacks;
+        byte[] defaultAck = buildMediaAckPayload(0);
+        Arrays.fill(cachedMediaAcks, defaultAck);
         this.audioSink = new AudioSink(context, new AudioSink.FocusLossListener() {
             @Override public void onMediaFocusLost() {
                 AaSession.this.onMediaFocusLost();
@@ -164,7 +170,7 @@ public final class AaSession {
         try {
             Future<?> sent = pingExec.submit(() -> {
                 byte[] req = new ProtoWire.Writer(8).varintField(1, 1).toByteArray(); // 1 = USER_SELECTION
-                transport.sendMessage(0, MSG_SHUTDOWN_REQ, req, true, false);
+                transport.sendMessageAndFlush(0, MSG_SHUTDOWN_REQ, req, true, false, 180L);
                 return null;
             });
             sent.get(200L, TimeUnit.MILLISECONDS);
@@ -229,15 +235,33 @@ public final class AaSession {
         }
     }
 
+    static boolean shouldEmitNightMode(boolean force, boolean sentOnce, boolean lastSent, boolean night) {
+        return force || !sentOnce || lastSent != night;
+    }
+
+    static byte[] buildNightModeSensorEvent(boolean night) {
+        return new ProtoWire.Writer(16)
+                .msgField(10, new ProtoWire.Writer(8).boolField(1, night)) // night_mode_data
+                .toByteArray();
+    }
+
     public void setNightMode(boolean night) {
-        this.nightMode = night;
-        if (!encrypted || closed || !sensorStarted) return;
-        try {
-            byte[] ev = new ProtoWire.Writer(16)
-                    .msgField(10, new ProtoWire.Writer(8).boolField(1, night)) // night_mode_data
-                    .toByteArray();
-            transport.sendMessage(ServiceDiscovery.CH_SENSOR, MSG_SENSOR_EVENT, ev, true, false);
-        } catch (Exception ignored) { }
+        sendNightMode(night, false);
+    }
+
+    private void sendNightMode(boolean night, boolean force) {
+        synchronized (sensorLock) {
+            this.nightMode = night;
+            if (!encrypted || closed || !sensorStarted) return;
+            if (!shouldEmitNightMode(force, nightModeSentOnce, lastSentNightMode, night)) return;
+            try {
+                transport.sendMessage(ServiceDiscovery.CH_SENSOR, MSG_SENSOR_EVENT,
+                        buildNightModeSensorEvent(night), true, false);
+                nightModeSentOnce = true;
+                lastSentNightMode = night;
+                Log.i(TAG, "CH_SENSOR night_mode=" + night + (force ? " (init)" : ""));
+            } catch (Exception ignored) { }
+        }
     }
 
     static boolean shouldGrantVideoFocus(boolean videoProjected, boolean voiceVideoLease) {
@@ -365,7 +389,11 @@ public final class AaSession {
                 .msgField(3, touch) // field 3 = touch_event
                 .toByteArray();
         try {
-            transport.sendMessage(ServiceDiscovery.CH_INPUT, 0x8001, pkt, true, false);
+            if (aaAction == 2) {
+                transport.sendMessageDroppable(ServiceDiscovery.CH_INPUT, 0x8001, pkt, true, false);
+            } else {
+                transport.sendMessage(ServiceDiscovery.CH_INPUT, 0x8001, pkt, true, false);
+            }
         } catch (Exception ignored) { }
     }
 
@@ -459,11 +487,28 @@ public final class AaSession {
         sendMediaAck(ch);
     }
 
-    private void sendMediaAck(int ch) throws Exception {
-        byte[] ack = new ProtoWire.Writer(16)
-                .varintField(1, channelSessions[ch & 0x0f])
+    static int maxUnackedForChannel(int ch) {
+        if (ch == ServiceDiscovery.CH_VIDEO) return 4;
+        if (ch == ServiceDiscovery.CH_AUDIO_MEDIA) return 16;
+        if (ch == ServiceDiscovery.CH_AUDIO_GUIDANCE || ch == ServiceDiscovery.CH_AUDIO_SYSTEM) return 12;
+        return 10;
+    }
+
+    static byte[] buildMediaAckPayload(int sessionId) {
+        return new ProtoWire.Writer(16)
+                .varintField(1, sessionId)
                 .varintField(2, 1)
                 .toByteArray();
+    }
+
+    private void setChannelSession(int ch, int sessionId) {
+        int slot = ch & 0x0f;
+        channelSessions[slot] = sessionId;
+        cachedMediaAcks[slot] = buildMediaAckPayload(sessionId);
+    }
+
+    private void sendMediaAck(int ch) throws Exception {
+        byte[] ack = cachedMediaAcks[ch & 0x0f];
         transport.sendMessage(ch, 0x8004, ack, true, false);
     }
 
@@ -477,7 +522,9 @@ public final class AaSession {
             handleControl(msgType, body);
         } else if (ch == ServiceDiscovery.CH_SENSOR) {
             if (msgType == MSG_SENSOR_START_REQ) {
-                sensorStarted = true;
+                synchronized (sensorLock) {
+                    sensorStarted = true;
+                }
                 transport.sendMessage(ch, MSG_SENSOR_START_RESP,
                         new ProtoWire.Writer(8).varintField(1, 0).toByteArray(), true, false);
                 sendInitialSensors();
@@ -493,23 +540,13 @@ public final class AaSession {
             if (msgType == MSG_MEDIA_SETUP_REQ) {
                 byte[] cfg = new ProtoWire.Writer(16)
                         .varintField(1, 2) // STATUS_READY
-                        .varintField(2, 10) // max_unacked
+                        .varintField(2, maxUnackedForChannel(ch)) // max_unacked
                         .varintField(3, 0)
                         .toByteArray();
                 transport.sendMessage(ch, MSG_MEDIA_SETUP_RESP, cfg, true, false);
             } else if (msgType == 0x8001) { // AVChannelStartIndication: field 1 = session_id
-                channelSessions[ch & 0x0f] = parseSessionId(body);
-            } else if (msgType == 0x0000 || msgType == 0x0001) {
-                int off = (msgType == 0x0000) ? 8 : 0;
-                if (body.length > off) {
-                    audioSink.writePcm(ch, body, off, body.length - off);
-                }
-                // Ack audio packets so phone never stalls streaming
-                byte[] ack = new ProtoWire.Writer(16)
-                        .varintField(1, channelSessions[ch & 0x0f])
-                        .varintField(2, 1)
-                        .toByteArray();
-                transport.sendMessage(ch, 0x8004, ack, true, false);
+                setChannelSession(ch, parseSessionId(body));
+                audioSink.onChannelStart(ch);
             } else if (msgType == 0x8002) {
                 audioSink.onChannelStop(ch);
             }
@@ -593,7 +630,7 @@ public final class AaSession {
                                 tsUs >>>= 8;
                             }
                             System.arraycopy(pcm, 0, frame, 8, len);
-                            transport.sendMessage(ServiceDiscovery.CH_MIC, 0x0000, frame, true, false);
+                            transport.sendMessageDroppable(ServiceDiscovery.CH_MIC, 0x0000, frame, true, false);
                         } catch (Exception ignored) { }
                     }
 
@@ -629,6 +666,7 @@ public final class AaSession {
                     transport.setTls(tls);
                     byte[] authOk = new ProtoWire.Writer(8).varintField(1, 0).toByteArray();
                     transport.sendMessage(0, MSG_AUTH_COMPLETE, authOk, false, false);
+                    transport.startAsyncTx();
                     startPingLoop();
                 }
                 break;
@@ -691,7 +729,7 @@ public final class AaSession {
             case MSG_SHUTDOWN_REQ:
                 shutdownByPeer = true;
                 try {
-                    transport.sendMessage(0, MSG_SHUTDOWN_RESP, new byte[0], true, false);
+                    transport.sendMessageAndFlush(0, MSG_SHUTDOWN_RESP, new byte[0], true, false, 150L);
                 } catch (Exception ignored) { }
                 close();
                 notifySessionEndedOnce("phone shutdown");
@@ -729,7 +767,7 @@ public final class AaSession {
         if (msgType == MSG_MEDIA_SETUP_REQ) {
             byte[] cfg = new ProtoWire.Writer(16)
                     .varintField(1, 2) // STATUS_READY
-                    .varintField(2, 10) // max_unacked
+                    .varintField(2, maxUnackedForChannel(ServiceDiscovery.CH_VIDEO)) // max_unacked
                     .varintField(3, 0)
                     .toByteArray();
             transport.sendMessage(ServiceDiscovery.CH_VIDEO, MSG_MEDIA_SETUP_RESP, cfg, true, false);
@@ -741,7 +779,7 @@ public final class AaSession {
                 }
             }
         } else if (msgType == 0x8001) {
-            channelSessions[ServiceDiscovery.CH_VIDEO] = parseSessionId(body);
+            setChannelSession(ServiceDiscovery.CH_VIDEO, parseSessionId(body));
             Log.i(TAG, "CH_VIDEO start session=" + channelSessions[ServiceDiscovery.CH_VIDEO]);
         } else if (msgType == 0x8002) {
             Log.i(TAG, "CH_VIDEO stop");
@@ -774,32 +812,6 @@ public final class AaSession {
                     sendVideoFocusLocked(grant, false);
                 }
             }
-        } else if (msgType == 0x0001) {
-            Log.i(TAG, "CH_VIDEO config len=" + body.length);
-            callbacks.onVideoConfig(body);
-            if (VideoDecoder.containsIdr(body, 0, body.length)) {
-                callbacks.onVideoFrame(body, 0, body.length, System.nanoTime() / 1000L);
-            }
-            byte[] ack = new ProtoWire.Writer(16)
-                    .varintField(1, channelSessions[ServiceDiscovery.CH_VIDEO])
-                    .varintField(2, 1)
-                    .toByteArray();
-            transport.sendMessage(ServiceDiscovery.CH_VIDEO, 0x8004, ack, true, false);
-        } else if (msgType == 0x0000) {
-            if (body.length > 8) {
-                long ptsUs = 0L;
-                for (int i = 0; i < 8; i++) ptsUs = (ptsUs << 8) | (body[i] & 0xffL);
-                if (!firstVideoFrameLogged) {
-                    firstVideoFrameLogged = true;
-                    Log.i(TAG, "CH_VIDEO first frame len=" + (body.length - 8) + " ptsUs=" + ptsUs);
-                }
-                callbacks.onVideoFrame(body, 8, body.length - 8, ptsUs);
-            }
-            byte[] ack = new ProtoWire.Writer(16)
-                    .varintField(1, channelSessions[ServiceDiscovery.CH_VIDEO])
-                    .varintField(2, 1)
-                    .toByteArray();
-            transport.sendMessage(ServiceDiscovery.CH_VIDEO, 0x8004, ack, true, false);
         }
     }
 
@@ -819,7 +831,7 @@ public final class AaSession {
                 .msgField(13, new ProtoWire.Writer(8).varintField(1, 0)) // driving_status = UNRESTRICTED
                 .toByteArray();
         transport.sendMessage(ServiceDiscovery.CH_SENSOR, MSG_SENSOR_EVENT, drv, true, false);
-        setNightMode(nightMode);
+        sendNightMode(nightMode, true);
     }
 
     private void startPingLoop() {

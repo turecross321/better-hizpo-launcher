@@ -29,6 +29,7 @@ final class NavFeed {
     private static final int CONNECT_TIMEOUT_MS = 2000;
     private static final int MAX_PAYLOAD_BYTES = 262_144;
 
+    private static final int TYPE_AA_PHONE_STATUS = 1;
     private static final int TYPE_AA_TURN = 2;
     private static final int TYPE_AA_DISTANCE = 3;
     private static final int TYPE_AA_MEDIA_STATUS = 4;
@@ -59,10 +60,207 @@ final class NavFeed {
     static final int TURN_FERRY_TRAIN = 16;
     static final int TURN_DESTINATION = 17;
 
+    // AAP v2 0x8006 NavigationManeuver.Type enum (1:1 with androidx.car.app.navigation.model.Maneuver.TYPE_*)
+    static final int V2_DEPART = 1;
+    static final int V2_NAME_CHANGE = 2;
+    static final int V2_KEEP_LEFT = 3;
+    static final int V2_KEEP_RIGHT = 4;
+    static final int V2_TURN_SLIGHT_LEFT = 5;
+    static final int V2_TURN_SLIGHT_RIGHT = 6;
+    static final int V2_TURN_NORMAL_LEFT = 7;
+    static final int V2_TURN_NORMAL_RIGHT = 8;
+    static final int V2_TURN_SHARP_LEFT = 9;
+    static final int V2_TURN_SHARP_RIGHT = 10;
+    static final int V2_U_TURN_LEFT = 11;
+    static final int V2_U_TURN_RIGHT = 12;
+    static final int V2_ON_RAMP_SLIGHT_LEFT = 13;
+    static final int V2_ON_RAMP_SLIGHT_RIGHT = 14;
+    static final int V2_ON_RAMP_NORMAL_LEFT = 15;
+    static final int V2_ON_RAMP_NORMAL_RIGHT = 16;
+    static final int V2_ON_RAMP_SHARP_LEFT = 17;
+    static final int V2_ON_RAMP_SHARP_RIGHT = 18;
+    static final int V2_ON_RAMP_U_TURN_LEFT = 19;
+    static final int V2_ON_RAMP_U_TURN_RIGHT = 20;
+    static final int V2_OFF_RAMP_SLIGHT_LEFT = 21;
+    static final int V2_OFF_RAMP_SLIGHT_RIGHT = 22;
+    static final int V2_OFF_RAMP_NORMAL_LEFT = 23;
+    static final int V2_OFF_RAMP_NORMAL_RIGHT = 24;
+    static final int V2_FORK_LEFT = 25;
+    static final int V2_FORK_RIGHT = 26;
+    static final int V2_MERGE_LEFT = 27;
+    static final int V2_MERGE_RIGHT = 28;
+    static final int V2_MERGE_SIDE_UNSPECIFIED = 29;
+    static final int V2_ROUNDABOUT_ENTER = 30;
+    static final int V2_ROUNDABOUT_EXIT = 31;
+    static final int V2_ROUNDABOUT_ENTER_AND_EXIT_CW = 32;
+    static final int V2_ROUNDABOUT_ENTER_AND_EXIT_CW_WITH_ANGLE = 33;
+    static final int V2_ROUNDABOUT_ENTER_AND_EXIT_CCW = 34;
+    static final int V2_ROUNDABOUT_ENTER_AND_EXIT_CCW_WITH_ANGLE = 35;
+    static final int V2_STRAIGHT = 36;
+    static final int V2_FERRY_BOAT = 37;
+    static final int V2_FERRY_TRAIN = 38;
+    static final int V2_DESTINATION = 39;
+    static final int V2_DESTINATION_STRAIGHT = 40;
+    static final int V2_DESTINATION_LEFT = 41;
+    static final int V2_DESTINATION_RIGHT = 42;
+    static final int V2_ROUNDABOUT_ENTER_CW = 43;
+    static final int V2_ROUNDABOUT_EXIT_CW = 44;
+    static final int V2_ROUNDABOUT_ENTER_CCW = 45;
+    static final int V2_ROUNDABOUT_EXIT_CCW = 46;
+    static final int V2_FERRY_BOAT_LEFT = 47;
+    static final int V2_FERRY_BOAT_RIGHT = 48;
+    static final int V2_FERRY_TRAIN_LEFT = 49;
+    static final int V2_FERRY_TRAIN_RIGHT = 50;
+
+    /** Maps AAP v2 0x8006 NavigationManeuver.Type (0..50) to legacy TURN_* event constant. */
+    static int v2ManeuverEvent(int v2Type) {
+        switch (v2Type) {
+            case V2_DEPART: return TURN_DEPART;
+            case V2_NAME_CHANGE: return TURN_NAME_CHANGE;
+            case V2_KEEP_LEFT:
+            case V2_KEEP_RIGHT:
+            case V2_FORK_LEFT:
+            case V2_FORK_RIGHT: return TURN_FORK;
+            case V2_TURN_SLIGHT_LEFT:
+            case V2_TURN_SLIGHT_RIGHT: return TURN_SLIGHT_TURN;
+            case V2_TURN_NORMAL_LEFT:
+            case V2_TURN_NORMAL_RIGHT: return TURN_TURN;
+            case V2_TURN_SHARP_LEFT:
+            case V2_TURN_SHARP_RIGHT: return TURN_SHARP_TURN;
+            case V2_U_TURN_LEFT:
+            case V2_U_TURN_RIGHT: return TURN_U_TURN;
+            case V2_ON_RAMP_SLIGHT_LEFT:
+            case V2_ON_RAMP_SLIGHT_RIGHT:
+            case V2_ON_RAMP_NORMAL_LEFT:
+            case V2_ON_RAMP_NORMAL_RIGHT:
+            case V2_ON_RAMP_SHARP_LEFT:
+            case V2_ON_RAMP_SHARP_RIGHT:
+            case V2_ON_RAMP_U_TURN_LEFT:
+            case V2_ON_RAMP_U_TURN_RIGHT: return TURN_ON_RAMP;
+            case V2_OFF_RAMP_SLIGHT_LEFT:
+            case V2_OFF_RAMP_SLIGHT_RIGHT:
+            case V2_OFF_RAMP_NORMAL_LEFT:
+            case V2_OFF_RAMP_NORMAL_RIGHT: return TURN_OFF_RAMP;
+            case V2_MERGE_LEFT:
+            case V2_MERGE_RIGHT:
+            case V2_MERGE_SIDE_UNSPECIFIED: return TURN_MERGE;
+            case V2_ROUNDABOUT_ENTER:
+            case V2_ROUNDABOUT_ENTER_CW:
+            case V2_ROUNDABOUT_ENTER_CCW: return TURN_ROUNDABOUT_ENTER;
+            case V2_ROUNDABOUT_EXIT:
+            case V2_ROUNDABOUT_EXIT_CW:
+            case V2_ROUNDABOUT_EXIT_CCW: return TURN_ROUNDABOUT_EXIT;
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CW:
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CW_WITH_ANGLE:
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CCW:
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CCW_WITH_ANGLE: return TURN_ROUNDABOUT_ENTER_AND_EXIT;
+            case V2_STRAIGHT: return TURN_STRAIGHT;
+            case V2_FERRY_BOAT:
+            case V2_FERRY_BOAT_LEFT:
+            case V2_FERRY_BOAT_RIGHT: return TURN_FERRY_BOAT;
+            case V2_FERRY_TRAIN:
+            case V2_FERRY_TRAIN_LEFT:
+            case V2_FERRY_TRAIN_RIGHT: return TURN_FERRY_TRAIN;
+            case V2_DESTINATION:
+            case V2_DESTINATION_STRAIGHT:
+            case V2_DESTINATION_LEFT:
+            case V2_DESTINATION_RIGHT: return TURN_DESTINATION;
+            default: return TURN_UNKNOWN;
+        }
+    }
+
+    /** Maps AAP v2 0x8006 NavigationManeuver.Type (0..50) to SIDE_LEFT / SIDE_RIGHT / 0 (CCW roundabout = SIDE_RIGHT). */
+    static int v2ManeuverSide(int v2Type) {
+        switch (v2Type) {
+            case V2_KEEP_LEFT:
+            case V2_TURN_SLIGHT_LEFT:
+            case V2_TURN_NORMAL_LEFT:
+            case V2_TURN_SHARP_LEFT:
+            case V2_U_TURN_LEFT:
+            case V2_ON_RAMP_SLIGHT_LEFT:
+            case V2_ON_RAMP_NORMAL_LEFT:
+            case V2_ON_RAMP_SHARP_LEFT:
+            case V2_ON_RAMP_U_TURN_LEFT:
+            case V2_OFF_RAMP_SLIGHT_LEFT:
+            case V2_OFF_RAMP_NORMAL_LEFT:
+            case V2_FORK_LEFT:
+            case V2_MERGE_LEFT:
+            case V2_DESTINATION_LEFT:
+            case V2_FERRY_BOAT_LEFT:
+            case V2_FERRY_TRAIN_LEFT:
+            case V2_ROUNDABOUT_ENTER_CW:
+            case V2_ROUNDABOUT_EXIT_CW:
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CW:
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CW_WITH_ANGLE:
+                return SIDE_LEFT;
+            case V2_KEEP_RIGHT:
+            case V2_TURN_SLIGHT_RIGHT:
+            case V2_TURN_NORMAL_RIGHT:
+            case V2_TURN_SHARP_RIGHT:
+            case V2_U_TURN_RIGHT:
+            case V2_ON_RAMP_SLIGHT_RIGHT:
+            case V2_ON_RAMP_NORMAL_RIGHT:
+            case V2_ON_RAMP_SHARP_RIGHT:
+            case V2_ON_RAMP_U_TURN_RIGHT:
+            case V2_OFF_RAMP_SLIGHT_RIGHT:
+            case V2_OFF_RAMP_NORMAL_RIGHT:
+            case V2_FORK_RIGHT:
+            case V2_MERGE_RIGHT:
+            case V2_DESTINATION_RIGHT:
+            case V2_FERRY_BOAT_RIGHT:
+            case V2_FERRY_TRAIN_RIGHT:
+            case V2_ROUNDABOUT_ENTER_CCW:
+            case V2_ROUNDABOUT_EXIT_CCW:
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CCW:
+            case V2_ROUNDABOUT_ENTER_AND_EXIT_CCW_WITH_ANGLE:
+                return SIDE_RIGHT;
+            default:
+                return 0;
+        }
+    }
+
+    /** Normalizes a raw protobuf turn angle (0..360 or signed) to (-180, 180]. */
+    static int signedTurnAngle(int rawAngle) {
+        int a = rawAngle % 360;
+        if (a > 180) a -= 360;
+        if (a <= -180) a += 360;
+        return a;
+    }
+
+    /** Upgrades misclassified slight/sharp turn events when an explicit non-zero turn angle proves a normal/sharp turn. */
+    static int refineTurnEventByAngle(int ev, int rawAngle) {
+        if (rawAngle == 0) return ev;
+        int absA = Math.abs(signedTurnAngle(rawAngle));
+        if (ev == TURN_SLIGHT_TURN) {
+            if (absA >= 65 && absA <= 135) return TURN_TURN;
+            if (absA > 135 && absA < 179) return TURN_SHARP_TURN;
+        } else if (ev == TURN_SHARP_TURN) {
+            if (absA >= 45 && absA <= 105) return TURN_TURN;
+        }
+        return ev;
+    }
+
+    private static int canonicalStepAngle(int ev, int side) {
+        int sign = side == SIDE_LEFT ? -1 : side == SIDE_RIGHT ? 1 : 0;
+        if (sign == 0) return 0;
+        switch (ev) {
+            case TURN_SLIGHT_TURN: return sign * 45;
+            case TURN_TURN: return sign * 90;
+            case TURN_SHARP_TURN: return sign * 135;
+            case TURN_U_TURN: return sign * 180;
+            case TURN_FORK:
+            case TURN_OFF_RAMP:
+            case TURN_ON_RAMP:
+            case TURN_MERGE: return sign * 35;
+            default: return 0;
+        }
+    }
+
     interface Listener {
         void onNavChanged(NavInfo info);
         default void onNavHeartbeat(long packetMs) {}
         default void onMediaChanged(AaMedia media) {}
+        default void onPhoneStatusChanged(boolean active, int phase, String number, String name, byte[] thumbnail) {}
     }
 
     static final class AaMedia {
@@ -437,6 +635,8 @@ final class NavFeed {
                 String before = mediaSong;
                 decodeMediaMeta(payload);
                 if (!mediaSong.equals(before)) Log.i("NavFeed", "media: " + mediaSong + " / " + mediaArtist + " (" + mediaDurationMs + " ms)");
+            } else if (type == TYPE_AA_PHONE_STATUS) {
+                decodePhoneStatus(payload);
             }
         } catch (RuntimeException ignored) {
             // Malformed payload: ignore safely
@@ -478,6 +678,45 @@ final class NavFeed {
         mediaArt = null;
         emitIfChanged();
         emitMediaIfChanged();
+        listener.onPhoneStatusChanged(false, -1, "", "", null);
+    }
+
+    private void decodePhoneStatus(byte[] data) {
+        boolean callActive = false;
+        int phase = -1;
+        String number = "", name = "";
+        byte[] thumb = null;
+        ProtoReader r = new ProtoReader(data);
+        while (r.hasRemaining()) {
+            int tag = r.readVarint32();
+            int field = tag >>> 3, wire = tag & 7;
+            if (field == 1 && wire == 2 && !callActive) { // PhoneStatus.calls[0]
+                ProtoReader cr = new ProtoReader(r.readBytes());
+                int phoneState = 0;
+                String num = "", callerId = "";
+                byte[] img = null;
+                while (cr.hasRemaining()) {
+                    int ct = cr.readVarint32();
+                    int cf = ct >>> 3, cw = ct & 7;
+                    if (cf == 1 && cw == 0) phoneState = cr.readVarint32();
+                    else if (cf == 3 && cw == 2) num = cr.readString();
+                    else if (cf == 4 && cw == 2) callerId = cr.readString();
+                    else if (cf == 6 && cw == 2) img = cr.readBytes();
+                    else if (!cr.skip(cw)) break;
+                }
+                // 1=IN_CALL, 2=ON_HOLD, 4=INCOMING, 5=CONFERENCING, 6=MUTED; 3=INACTIVE
+                if (phoneState == 4 || phoneState == 1 || phoneState == 2 || phoneState == 5 || phoneState == 6) {
+                    callActive = true;
+                    phase = phoneState == 4 ? CallInfo.INCOMING : CallInfo.ACTIVE;
+                    number = num;
+                    name = callerId;
+                    thumb = (img != null && img.length > 0) ? img : null;
+                }
+            } else if (!r.skip(wire)) {
+                break;
+            }
+        }
+        listener.onPhoneStatusChanged(callActive, phase, number, name, thumb);
     }
 
     private void emitMediaIfChanged() {
@@ -555,7 +794,8 @@ final class NavFeed {
         if (!next.equals(lastEmitted)) {
             lastEmitted = next;
             Log.i("NavFeed", "nav: active=" + next.active + " road=" + next.road + " dist=" + next.distance
-                    + " side=" + next.turnSide + " event=" + next.turnEvent);
+                    + " side=" + next.turnSide + " event=" + next.turnEvent
+                    + " num=" + next.turnNumber + " angle=" + next.turnAngle);
             listener.onNavChanged(next);
         }
     }
@@ -622,6 +862,15 @@ final class NavFeed {
                 return;
             }
         }
+        if (newEvent == 18 || newEvent == 19) newEvent = TURN_DESTINATION;
+        newEvent = refineTurnEventByAngle(newEvent, newAngle);
+        if (newSide != SIDE_LEFT && newSide != SIDE_RIGHT && newAngle != 0
+                && (newEvent == TURN_TURN || newEvent == TURN_SLIGHT_TURN || newEvent == TURN_SHARP_TURN
+                || newEvent == TURN_FORK || newEvent == TURN_OFF_RAMP || newEvent == TURN_ON_RAMP)) {
+            int sa = signedTurnAngle(newAngle);
+            if (sa < 0 && sa > -180) newSide = SIDE_LEFT;
+            else if (sa > 0 && sa < 180) newSide = SIDE_RIGHT;
+        }
         road = newRoad;
         turnSide = newSide;
         turnEvent = newEvent;
@@ -636,6 +885,7 @@ final class NavFeed {
         List<Lane> nextLanes = new ArrayList<>();
         List<Step> nextSteps = new ArrayList<>();
         int stepIdx = 0;
+        boolean step0ManeuverChanged = false;
         ProtoReader r = new ProtoReader(data);
         while (r.hasRemaining()) {
             int tag = r.readVarint32();
@@ -645,7 +895,7 @@ final class NavFeed {
                 String rName = extractStepRoadOrCue(step);
                 if (stepIdx == 0) {
                     step0Road = rName;
-                    extractStepManeuver(step);
+                    step0ManeuverChanged = extractStepManeuver(step);
                     extractStepLanes(step, nextLanes);
                 } else {
                     if (stepIdx == 1) step1Road = rName;
@@ -664,6 +914,7 @@ final class NavFeed {
             }
         }
         if (!step0Road.isEmpty()) road = step0Road;
+        else if (step0ManeuverChanged) road = "";
         tripThenText = step1Road;
         if (!dest.isEmpty()) tripDestination = dest;
         if (stepIdx > 0) {
@@ -674,7 +925,7 @@ final class NavFeed {
     }
 
     private static Step extractUpcomingStep(byte[] stepBytes, String roadName) {
-        int ev = 0, num = 0, ang = 0;
+        int rawEv = 0, num = 0, ang = 0;
         ProtoReader sr = new ProtoReader(stepBytes);
         while (sr.hasRemaining()) {
             int tag = sr.readVarint32();
@@ -684,7 +935,7 @@ final class NavFeed {
                 while (mr.hasRemaining()) {
                     int mt = mr.readVarint32();
                     int mf = mt >>> 3, mw = mt & 7;
-                    if (mf == 1 && mw == 0) ev = mr.readVarint32();
+                    if (mf == 1 && mw == 0) rawEv = mr.readVarint32();
                     else if (mf == 2 && mw == 0) num = mr.readVarint32();
                     else if (mf == 3 && mw == 0) ang = mr.readVarint32();
                     else if (!mr.skip(mw)) break;
@@ -692,6 +943,12 @@ final class NavFeed {
             } else if (!sr.skip(w)) {
                 break;
             }
+        }
+        int ev = v2ManeuverEvent(rawEv);
+        int side = v2ManeuverSide(rawEv);
+        ev = refineTurnEventByAngle(ev, ang);
+        if (ang == 0 && side != 0) {
+            ang = canonicalStepAngle(ev, side);
         }
         return new Step(roadName, ev, num, ang);
     }
@@ -736,32 +993,54 @@ final class NavFeed {
         }
     }
 
-    private void extractStepManeuver(byte[] stepBytes) {
+    private boolean extractStepManeuver(byte[] stepBytes) {
+        int rawEv = 0, num = 0, ang = 0;
+        boolean hasManeuver = false;
+        byte[] img = null;
         ProtoReader sr = new ProtoReader(stepBytes);
         while (sr.hasRemaining()) {
             int tag = sr.readVarint32();
             int f = tag >>> 3, w = tag & 7;
             if (f == 1 && w == 2) {
+                hasManeuver = true;
                 ProtoReader mr = new ProtoReader(sr.readBytes());
                 while (mr.hasRemaining()) {
                     int mt = mr.readVarint32();
                     int mf = mt >>> 3, mw = mt & 7;
                     if (mf == 1 && mw == 0) {
-                        int ev = mr.readVarint32();
-                        if (ev > 0) turnEvent = ev;
+                        rawEv = mr.readVarint32();
                     } else if (mf == 2 && mw == 0) {
-                        turnNumber = mr.readVarint32();
+                        num = mr.readVarint32();
                     } else if (mf == 3 && mw == 0) {
-                        turnAngle = mr.readVarint32();
+                        ang = mr.readVarint32();
                     } else if (!mr.skip(mw)) break;
                 }
             } else if (f == 5 && w == 2) {
-                byte[] img = sr.readBytes();
-                if (img.length > 0) iconPng = img;
+                byte[] b = sr.readBytes();
+                if (b.length > 0) img = b;
             } else if (!sr.skip(w)) {
-                return;
+                break;
             }
         }
+        boolean changed = false;
+        if (hasManeuver) {
+            int mappedEv = v2ManeuverEvent(rawEv);
+            int mappedSide = v2ManeuverSide(rawEv);
+            if (mappedEv != TURN_UNKNOWN) {
+                mappedEv = refineTurnEventByAngle(mappedEv, ang);
+                changed = mappedEv != turnEvent || mappedSide != turnSide || num != turnNumber;
+                turnEvent = mappedEv;
+                turnSide = mappedSide;
+                turnNumber = num;
+                turnAngle = ang;
+            }
+        }
+        if (img != null) {
+            iconPng = img;
+        } else if (changed) {
+            iconPng = null;
+        }
+        return changed;
     }
 
     private static String extractStepRoadOrCue(byte[] stepBytes) {

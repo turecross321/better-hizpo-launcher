@@ -623,6 +623,16 @@ final class Ui {
         }
     }
 
+    /** Hands the palette only to currently visible views (skips GONE/INVISIBLE subtrees during 60 fps fades). */
+    static void themeVisible(View v, Theme t) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return;
+        if (v instanceof Theme.Themed) ((Theme.Themed) v).applyTheme(t);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0, n = g.getChildCount(); i < n; i++) themeVisible(g.getChildAt(i), t);
+        }
+    }
+
     static String clock() {
         Calendar c = Calendar.getInstance();
         return String.format(Locale.US, "%02d:%02d", c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE));

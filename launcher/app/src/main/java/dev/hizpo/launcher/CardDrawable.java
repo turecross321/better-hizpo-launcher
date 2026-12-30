@@ -16,7 +16,8 @@ final class CardDrawable extends Drawable {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
     private float radius;
-    private int fill, hairline, specular, shadowAlpha, reach, dy;
+    private float nightAmount;
+    private int fill, hairline, specular, shadowAlpha;
     private boolean shadow = true;
 
     CardDrawable(float radius) {
@@ -28,8 +29,7 @@ final class CardDrawable extends Drawable {
         hairline = t.hairline;
         specular = t.specular;
         shadowAlpha = t.shadowAlpha;
-        reach = t.shadowReach;
-        dy = t.shadowDy;
+        nightAmount = t.nightAmount;
         invalidateSelf();
         return this;
     }
@@ -55,24 +55,19 @@ final class CardDrawable extends Drawable {
         float l = getBounds().left, t = getBounds().top, rr = getBounds().right, b = getBounds().bottom;
         paint.setStyle(Paint.Style.FILL);
         if (shadow && shadowAlpha > 0) {
-            if (reach <= 2) {
-                for (int i = reach; i >= 1; i--) {
-                    paint.setColor(shadowAlpha << 24);
-                    r.set(l - i + .5f, t - i + dy + .5f, rr + i - .5f, b + i + dy - .5f);
-                    c.drawRoundRect(r, radius + i, radius + i, paint);
-                }
-            } else {
-                // Night mode uses reach=5; cap to 2 blended layers to cut PowerVR fragment overdraw by 60%.
-                int outerA = Math.min(255, Math.round(shadowAlpha * 1.6f));
-                paint.setColor(outerA << 24);
-                r.set(l - reach + .5f, t - reach + dy + .5f, rr + reach - .5f, b + reach + dy - .5f);
-                c.drawRoundRect(r, radius + reach, radius + reach, paint);
-                int inner = Math.max(1, reach / 2);
-                int innerA = Math.min(255, Math.round(shadowAlpha * 2.6f));
-                paint.setColor(innerA << 24);
-                r.set(l - inner + .5f, t - inner + dy + .5f, rr + inner - .5f, b + inner + dy - .5f);
-                c.drawRoundRect(r, radius + inner, radius + inner, paint);
-            }
+            // Smooth 2-layer shadow across Day (n=0: offsets 2/1, dy=1, alpha 5/5) -> Night (n=1: offsets 5/2, dy=2, alpha 32/52)
+            float n = nightAmount;
+            float outerOff = 2f + 3f * n;
+            float innerOff = 1f + n;
+            float sdy = 1f + n;
+            int outerA = Math.min(255, Math.round(5f + 27f * n));
+            int innerA = Math.min(255, Math.round(5f + 47f * n));
+            paint.setColor(outerA << 24);
+            r.set(l - outerOff + .5f, t - outerOff + sdy + .5f, rr + outerOff - .5f, b + outerOff + sdy - .5f);
+            c.drawRoundRect(r, radius + outerOff, radius + outerOff, paint);
+            paint.setColor(innerA << 24);
+            r.set(l - innerOff + .5f, t - innerOff + sdy + .5f, rr + innerOff - .5f, b + innerOff + sdy - .5f);
+            c.drawRoundRect(r, radius + innerOff, radius + innerOff, paint);
         }
         paint.setColor(fill);
         r.set(l, t, rr, b);

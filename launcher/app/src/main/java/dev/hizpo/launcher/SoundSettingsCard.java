@@ -14,6 +14,7 @@ import android.os.SystemClock;
 import android.text.TextPaint;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 
 /**
@@ -407,18 +408,96 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
     // Card row & pad views (self-contained, zero allocations in onDraw)
     // -------------------------------------------------------------------------
 
+    enum PadMove { PENDING, LOCK_HORIZONTAL, YIELD_VERTICAL, DRAGGING, IGNORED }
+    enum PadUp { TAP, END_DRAG, IGNORED }
+
+    /**
+     * Touch disambiguation for 2D / vertical-axis controls inside {@link BounceScrollView}:
+     * never mutates or disallows intercept on {@code ACTION_DOWN}, captures vertical knob drags
+     * only after a brief hold near the handle (or immediately on horizontal scrub), yields
+     * cleanly on vertical scroll swipes, and treats within-slop lifts as taps.
+     */
+    static final class PadTouchGate {
+        static final long HOLD_CAPTURE_MS = 120L;
+
+        private final int touchSlop;
+        boolean touchActive;
+        boolean dragging;
+        boolean holdCaptured;
+        float downX;
+        float downY;
+
+        PadTouchGate(int touchSlop) {
+            this.touchSlop = Math.max(0, touchSlop);
+        }
+
+        boolean onDown(float x, float y, boolean inBounds) {
+            touchActive = inBounds;
+            dragging = false;
+            holdCaptured = false;
+            downX = x;
+            downY = y;
+            return inBounds;
+        }
+
+        boolean triggerHoldCapture() {
+            if (!touchActive || dragging) return false;
+            holdCaptured = true;
+            dragging = true;
+            return true;
+        }
+
+        PadMove onMove(float x, float y) {
+            if (!touchActive) return PadMove.IGNORED;
+            if (dragging) return PadMove.DRAGGING;
+            float adx = Math.abs(x - downX);
+            float ady = Math.abs(y - downY);
+            if (adx > touchSlop && adx > ady * SliderView.HORIZONTAL_BIAS) {
+                dragging = true;
+                holdCaptured = false;
+                return PadMove.LOCK_HORIZONTAL;
+            }
+            if (ady > touchSlop) {
+                touchActive = false;
+                dragging = false;
+                holdCaptured = false;
+                return PadMove.YIELD_VERTICAL;
+            }
+            return PadMove.PENDING;
+        }
+
+        PadUp onUp(float x, float y) {
+            if (!touchActive) return PadUp.IGNORED;
+            boolean wasDragging = dragging;
+            boolean tap = !wasDragging
+                    && Math.abs(x - downX) <= touchSlop
+                    && Math.abs(y - downY) <= touchSlop;
+            reset();
+            if (wasDragging) return PadUp.END_DRAG;
+            return tap ? PadUp.TAP : PadUp.IGNORED;
+        }
+
+        void reset() {
+            touchActive = false;
+            dragging = false;
+            holdCaptured = false;
+        }
+    }
+
     private static final class HwToneHeaderRow extends View implements Theme.Themed {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextPaint label = Ui.text(Ui.MEDIUM, 18);
         private final TextPaint summary = Ui.text(Ui.MEDIUM, 16);
         private final Path chevronPath = new Path();
+        private final BounceScrollView.TapGuard tapGuard;
         private int preset = HeadUnitSettings.EQ_FLAT;
         private float expandProgress;
         private int hairline, summaryColor, accentColor, chevronColor;
 
         HwToneHeaderRow(Context c, Runnable onToggle) {
             super(c);
+            this.tapGuard = new BounceScrollView.TapGuard(ViewConfiguration.get(c).getScaledTouchSlop());
             summary.setTextAlign(Paint.Align.RIGHT);
             chevronPaint.setStyle(Paint.Style.STROKE);
             chevronPaint.setStrokeWidth(1.8f);
@@ -431,6 +510,13 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
             setClickable(true);
             setContentDescription("Hardware tone (FM)");
             setOnClickListener(v -> onToggle.run());
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            return tapGuard.onClickableTouch(e,
+                    isEnabled() && e.getX() >= 0f && e.getX() <= getWidth()
+                            && e.getY() >= 0f && e.getY() <= getHeight(),
+                    super::onTouchEvent);
         }
 
         void setPreset(int nextPreset) {
@@ -482,6 +568,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private final TextPaint label = Ui.text(Ui.MEDIUM, 18);
         private final TextPaint value = Ui.text(Ui.MEDIUM, 17);
         private final String title;
+        private final BounceScrollView.TapGuard tapGuard;
         private boolean on;
         private float animT = 1f;
         private ValueAnimator anim;
@@ -490,6 +577,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         ToggleRow(Context c, String title, Listener listener) {
             super(c);
             this.title = title;
+            this.tapGuard = new BounceScrollView.TapGuard(ViewConfiguration.get(c).getScaledTouchSlop());
             value.setTextAlign(Paint.Align.RIGHT);
             Ui.press(this);
             setClickable(true);
@@ -498,6 +586,13 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
                 set(!on);
                 listener.onToggle(on);
             });
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            return tapGuard.onClickableTouch(e,
+                    isEnabled() && e.getX() >= 0f && e.getX() <= getWidth()
+                            && e.getY() >= 0f && e.getY() <= getHeight(),
+                    super::onTouchEvent);
         }
 
         void set(boolean next) {
@@ -571,11 +666,13 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private final TextPaint label = Ui.text(Ui.MEDIUM, 18);
         private final TextPaint pillText = Ui.text(Ui.BOLD, 14.5f);
         private final RectF pillRect = new RectF();
+        private final BounceScrollView.TapGuard tapGuard;
         private int preset = 1;
         private int pillFill, pillStroke, pillInk;
 
         EqRow(Context c, Listener listener) {
             super(c);
+            this.tapGuard = new BounceScrollView.TapGuard(ViewConfiguration.get(c).getScaledTouchSlop());
             pillText.setTextAlign(Paint.Align.CENTER);
             Ui.press(this);
             setClickable(true);
@@ -585,6 +682,13 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
                 invalidate();
                 listener.onSelect(preset);
             });
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            return tapGuard.onClickableTouch(e,
+                    isEnabled() && e.getX() >= 0f && e.getX() <= getWidth()
+                            && e.getY() >= 0f && e.getY() <= getHeight(),
+                    super::onTouchEvent);
         }
 
         int preset() {
@@ -640,6 +744,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private static final float PLOT_MID = (PLOT_TOP + PLOT_BOTTOM) * 0.5f;
         private static final float KNOB_R = 11f;
         private static final float HALO_R = 16f;
+        private static final float KNOB_GRAB_R = 28f;
         private static final float DB_BASE_Y = 95.5f;
         private static final float LABEL_BASE_Y = 109.5f;
         private static final long ANIM_DURATION_MS = 220L;
@@ -666,15 +771,26 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private final Path fillPath = new Path();
 
         private final Listener listener;
+        private final PadTouchGate touchGate;
         private final int[] bands = {7, 7, 7};
         private final float[] displayBands = {7f, 7f, 7f};
         private final float[] animStart = {7f, 7f, 7f};
         private final float[] animTarget = {7f, 7f, 7f};
 
-        private boolean dragging;
+        private int candidateBand = -1;
         private int activeBand = -1;
         private boolean animating;
         private long animStartMs;
+
+        private final Runnable holdCaptureTask = new Runnable() {
+            @Override public void run() {
+                if (!touchGate.triggerHoldCapture()) return;
+                activeBand = candidateBand;
+                cancelAnimation();
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                invalidate();
+            }
+        };
 
         private int accentColor, inkColor, ink2Color, ink3Color;
         private int fillTopColor, fillBottomColor;
@@ -704,6 +820,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         EqCurveView(Context c, Listener listener) {
             super(c);
             this.listener = listener;
+            this.touchGate = new PadTouchGate(ViewConfiguration.get(c).getScaledTouchSlop());
             bgPaint.setStyle(Paint.Style.FILL);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(1f);
@@ -729,7 +846,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         }
 
         boolean dragging() {
-            return dragging;
+            return touchGate.dragging;
         }
 
         void cancelAnimation() {
@@ -799,45 +916,101 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         }
 
         @Override protected void onDetachedFromWindow() {
+            removeCallbacks(holdCaptureTask);
+            touchGate.reset();
+            activeBand = -1;
+            candidateBand = -1;
             cancelAnimation();
             super.onDetachedFromWindow();
+        }
+
+        private static int bandAtX(float x, int width) {
+            return x < width / 3f ? 0 : (x < (2f * width) / 3f ? 1 : 2);
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (!isEnabled()) return false;
             int w = getWidth();
             if (w <= 0) return false;
+            float x = e.getX(), y = e.getY();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
-                    float x = e.getX();
-                    activeBand = x < w / 3f ? 0 : (x < (2f * w) / 3f ? 1 : 2);
-                    dragging = true;
-                    cancelAnimation();
-                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                    follow(e);
-                    invalidate();
+                    removeCallbacks(holdCaptureTask);
+                    boolean inPlot = x >= 0f && x <= w && y >= PLOT_TOP - 14f && y <= PLOT_BOTTOM + 18f;
+                    if (!touchGate.onDown(x, y, inPlot)) {
+                        candidateBand = -1;
+                        activeBand = -1;
+                        return false;
+                    }
+                    candidateBand = bandAtX(x, w);
+                    activeBand = -1;
+                    float kx = w * BAND_X_FRAC[candidateBand];
+                    float ky = bandToY(displayBands[candidateBand]);
+                    if (Math.abs(x - kx) <= KNOB_GRAB_R && Math.abs(y - ky) <= KNOB_GRAB_R) {
+                        postDelayed(holdCaptureTask, PadTouchGate.HOLD_CAPTURE_MS);
+                    }
                     return true;
                 }
-                case MotionEvent.ACTION_MOVE:
-                    if (dragging) follow(e);
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    if (dragging) {
+                case MotionEvent.ACTION_MOVE: {
+                    PadMove move = touchGate.onMove(x, y);
+                    if (move == PadMove.LOCK_HORIZONTAL) {
+                        removeCallbacks(holdCaptureTask);
+                        activeBand = bandAtX(x, w);
+                        cancelAnimation();
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                         follow(e);
-                        dragging = false;
+                        invalidate();
+                        return true;
+                    }
+                    if (move == PadMove.DRAGGING) {
+                        if (!touchGate.holdCaptured) {
+                            activeBand = bandAtX(x, w);
+                        }
+                        follow(e);
+                        return true;
+                    }
+                    if (move == PadMove.YIELD_VERTICAL) {
+                        removeCallbacks(holdCaptureTask);
+                        candidateBand = -1;
                         activeBand = -1;
+                        return false;
+                    }
+                    return move == PadMove.PENDING;
+                }
+                case MotionEvent.ACTION_UP: {
+                    removeCallbacks(holdCaptureTask);
+                    PadUp up = touchGate.onUp(x, y);
+                    if (up == PadUp.END_DRAG) {
+                        follow(e);
+                        activeBand = -1;
+                        candidateBand = -1;
                         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
                         invalidate();
                         performClick();
+                        return true;
                     }
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    if (dragging) {
-                        dragging = false;
+                    if (up == PadUp.TAP && candidateBand >= 0) {
+                        activeBand = candidateBand;
+                        cancelAnimation();
+                        follow(e);
                         activeBand = -1;
-                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                        candidateBand = -1;
                         invalidate();
+                        performClick();
+                        return true;
                     }
+                    activeBand = -1;
+                    candidateBand = -1;
+                    invalidate();
+                    return false;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    removeCallbacks(holdCaptureTask);
+                    touchGate.reset();
+                    activeBand = -1;
+                    candidateBand = -1;
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    invalidate();
                     return true;
             }
             return super.onTouchEvent(e);
@@ -958,6 +1131,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private static final float PLOT_MID_Y = (PLOT_TOP + PLOT_BOTTOM) * 0.5f;
         private static final float KNOB_R = 11f;
         private static final float HALO_R = 16f;
+        private static final float KNOB_GRAB_R = 28f;
         private static final float FRONT_BASE_Y = 16f;
         private static final float REAR_BASE_Y = 145f;
         private static final float SUMMARY_BASE_Y = 162f;
@@ -993,6 +1167,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private final Path speakerArcPath = new Path();
 
         private final Listener listener;
+        private final PadTouchGate touchGate;
         private int balance = HeadUnitSettings.BALANCE_CENTER;
         private int fader = HeadUnitSettings.FADER_CENTER;
         private float displayBalance = HeadUnitSettings.BALANCE_CENTER;
@@ -1002,9 +1177,17 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private float animTargetBal = HeadUnitSettings.BALANCE_CENTER;
         private float animTargetFad = HeadUnitSettings.FADER_CENTER;
 
-        private boolean dragging;
         private boolean animating;
         private long animStartMs;
+
+        private final Runnable holdCaptureTask = new Runnable() {
+            @Override public void run() {
+                if (!touchGate.triggerHoldCapture()) return;
+                cancelAnimation();
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                invalidate();
+            }
+        };
         private float sideLabelBaseY = PLOT_MID_Y + 4f;
         private int accentColor, ink2Color;
         private int cachedSummaryBal = -1, cachedSummaryFad = -1;
@@ -1033,6 +1216,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         SoundStageView(Context c, Listener listener) {
             super(c);
             this.listener = listener;
+            this.touchGate = new PadTouchGate(ViewConfiguration.get(c).getScaledTouchSlop());
             bgPaint.setStyle(Paint.Style.FILL);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(1f);
@@ -1066,7 +1250,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         }
 
         boolean dragging() {
-            return dragging;
+            return touchGate.dragging;
         }
 
         void cancelAnimation() {
@@ -1175,6 +1359,8 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         }
 
         @Override protected void onDetachedFromWindow() {
+            removeCallbacks(holdCaptureTask);
+            touchGate.reset();
             cancelAnimation();
             super.onDetachedFromWindow();
         }
@@ -1183,32 +1369,71 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
             if (!isEnabled()) return false;
             int w = getWidth();
             if (w <= 0) return false;
+            float x = e.getX(), y = e.getY();
             switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    dragging = true;
-                    cancelAnimation();
-                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                    follow(e);
-                    invalidate();
+                case MotionEvent.ACTION_DOWN: {
+                    removeCallbacks(holdCaptureTask);
+                    boolean inPlot = x >= PLOT_LEFT - 20f && x <= PLOT_RIGHT + 20f
+                            && y >= PLOT_TOP - 18f && y <= PLOT_BOTTOM + 18f;
+                    if (!touchGate.onDown(x, y, inPlot)) return false;
+                    float kx = balanceToX(displayBalance);
+                    float ky = faderToY(displayFader);
+                    float dx = x - kx, dy = y - ky;
+                    if (dx * dx + dy * dy <= KNOB_GRAB_R * KNOB_GRAB_R) {
+                        postDelayed(holdCaptureTask, PadTouchGate.HOLD_CAPTURE_MS);
+                    }
                     return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (dragging) follow(e);
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    if (dragging) {
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    PadMove move = touchGate.onMove(x, y);
+                    if (move == PadMove.LOCK_HORIZONTAL) {
+                        removeCallbacks(holdCaptureTask);
+                        cancelAnimation();
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                         follow(e);
-                        dragging = false;
+                        invalidate();
+                        return true;
+                    }
+                    if (move == PadMove.DRAGGING) {
+                        follow(e);
+                        return true;
+                    }
+                    if (move == PadMove.YIELD_VERTICAL) {
+                        removeCallbacks(holdCaptureTask);
+                        return false;
+                    }
+                    return move == PadMove.PENDING;
+                }
+                case MotionEvent.ACTION_UP: {
+                    removeCallbacks(holdCaptureTask);
+                    PadUp up = touchGate.onUp(x, y);
+                    if (up == PadUp.END_DRAG) {
+                        follow(e);
                         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
                         invalidate();
                         performClick();
+                        return true;
                     }
-                    return true;
+                    if (up == PadUp.TAP) {
+                        int nextBal = xToBalance(x);
+                        int nextFad = yToFader(y);
+                        boolean balChanged = balance != nextBal;
+                        boolean fadChanged = fader != nextFad;
+                        setStage(nextBal, nextFad, true);
+                        if ((balChanged || fadChanged) && listener != null) {
+                            listener.onStageChanged(nextBal, nextFad, balChanged, fadChanged);
+                        }
+                        performClick();
+                        return true;
+                    }
+                    invalidate();
+                    return false;
+                }
                 case MotionEvent.ACTION_CANCEL:
-                    if (dragging) {
-                        dragging = false;
-                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
-                        invalidate();
-                    }
+                    removeCallbacks(holdCaptureTask);
+                    touchGate.reset();
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    invalidate();
                     return true;
             }
             return super.onTouchEvent(e);
@@ -1301,7 +1526,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
             c.drawCircle(kx, ky, 18f, acousticInnerPaint);
             c.drawCircle(kx, ky, 27f, acousticOuterPaint);
             c.restore();
-            if (dragging) {
+            if (touchGate.dragging) {
                 c.drawCircle(kx, ky, HALO_R, haloPaint);
             }
             c.drawCircle(kx, ky, KNOB_R, knobPaint);
@@ -1312,7 +1537,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
             int shownFad = Math.round(displayFader);
             boolean centered = shownBal == HeadUnitSettings.BALANCE_CENTER
                     && shownFad == HeadUnitSettings.FADER_CENTER;
-            summaryPaint.setColor(dragging || !centered ? accentColor : ink2Color);
+            summaryPaint.setColor(touchGate.dragging || !centered ? accentColor : ink2Color);
             c.drawText(summaryFor(shownBal, shownFad), cx, SUMMARY_BASE_Y, summaryPaint);
 
             c.restore();
@@ -1336,6 +1561,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private static final float KNOB_R = 7f;
         private static final float ACTIVE_KNOB_R = 8.5f;
         private static final float HALO_R = 13f;
+        private static final float KNOB_GRAB_R = 24f;
         private static final float BADGE_TOP = 7f;
         private static final float BADGE_BOTTOM = 27f;
         private static final float LABEL_BASE_Y = 135f;
@@ -1365,6 +1591,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         private final Path fillPath = new Path();
 
         private final Listener listener;
+        private final PadTouchGate touchGate;
         private final int[] bands = new int[N];
         private final float[] displayBands = new float[N];
         private final float[] animStart = new float[N];
@@ -1376,12 +1603,23 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
 
         private int profile = DspEqController.PROFILE_CALIBRATED;
         private boolean dspEnabled = true;
-        private boolean dragging;
+        private int candidateBand = -1;
         private int activeBand = -1;
         private String badgeLabel = "10-Band DSP";
         private float badgeTextW;
         private boolean animating;
         private long animStartMs;
+
+        private final Runnable holdCaptureTask = new Runnable() {
+            @Override public void run() {
+                if (!touchGate.triggerHoldCapture()) return;
+                activeBand = candidateBand;
+                cancelAnimation();
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                syncBadge();
+                invalidate();
+            }
+        };
 
         private int accentColor, accentSoftColor, dimAccentColor, fillBgColor, inkColor, ink2Color, ink3Color;
         private int fillTopColor, fillBottomColor, dimFillTopColor;
@@ -1413,6 +1651,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         TenBandEqView(Context c, Listener listener) {
             super(c);
             this.listener = listener;
+            this.touchGate = new PadTouchGate(ViewConfiguration.get(c).getScaledTouchSlop());
             bgPaint.setStyle(Paint.Style.FILL);
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(1f);
@@ -1455,7 +1694,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         }
 
         boolean dragging() {
-            return dragging;
+            return touchGate.dragging;
         }
 
         void cancelAnimation() {
@@ -1548,48 +1787,108 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
         }
 
         @Override protected void onDetachedFromWindow() {
+            removeCallbacks(holdCaptureTask);
+            touchGate.reset();
+            activeBand = -1;
+            candidateBand = -1;
             cancelAnimation();
             super.onDetachedFromWindow();
+        }
+
+        private static int bandAtX(float x) {
+            float step = (PLOT_RIGHT - PLOT_LEFT) / (float) (N - 1);
+            int idx = Math.round((x - PLOT_LEFT) / step);
+            return Math.max(0, Math.min(N - 1, idx));
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (!isEnabled()) return false;
             int w = getWidth();
             if (w <= 0) return false;
+            float x = e.getX(), y = e.getY();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
-                    float step = (PLOT_RIGHT - PLOT_LEFT) / (float) (N - 1);
-                    int idx = Math.round((e.getX() - PLOT_LEFT) / step);
-                    activeBand = Math.max(0, Math.min(N - 1, idx));
-                    dragging = true;
-                    cancelAnimation();
-                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                    follow(e);
-                    invalidate();
+                    removeCallbacks(holdCaptureTask);
+                    boolean inPlot = x >= RAIL_LEFT - 10f && x <= w - 4f
+                            && y >= PLOT_TOP - 14f && y <= PLOT_BOTTOM + 14f;
+                    if (!touchGate.onDown(x, y, inPlot)) {
+                        candidateBand = -1;
+                        activeBand = -1;
+                        return false;
+                    }
+                    candidateBand = bandAtX(x);
+                    activeBand = -1;
+                    float kx = xs[candidateBand];
+                    float ky = dbToY(displayBands[candidateBand]);
+                    if (Math.abs(x - kx) <= KNOB_GRAB_R && Math.abs(y - ky) <= KNOB_GRAB_R) {
+                        postDelayed(holdCaptureTask, PadTouchGate.HOLD_CAPTURE_MS);
+                    }
                     return true;
                 }
-                case MotionEvent.ACTION_MOVE:
-                    if (dragging) follow(e);
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    if (dragging) {
+                case MotionEvent.ACTION_MOVE: {
+                    PadMove move = touchGate.onMove(x, y);
+                    if (move == PadMove.LOCK_HORIZONTAL) {
+                        removeCallbacks(holdCaptureTask);
+                        activeBand = bandAtX(x);
+                        cancelAnimation();
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                         follow(e);
-                        dragging = false;
+                        invalidate();
+                        return true;
+                    }
+                    if (move == PadMove.DRAGGING) {
+                        if (!touchGate.holdCaptured) {
+                            activeBand = bandAtX(x);
+                        }
+                        follow(e);
+                        return true;
+                    }
+                    if (move == PadMove.YIELD_VERTICAL) {
+                        removeCallbacks(holdCaptureTask);
+                        candidateBand = -1;
                         activeBand = -1;
+                        return false;
+                    }
+                    return move == PadMove.PENDING;
+                }
+                case MotionEvent.ACTION_UP: {
+                    removeCallbacks(holdCaptureTask);
+                    PadUp up = touchGate.onUp(x, y);
+                    if (up == PadUp.END_DRAG) {
+                        follow(e);
+                        activeBand = -1;
+                        candidateBand = -1;
                         syncBadge();
                         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
                         invalidate();
                         performClick();
+                        return true;
                     }
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    if (dragging) {
-                        dragging = false;
+                    if (up == PadUp.TAP && candidateBand >= 0) {
+                        activeBand = candidateBand;
+                        cancelAnimation();
+                        follow(e);
                         activeBand = -1;
+                        candidateBand = -1;
                         syncBadge();
-                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
                         invalidate();
+                        performClick();
+                        return true;
                     }
+                    activeBand = -1;
+                    candidateBand = -1;
+                    syncBadge();
+                    invalidate();
+                    return false;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    removeCallbacks(holdCaptureTask);
+                    touchGate.reset();
+                    activeBand = -1;
+                    candidateBand = -1;
+                    syncBadge();
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    invalidate();
                     return true;
             }
             return super.onTouchEvent(e);
@@ -1616,7 +1915,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
 
         private void syncBadge() {
             String next;
-            if (dragging && activeBand >= 0) {
+            if (touchGate.dragging && activeBand >= 0) {
                 String lbl = DspEqController.BAND_LABELS[activeBand];
                 String freq = lbl.endsWith("k")
                         ? lbl.substring(0, lbl.length() - 1) + " kHz"
@@ -1683,7 +1982,7 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
             float pillW = badgeTextW + 16f;
             float pillL = w - 10f - pillW;
             badgeRect.set(pillL, BADGE_TOP, w - 10f, BADGE_BOTTOM);
-            boolean activeDrag = dragging && activeBand >= 0;
+            boolean activeDrag = touchGate.dragging && activeBand >= 0;
             badgeBgPaint.setColor(activeDrag ? accentSoftColor : fillBgColor);
             c.drawRoundRect(badgeRect, 10f, 10f, badgeBgPaint);
             statusText.setColor(activeDrag ? accentColor : (dspEnabled ? ink2Color : ink3Color));
@@ -1715,10 +2014,10 @@ final class SoundSettingsCard extends FrameLayout implements Theme.Themed {
             fillPath.close();
 
             c.drawPath(fillPath, fillPaint);
-            curvePaint.setColor(dspEnabled || dragging ? accentColor : dimAccentColor);
+            curvePaint.setColor(dspEnabled || touchGate.dragging ? accentColor : dimAccentColor);
             c.drawPath(curvePath, curvePaint);
 
-            knobPaint.setColor(dspEnabled || dragging ? accentColor : dimAccentColor);
+            knobPaint.setColor(dspEnabled || touchGate.dragging ? accentColor : dimAccentColor);
             for (int i = 0; i < N; i++) {
                 float cx = xs[i];
                 float cy = ys[i];

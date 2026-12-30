@@ -10,6 +10,7 @@ import android.graphics.SweepGradient;
 import android.text.TextPaint;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 
 import java.util.Locale;
@@ -288,6 +289,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         private final TextPaint value = Ui.text(Ui.MEDIUM, 17);
         private final String title;
         private final String subtitle;
+        private final BounceScrollView.TapGuard tapGuard;
         private boolean on;
         private float animT = 1f;
         private ValueAnimator anim;
@@ -301,6 +303,7 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
             super(c);
             this.title = title;
             this.subtitle = subtitle;
+            this.tapGuard = new BounceScrollView.TapGuard(ViewConfiguration.get(c).getScaledTouchSlop());
             value.setTextAlign(Paint.Align.RIGHT);
             Ui.press(this);
             setClickable(true);
@@ -309,6 +312,13 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
                 set(!on);
                 listener.onToggle(on);
             });
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            return tapGuard.onClickableTouch(e,
+                    isEnabled() && e.getX() >= 0f && e.getX() <= getWidth()
+                            && e.getY() >= 0f && e.getY() <= getHeight(),
+                    super::onTouchEvent);
         }
 
         void set(boolean next) {
@@ -418,12 +428,14 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         private final TextPaint label = Ui.text(Ui.MEDIUM, 18);
         private final TextPaint value = Ui.text(Ui.MEDIUM, 16);
         private final Listener listener;
+        private final BounceScrollView.TapGuard tapGuard;
         private int selected = HeadUnitSettings.LED_WHITE;
         private int hairline, ringColor, valueColor, accentColor;
 
         LedSwatchesRow(Context c, Listener listener) {
             super(c);
             this.listener = listener;
+            this.tapGuard = new BounceScrollView.TapGuard(ViewConfiguration.get(c).getScaledTouchSlop());
             value.setTextAlign(Paint.Align.RIGHT);
             cyclePaint.setStyle(Paint.Style.FILL);
             cyclePaint.setShader(new SweepGradient(0f, 0f, RAINBOW, null));
@@ -450,20 +462,31 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (!isEnabled()) return false;
-            int action = e.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                return e.getY() >= 34f;
-            }
-            if (action == MotionEvent.ACTION_UP) {
-                if (e.getY() >= 30f && e.getY() <= getHeight() + 8f) {
-                    int idx = nearestSwatch(e.getX());
-                    int colorId = SWATCH_IDS[idx];
-                    selected = colorId;
-                    invalidate();
-                    if (listener != null) listener.onSelect(colorId);
-                    performClick();
-                }
-                return true;
+            float x = e.getX(), y = e.getY();
+            boolean inSwatches = x >= 0f && x <= getWidth() && y >= 30f && y <= getHeight();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (y < 34f) {
+                        tapGuard.cancel();
+                        return false;
+                    }
+                    tapGuard.onDown(x, y);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    return tapGuard.onMove(x, y, inSwatches);
+                case MotionEvent.ACTION_UP:
+                    if (tapGuard.onUp(x, y, inSwatches)) {
+                        int idx = nearestSwatch(x);
+                        int colorId = SWATCH_IDS[idx];
+                        selected = colorId;
+                        invalidate();
+                        if (listener != null) listener.onSelect(colorId);
+                        performClick();
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    tapGuard.cancel();
+                    return true;
             }
             return super.onTouchEvent(e);
         }
@@ -664,12 +687,14 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
         private final Paint checkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path checkPath = new Path();
         private final Listener listener;
+        private final BounceScrollView.TapGuard tapGuard;
         private int mask = HeadUnitSettings.LED_CYCLE_DEFAULT_MASK;
         private int hairline, ringColor;
 
         LedPaletteChips(Context c, Listener listener) {
             super(c);
             this.listener = listener;
+            this.tapGuard = new BounceScrollView.TapGuard(ViewConfiguration.get(c).getScaledTouchSlop());
             checkPaint.setStyle(Paint.Style.STROKE);
             checkPaint.setStrokeWidth(2.2f);
             checkPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -694,21 +719,33 @@ final class HardwareSettingsCard extends FrameLayout implements Theme.Themed {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (!isEnabled()) return false;
-            int action = e.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) return true;
-            if (action == MotionEvent.ACTION_UP) {
-                float y = e.getY();
-                if (y >= -6f && y <= getHeight() + 6f) {
-                    int idx = nearestChip(e.getX());
-                    int nextMask = HeadUnitSettings.toggleColorInCycleMask(mask, COLOR_IDS[idx]);
-                    if (nextMask != mask) {
-                        mask = nextMask;
-                        invalidate();
-                        if (listener != null) listener.onMaskChanged(nextMask);
+            float x = e.getX(), y = e.getY();
+            boolean inChips = x >= 0f && x <= getWidth() && y >= 0f && y <= getHeight();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (!inChips) {
+                        tapGuard.cancel();
+                        return false;
                     }
-                    performClick();
-                }
-                return true;
+                    tapGuard.onDown(x, y);
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    return tapGuard.onMove(x, y, inChips);
+                case MotionEvent.ACTION_UP:
+                    if (tapGuard.onUp(x, y, inChips)) {
+                        int idx = nearestChip(x);
+                        int nextMask = HeadUnitSettings.toggleColorInCycleMask(mask, COLOR_IDS[idx]);
+                        if (nextMask != mask) {
+                            mask = nextMask;
+                            invalidate();
+                            if (listener != null) listener.onMaskChanged(nextMask);
+                        }
+                        performClick();
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    tapGuard.cancel();
+                    return true;
             }
             return super.onTouchEvent(e);
         }

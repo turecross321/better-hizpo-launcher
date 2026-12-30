@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_new_thread"
+        android:icon="@drawable/ic_add"
+        android:title="@string/action_new_thread"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/action_toggle_tts"
+        android:icon="@drawable/ic_volume_up"
+        android:title="@string/action_toggle_tts"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_open_t3"
+        android:icon="@drawable/ic_open_in_new"
+        android:title="@string/action_open_t3"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_rollback"
+        android:icon="@drawable/ic_history"
+        android:title="@string/action_rollback"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_settings"
+        android:icon="@drawable/ic_settings"
+        android:title="@string/action_settings"
+        app:showAsAction="never" />
+</menu>

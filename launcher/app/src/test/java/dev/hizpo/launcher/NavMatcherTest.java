@@ -1226,4 +1226,91 @@ public class NavMatcherTest {
             assertNotNull("wall must stay steady while stopped at jitter tick " + i + ": " + m.reason, w);
         }
     }
+
+    // ------------------------------------------------------------------ Turn classification, road names & side-road guards
+
+    @Test public void nameConfirmedSlightTurnMatchesNinetyDegreeTurnWhileUnnamedStillRefuses() {
+        RoadGraph g = crossing();
+        // Unnamed slight turn at 90 deg must still refuse (fail-closed)
+        assertNull(new NavMatcher().match(input(g, 0, 0, 0f,
+                turn(NavFeed.TURN_SLIGHT_TURN, NavFeed.SIDE_RIGHT, 100, "", 0))));
+        // Name-confirmed slight turn onto Right Road matches cleanly instead of missing the turn
+        NavMatcher m = new NavMatcher();
+        NavMatcher.GuidanceWall w = m.match(input(g, 0, 0, 0f,
+                turn(NavFeed.TURN_SLIGHT_TURN, NavFeed.SIDE_RIGHT, 100, "Right Road", 0)));
+        assertNotNull("name-confirmed slight turn at 90 deg should match: " + m.reason, w);
+        assertEquals("Right Road", w.exitEdge.name);
+    }
+
+    @Test public void streetAbbreviationsMultiNamesAndDiacriticsMatchWithoutWeakeningContradictions() {
+        RoadGraph g = graph(
+                street("Main Street", 0, -200, 0, 100),
+                street("Main Street", 0, 100, 0, 400),
+                street("Oak Road", 0, 100, 250, 100),
+                street("Lönnrotinkatu", 0, 100, -250, 100));
+
+        // Abbreviation: "Oak Rd" matches "Oak Road"
+        NavMatcher m1 = new NavMatcher();
+        assertNotNull("Oak Rd should match Oak Road: " + m1.reason,
+                m1.match(input(g, 0, 0, 0f, turn(NavFeed.TURN_TURN, NavFeed.SIDE_RIGHT, 100, "Oak Rd", 0))));
+
+        // Multi-name with slash: "E75 / Oak Road" matches "Oak Road"
+        NavMatcher m2 = new NavMatcher();
+        assertNotNull("E75 / Oak Road should match Oak Road: " + m2.reason,
+                m2.match(input(g, 0, 0, 0f, turn(NavFeed.TURN_TURN, NavFeed.SIDE_RIGHT, 100, "E75 / Oak Road", 0))));
+
+        // Diacritic folding: "Lonnrotinkatu" matches "Lönnrotinkatu"
+        NavMatcher m3 = new NavMatcher();
+        assertNotNull("Lonnrotinkatu should match Lönnrotinkatu: " + m3.reason,
+                m3.match(input(g, 0, 0, 0f, turn(NavFeed.TURN_TURN, NavFeed.SIDE_LEFT, 100, "Lonnrotinkatu", 0))));
+
+        // Contradictory name must still fail closed
+        assertNull(new NavMatcher().match(input(g, 0, 0, 0f,
+                turn(NavFeed.TURN_TURN, NavFeed.SIDE_RIGHT, 100, "E75 / Totally Different", 0))));
+
+        // Highway ref with space ("E 75") must match "E75"
+        assertEquals("e75", NavMatcher.normalize("E 75"));
+        assertEquals("e75", NavMatcher.normalize("E75"));
+    }
+
+    @Test public void publicServiceSideRoadsAreGuardedSafelyWithoutTouchingRoute() {
+        RoadGraph g = graph(
+                street("Main", 0, -200, 0, 60),
+                street("Main", 0, 60, 0, 300),
+                street("Main", 0, 300, 0, 500),
+                road("Alley", MvtDecoder.CLS_SERVICE, false, 0, 60, 80, 60),
+                road("ParkingAccess", MvtDecoder.CLS_SERVICE, false, 0, 60, -80, 60),
+                street("Cross", 0, 300, 250, 300));
+        NavMatcher m = new NavMatcher();
+        NavMatcher.Input in = input(g, 0, 0, 0f, turn(NavFeed.TURN_TURN, NavFeed.SIDE_RIGHT, 300, "Cross", 0));
+        List<float[]> b = m.blockers(in, null);
+        assertEquals("both public service side roads should be guarded", 2, b.size());
+        float[] main = {0, -200, 0, 500};
+        for (float[] k : b) {
+            for (int i = 0; i <= 10; i++) {
+                float t = i / 10f;
+                double d = distToLine(main, k[0] + t * (k[2] - k[0]), k[1] + t * (k[3] - k[1]));
+                assertTrue("service guard must stay >= 5.0 m clear of Main, was " + d, d >= 5.0);
+            }
+        }
+
+        // Shallow (< 40 deg) service frontage lane must NOT be guarded
+        RoadGraph gShallow = graph(
+                street("Main", 0, -200, 0, 60),
+                street("Main", 0, 60, 0, 300),
+                road("Frontage", MvtDecoder.CLS_SERVICE, false, 0, 60, 20, 140));
+        assertTrue("shallow service road must fail closed",
+                new NavMatcher().blockers(input(gShallow, 0, 0, 0f, turn(NavFeed.TURN_TURN, NavFeed.SIDE_RIGHT, 300, "Cross", 0)), null).isEmpty());
+    }
+
+    @Test public void navAliveHeartbeatKeepsBlockersAndRouteAliveAcrossQuantizationSteps() {
+        RoadGraph g = exits();
+        NavMatcher m = new NavMatcher();
+        NavMatcher.Input in = input(g, 0, 0, 0f, turn(NavFeed.TURN_TURN, NavFeed.SIDE_RIGHT, 300, "Cross", 0));
+        in.speedMps = 10f;
+        in.navMs = in.nowMs - 15_000L;      // distance value last changed 15 s ago (would be stale on navMs alone)
+        in.navAliveMs = in.nowMs - 500L;    // AA heartbeat arrived 0.5 s ago
+        assertFalse("live heartbeat keeps blockers active", m.blockers(in, null).isEmpty());
+        assertNotNull("live heartbeat keeps route highlight active", m.route(in, null));
+    }
 }

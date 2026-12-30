@@ -16,17 +16,47 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Buffered PCM AudioTrack sinks for AA Media (48 kHz stereo), Guidance (16 kHz mono),
  * and System (16 kHz mono) on dedicated writer threads, plus CARPLAY_NAVI_STATUS ducking over FM radio.
+ *
+ * Media audio uses a pre-allocated frame-aligned {@link PcmRingBuffer} (zero per-packet heap
+ * allocations on the hot path), adaptive prebuffer watermark, click-free fade-in on start/rebuffer,
+ * and idle-drain detection to prevent first-note stutter on pause/resume without 0x8002 stop.
  */
 public final class AudioSink {
     private static final String TAG = "206AaAudio";
-    private static final int MEDIA_PREBUF_BYTES = 28800; // ~150 ms at 48 kHz stereo 16-bit
-    private static final int MEDIA_REBUF_BYTES = 23040;  // ~120 ms at 48 kHz stereo 16-bit
-    private static final long MEDIA_PREBUF_TIMEOUT_MS = 200L;
+
+    static final int MEDIA_FRAME_BYTES = 4;                  // 48 kHz stereo 16-bit PCM
+    static final int MEDIA_BYTES_PER_MS = 192;               // 48000 * 4 / 1000
+    static final int MEDIA_RING_CAPACITY_BYTES = 196_608;    // ~1024 ms ring capacity (multiple of 4)
+    static final int MEDIA_CHUNK_BYTES = 4096;               // ~21.3 ms per AudioTrack write
+    static final int MEDIA_TRACK_MIN_BUF_BYTES = 131_072;    // ~682 ms AudioTrack FIFO
+    static final int AUX_TRACK_MIN_BUF_BYTES = 16_384;       // 512 ms at 16 kHz mono 16-bit
+
+    static final int MEDIA_INITIAL_PREBUF_BYTES = 42_240;    // 220 ms initial cushion
+    static final int MEDIA_MAX_REBUF_BYTES = 69_120;         // 360 ms adaptive ceiling
+    static final int MEDIA_REBUF_STEP_BYTES = 11_520;        // +60 ms per underrun event
+    static final int MEDIA_REBUF_DECAY_STEP_BYTES = 5_760;   // -30 ms after sustained clean playback
+    static final int MEDIA_LOW_CUSHION_BYTES = 11_520;       // 60 ms threshold for triggering rebuffer
+    static final int MEDIA_PREFILL_BURST_CAP = 81_920;       // ~426 ms max non-blocking prefill burst
+    static final int MEDIA_FADE_IN_FRAMES = 240;             // 5 ms smooth ramp at 48 kHz
+
+    static final long MEDIA_PREBUF_TIMEOUT_MS = 450L;        // allows 220-360 ms real-time arrival + jitter
+    static final long MEDIA_PREBUF_IDLE_FLUSH_MS = 120L;     // flush short clips that stop arriving
+    static final long MEDIA_IDLE_PAUSE_MS = 280L;            // silence before checking track drain
+    static final long MEDIA_DRAIN_TAIL_GUARD_MS = 100L;      // guard past estimated track drain end
+    static final long MEDIA_REBUF_MIN_PLAY_MS = 400L;
+    static final long MEDIA_REBUF_COOLDOWN_MS = 3_000L;
+    static final long MEDIA_CLEAN_DECAY_INTERVAL_MS = 45_000L;
+
+    static final int GUIDANCE_PREBUF_BYTES = 1_920;          // 60 ms at 16 kHz mono 16-bit
+    static final long GUIDANCE_PREBUF_TIMEOUT_MS = 85L;
+    private static final int SPECTRUM_COPY_BYTES = 1024;     // 256 stereo frames for computeBands
+
     private static final class PcmChunk {
         final int ch;
         final byte[] data;
@@ -47,18 +77,32 @@ public final class AudioSink {
     private final Context app;
     private final AudioManager am;
     private final FocusLossListener focusLossListener;
-    private final BlockingQueue<PcmChunk> mediaQueue = new LinkedBlockingQueue<>(256);
+
+    // Media ring buffer state (guarded by ringLock; never held during AudioTrack.write)
+    private final Object ringLock = new Object();
+    private final PcmRingBuffer mediaRing = new PcmRingBuffer(MEDIA_RING_CAPACITY_BYTES, MEDIA_FRAME_BYTES);
+    private long mediaGeneration;
+    private long mediaLastWriteMs;
+    private boolean mediaAbandonFocusPending;
+
+    // Aux channels (guidance / system)
     private final BlockingQueue<PcmChunk> auxQueue = new LinkedBlockingQueue<>(128);
+
     private final Object mediaLock = new Object();
     private final Object auxLock = new Object();
     private final Thread mediaThread;
     private final Thread auxThread;
     private final ExecutorService spectrumExec = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "206AaSpectrum");
+        Thread t = new Thread(() -> {
+            setThreadPriorityQuiet(Process.THREAD_PRIORITY_BACKGROUND);
+            r.run();
+        }, "206AaSpectrum");
         t.setDaemon(true);
         return t;
     });
     private final AtomicBoolean spectrumPending = new AtomicBoolean(false);
+    private final byte[] spectrumScratch = new byte[SPECTRUM_COPY_BYTES];
+    private final float[] spectrumBands = new float[8];
 
     private AudioTrack mediaTrack;
     private AudioTrack guidanceTrack;
@@ -67,18 +111,24 @@ public final class AudioSink {
     private AudioFocusRequest guidanceFocus;
     private volatile boolean hasMediaFocus;
     private boolean guidanceActive;
-    private final float[] spectrumBands = new float[8];
     private long lastSpectrumMs;
     private volatile boolean released;
 
-    // Media pre-buffering & underrun recovery state (guarded by mediaLock)
+    // Media playback & adaptive prebuffer state (used on mediaThread / guarded by mediaLock)
+    private long activeMediaGen;
     private boolean mediaPrebuffering = true;
-    private int mediaPrebufBytes;
-    private int mediaPrebufTargetBytes = MEDIA_PREBUF_BYTES;
+    private int mediaPrebufTargetBytes = MEDIA_INITIAL_PREBUF_BYTES;
     private long mediaPrebufStartMs;
+    private boolean mediaFocusRequestedForBurst;
     private long lastPlayStartMs;
+    private long estimatedDrainEndMs;
     private int lastUnderrunCount;
     private long lastRebufferMs;
+    private long lastCleanDecayMs;
+
+    // Aux guidance prebuffer state (used on auxThread / guarded by auxLock)
+    private int guidancePrebufBytes;
+    private long guidancePrebufStartMs;
 
     public AudioSink(Context context, FocusLossListener focusLossListener) {
         this.app = context.getApplicationContext();
@@ -92,13 +142,46 @@ public final class AudioSink {
 
     public void writePcm(int ch, byte[] data, int off, int len) {
         if (released || data == null || len <= 0) return;
-        byte[] copy = Arrays.copyOfRange(data, off, off + len);
-        BlockingQueue<PcmChunk> q = (ch == ServiceDiscovery.CH_AUDIO_MEDIA) ? mediaQueue : auxQueue;
-        PcmChunk chunk = new PcmChunk(ch, copy, false);
-        if (!q.offer(chunk)) {
-            q.poll();
-            q.offer(chunk);
+        if (ch == ServiceDiscovery.CH_AUDIO_MEDIA) {
+            synchronized (ringLock) {
+                if (released) return;
+                mediaRing.write(data, off, len);
+                mediaLastWriteMs = elapsedMs();
+                mediaAbandonFocusPending = false;
+                ringLock.notifyAll();
+            }
+            return;
         }
+        byte[] copy = Arrays.copyOfRange(data, off, off + len);
+        PcmChunk chunk = new PcmChunk(ch, copy, false);
+        if (!auxQueue.offer(chunk)) {
+            auxQueue.poll();
+            auxQueue.offer(chunk);
+        }
+    }
+
+    public void onChannelStart(int ch) {
+        if (released) return;
+        if (ch == ServiceDiscovery.CH_AUDIO_MEDIA) {
+            synchronized (ringLock) {
+                mediaAbandonFocusPending = false;
+            }
+        }
+    }
+
+    public void onChannelStop(int ch) {
+        if (released) return;
+        if (ch == ServiceDiscovery.CH_AUDIO_MEDIA) {
+            synchronized (ringLock) {
+                if (released) return;
+                mediaRing.clear();
+                mediaGeneration++;
+                mediaAbandonFocusPending = true;
+                ringLock.notifyAll();
+            }
+            return;
+        }
+        offerControlChunk(auxQueue, new PcmChunk(ch, null, true));
     }
 
     public void onAudioFocusRelease() {
@@ -115,9 +198,12 @@ public final class AudioSink {
 
     public void release() {
         released = true;
+        synchronized (ringLock) {
+            mediaRing.clear();
+            ringLock.notifyAll();
+        }
         mediaThread.interrupt();
         auxThread.interrupt();
-        mediaQueue.clear();
         auxQueue.clear();
         spectrumExec.shutdownNow();
         synchronized (mediaLock) {
@@ -134,6 +220,66 @@ public final class AudioSink {
         }
     }
 
+    static boolean shouldStartPlaybackFromPrebuf(int bufferedBytes, int targetBytes,
+                                                 long prebufStartMs, long lastWriteMs, long nowMs) {
+        if (bufferedBytes < MEDIA_FRAME_BYTES) return false;
+        if (bufferedBytes >= targetBytes) return true;
+        if (prebufStartMs > 0L && (nowMs - prebufStartMs) >= MEDIA_PREBUF_TIMEOUT_MS) return true;
+        return lastWriteMs > 0L && (nowMs - lastWriteMs) >= MEDIA_PREBUF_IDLE_FLUSH_MS;
+    }
+
+    static boolean shouldTriggerRebuffer(int remainingCushionBytes,
+                                         long lastPlayStartMs, long lastRebufferMs, long nowMs) {
+        return remainingCushionBytes < MEDIA_LOW_CUSHION_BYTES
+                && (nowMs - lastPlayStartMs) >= MEDIA_REBUF_MIN_PLAY_MS
+                && (nowMs - lastRebufferMs) >= MEDIA_REBUF_COOLDOWN_MS;
+    }
+
+    static int nextAdaptiveTargetBytes(int currentTargetBytes, boolean underrun) {
+        if (underrun) {
+            int base = Math.max(currentTargetBytes, MEDIA_INITIAL_PREBUF_BYTES);
+            return Math.min(MEDIA_MAX_REBUF_BYTES, base + MEDIA_REBUF_STEP_BYTES);
+        }
+        return Math.max(MEDIA_INITIAL_PREBUF_BYTES, currentTargetBytes - MEDIA_REBUF_DECAY_STEP_BYTES);
+    }
+
+    static boolean shouldIdlePauseMedia(int ringAvailableBytes, long lastWriteMs,
+                                        long estimatedDrainEndMs, long nowMs) {
+        return ringAvailableBytes == 0
+                && lastWriteMs > 0L
+                && (nowMs - lastWriteMs) >= MEDIA_IDLE_PAUSE_MS
+                && nowMs >= (estimatedDrainEndMs + MEDIA_DRAIN_TAIL_GUARD_MS);
+    }
+
+    static int computeTrackBufferBytes(int rateHz, int minBufBytes) {
+        if (rateHz >= 44100) {
+            int raw = Math.max(minBufBytes > 0 ? minBufBytes * 8 : 0, MEDIA_TRACK_MIN_BUF_BYTES);
+            return (raw / MEDIA_FRAME_BYTES) * MEDIA_FRAME_BYTES;
+        }
+        int raw = Math.max(minBufBytes > 0 ? minBufBytes * 4 : 0, AUX_TRACK_MIN_BUF_BYTES);
+        return (raw / 2) * 2;
+    }
+
+    /**
+     * Applies a short linear fade-in over {@code fadeFrames} stereo 16-bit LE PCM frames
+     * to eliminate step clicks/pops when playback starts or resumes after rebuffering.
+     */
+    static void applyFadeInStereo16(byte[] pcm, int off, int len, int fadeFrames) {
+        if (pcm == null || len < MEDIA_FRAME_BYTES || fadeFrames <= 1) return;
+        int frames = Math.min(len / MEDIA_FRAME_BYTES, fadeFrames);
+        for (int f = 0; f < frames; f++) {
+            int p = off + f * MEDIA_FRAME_BYTES;
+            int l = (short) ((pcm[p] & 0xff) | (pcm[p + 1] << 8));
+            int r = (short) ((pcm[p + 2] & 0xff) | (pcm[p + 3] << 8));
+            int sl = (l * f) / fadeFrames;
+            int sr = (r * f) / fadeFrames;
+            pcm[p] = (byte) (sl & 0xff);
+            pcm[p + 1] = (byte) ((sl >>> 8) & 0xff);
+            pcm[p + 2] = (byte) (sr & 0xff);
+            pcm[p + 3] = (byte) ((sr >>> 8) & 0xff);
+        }
+    }
+
     private static void setThreadPriorityQuiet(int priority) {
         try {
             Process.setThreadPriority(priority);
@@ -147,119 +293,310 @@ public final class AudioSink {
 
     private void drainMediaLoop() {
         setThreadPriorityQuiet(Process.THREAD_PRIORITY_URGENT_AUDIO);
+        final byte[] writeScratch = new byte[MEDIA_CHUNK_BYTES];
         while (!released) {
             try {
-                PcmChunk c = mediaQueue.take();
-                if (released) break;
-                synchronized (mediaLock) {
+                boolean doStop = false;
+                boolean abandonFocusOnStop = false;
+                boolean doPrefillStart = false;
+                boolean doIdlePause = false;
+                boolean requestFocusEarly = false;
+                int chunkLen = 0;
+
+                synchronized (ringLock) {
                     if (released) break;
-                    if (c.stop) {
-                        stopChannelLocked(c.ch);
+                    if (mediaGeneration != activeMediaGen) {
+                        activeMediaGen = mediaGeneration;
+                        abandonFocusOnStop = mediaAbandonFocusPending && mediaRing.available() == 0;
+                        mediaAbandonFocusPending = false;
+                        doStop = true;
+                    } else if (mediaPrebuffering) {
+                        int avail = mediaRing.availableFramesBytes();
+                        if (avail < MEDIA_FRAME_BYTES) {
+                            mediaPrebufStartMs = 0L;
+                            mediaFocusRequestedForBurst = false;
+                            ringLock.wait();
+                            continue;
+                        }
+                        long now = elapsedMs();
+                        if (mediaPrebufStartMs == 0L) {
+                            mediaPrebufStartMs = now;
+                        }
+                        if (!mediaFocusRequestedForBurst) {
+                            mediaFocusRequestedForBurst = true;
+                            requestFocusEarly = true;
+                        }
+                        if (shouldStartPlaybackFromPrebuf(avail, mediaPrebufTargetBytes,
+                                mediaPrebufStartMs, mediaLastWriteMs, now)) {
+                            doPrefillStart = true;
+                        } else if (!requestFocusEarly) {
+                            long toTimeout = Math.max(1L, MEDIA_PREBUF_TIMEOUT_MS - (now - mediaPrebufStartMs));
+                            long toIdle = Math.max(1L, MEDIA_PREBUF_IDLE_FLUSH_MS - (now - mediaLastWriteMs));
+                            ringLock.wait(Math.min(Math.min(toTimeout, toIdle), 40L));
+                            continue;
+                        }
                     } else {
-                        AudioTrack t = ensureTrack(c.ch);
-                        if (t != null) {
+                        chunkLen = mediaRing.readAligned(writeScratch, 0, writeScratch.length);
+                        if (chunkLen == 0) {
                             long now = elapsedMs();
-                            if (mediaPrebuffering) {
-                                if (mediaPrebufBytes == 0) {
-                                    requestMediaFocus();
-                                    mediaPrebufStartMs = now;
-                                }
-                                t.write(c.data, 0, c.data.length);
-                                mediaPrebufBytes += c.data.length;
-                                if (mediaPrebufBytes >= mediaPrebufTargetBytes
-                                        || (now - mediaPrebufStartMs >= MEDIA_PREBUF_TIMEOUT_MS)) {
-                                    t.play();
-                                    mediaPrebuffering = false;
-                                    lastPlayStartMs = now;
-                                    lastUnderrunCount = t.getUnderrunCount();
-                                }
+                            if (shouldIdlePauseMedia(0, mediaLastWriteMs, estimatedDrainEndMs, now)) {
+                                doIdlePause = true;
                             } else {
-                                if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                                    requestMediaFocus();
-                                    t.play();
-                                }
-                                t.write(c.data, 0, c.data.length);
-                                int ur = t.getUnderrunCount();
-                                if (ur > lastUnderrunCount) {
-                                    lastUnderrunCount = ur;
-                                    Log.w(TAG, "Media AudioTrack underrun count=" + ur + " queue=" + mediaQueue.size());
-                                    if (now - lastPlayStartMs > 1000L
-                                            && now - lastRebufferMs > 5000L
-                                            && mediaQueue.isEmpty()) {
-                                        try { t.pause(); } catch (IllegalStateException ignored) { }
-                                        mediaPrebuffering = true;
-                                        mediaPrebufBytes = 0;
-                                        mediaPrebufTargetBytes = MEDIA_REBUF_BYTES;
-                                        mediaPrebufStartMs = 0L;
-                                        lastRebufferMs = now;
-                                    }
-                                }
-                            }
-                            if (focusLossListener != null) {
-                                if (now - lastSpectrumMs >= 33L && spectrumPending.compareAndSet(false, true)) {
-                                    lastSpectrumMs = now;
-                                    final byte[] pcm = c.data;
-                                    try {
-                                        spectrumExec.execute(() -> {
-                                            try {
-                                                if (!released) {
-                                                    computeBands(pcm, spectrumBands);
-                                                    focusLossListener.onAudioSpectrum(spectrumBands);
-                                                }
-                                            } finally {
-                                                spectrumPending.set(false);
-                                            }
-                                        });
-                                    } catch (Exception e) {
-                                        spectrumPending.set(false);
-                                    }
-                                }
+                                long toIdle = Math.max(5L, MEDIA_IDLE_PAUSE_MS - (now - mediaLastWriteMs));
+                                long toDrain = Math.max(5L, (estimatedDrainEndMs + MEDIA_DRAIN_TAIL_GUARD_MS) - now);
+                                ringLock.wait(Math.min(Math.max(toIdle, toDrain), 80L));
+                                continue;
                             }
                         }
                     }
                 }
+
+                if (released) break;
+
+                if (requestFocusEarly) {
+                    synchronized (mediaLock) {
+                        if (!released) requestMediaFocus();
+                    }
+                    if (!doPrefillStart) continue;
+                }
+
+                if (doStop) {
+                    synchronized (mediaLock) {
+                        if (released) break;
+                        stopMediaTrackLocked(abandonFocusOnStop);
+                    }
+                    continue;
+                }
+
+                if (doIdlePause) {
+                    synchronized (mediaLock) {
+                        if (released) break;
+                        // Stream paused/ended without 0x8002: pause+flush AudioTrack cleanly while
+                        // keeping audio focus so the next note resumes with a full prebuffer.
+                        stopMediaTrackLocked(false);
+                    }
+                    continue;
+                }
+
+                if (doPrefillStart) {
+                    prefillAndStartMedia(writeScratch);
+                    continue;
+                }
+
+                if (chunkLen > 0) {
+                    writeMediaPlayingChunk(writeScratch, chunkLen);
+                }
             } catch (InterruptedException e) {
-                break;
+                if (released) break;
             }
         }
+    }
+
+    private void prefillAndStartMedia(byte[] writeScratch) {
+        synchronized (mediaLock) {
+            if (released) return;
+            AudioTrack t = ensureTrack(ServiceDiscovery.CH_AUDIO_MEDIA);
+            if (t == null) return;
+            if (t.getPlayState() != AudioTrack.PLAYSTATE_STOPPED) {
+                try { t.pause(); t.flush(); } catch (IllegalStateException ignored) { }
+            }
+            requestMediaFocus();
+
+            int prefilled = 0;
+            int lastChunkLen = 0;
+            boolean firstChunk = true;
+            boolean abortedByStop = false;
+            while (!released && prefilled < MEDIA_PREFILL_BURST_CAP) {
+                int n;
+                synchronized (ringLock) {
+                    if (mediaGeneration != activeMediaGen) {
+                        abortedByStop = true;
+                        break;
+                    }
+                    int want = Math.min(writeScratch.length, MEDIA_PREFILL_BURST_CAP - prefilled);
+                    n = mediaRing.readAligned(writeScratch, 0, want);
+                }
+                if (n <= 0) break;
+                if (firstChunk) {
+                    applyFadeInStereo16(writeScratch, 0, n, MEDIA_FADE_IN_FRAMES);
+                    firstChunk = false;
+                }
+                int written = t.write(writeScratch, 0, n);
+                if (written <= 0) break;
+                prefilled += written;
+                lastChunkLen = n;
+            }
+
+            if (abortedByStop || released || prefilled <= 0) {
+                try { t.pause(); t.flush(); } catch (IllegalStateException ignored) { }
+                mediaPrebufStartMs = 0L;
+                mediaFocusRequestedForBurst = false;
+                return;
+            }
+
+            t.play();
+            long playNow = elapsedMs();
+            mediaPrebuffering = false;
+            mediaPrebufStartMs = 0L;
+            mediaFocusRequestedForBurst = false;
+            lastPlayStartMs = playNow;
+            lastUnderrunCount = t.getUnderrunCount();
+            if (lastCleanDecayMs == 0L) lastCleanDecayMs = playNow;
+            estimatedDrainEndMs = playNow + (prefilled / MEDIA_BYTES_PER_MS);
+            maybeDispatchSpectrum(writeScratch, lastChunkLen, playNow);
+        }
+    }
+
+    private void writeMediaPlayingChunk(byte[] writeScratch, int chunkLen) {
+        synchronized (mediaLock) {
+            if (released) return;
+            AudioTrack t = ensureTrack(ServiceDiscovery.CH_AUDIO_MEDIA);
+            if (t == null) return;
+            if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                requestMediaFocus();
+                t.play();
+            }
+            int written = t.write(writeScratch, 0, chunkLen);
+            long now = elapsedMs();
+            if (written > 0) {
+                estimatedDrainEndMs = Math.max(now, estimatedDrainEndMs) + (written / MEDIA_BYTES_PER_MS);
+            }
+            int ur = t.getUnderrunCount();
+            if (ur > lastUnderrunCount) {
+                lastUnderrunCount = ur;
+                int ringBytes;
+                synchronized (ringLock) {
+                    ringBytes = mediaRing.available();
+                }
+                int cushionBytes = ringBytes + Math.max(0, written);
+                Log.w(TAG, "Media AudioTrack underrun count=" + ur
+                        + " ringBytes=" + ringBytes
+                        + " targetMs=" + (mediaPrebufTargetBytes / MEDIA_BYTES_PER_MS));
+                if (shouldTriggerRebuffer(cushionBytes, lastPlayStartMs, lastRebufferMs, now)) {
+                    try { t.pause(); t.flush(); } catch (IllegalStateException ignored) { }
+                    mediaPrebufTargetBytes = nextAdaptiveTargetBytes(mediaPrebufTargetBytes, true);
+                    mediaPrebuffering = true;
+                    mediaPrebufStartMs = 0L;
+                    mediaFocusRequestedForBurst = false;
+                    estimatedDrainEndMs = 0L;
+                    lastRebufferMs = now;
+                    lastCleanDecayMs = now;
+                    Log.i(TAG, "Adaptive media rebuffer armed targetMs="
+                            + (mediaPrebufTargetBytes / MEDIA_BYTES_PER_MS));
+                }
+            } else if (mediaPrebufTargetBytes > MEDIA_INITIAL_PREBUF_BYTES
+                    && (now - lastCleanDecayMs) >= MEDIA_CLEAN_DECAY_INTERVAL_MS) {
+                lastCleanDecayMs = now;
+                mediaPrebufTargetBytes = nextAdaptiveTargetBytes(mediaPrebufTargetBytes, false);
+            }
+            maybeDispatchSpectrum(writeScratch, chunkLen, now);
+        }
+    }
+
+    private void maybeDispatchSpectrum(byte[] pcm, int len, long now) {
+        if (focusLossListener == null || len < MEDIA_FRAME_BYTES) return;
+        if (now - lastSpectrumMs >= 33L && spectrumPending.compareAndSet(false, true)) {
+            lastSpectrumMs = now;
+            final int copyLen = Math.min(len, SPECTRUM_COPY_BYTES);
+            System.arraycopy(pcm, 0, spectrumScratch, 0, copyLen);
+            try {
+                spectrumExec.execute(() -> {
+                    try {
+                        if (!released) {
+                            computeBands(spectrumScratch, copyLen, spectrumBands);
+                            focusLossListener.onAudioSpectrum(spectrumBands);
+                        }
+                    } finally {
+                        spectrumPending.set(false);
+                    }
+                });
+            } catch (Exception e) {
+                spectrumPending.set(false);
+            }
+        }
+    }
+
+    private void stopMediaTrackLocked(boolean abandonFocus) {
+        if (mediaTrack != null) {
+            try { mediaTrack.pause(); mediaTrack.flush(); } catch (IllegalStateException ignored) { }
+            if (abandonFocus) {
+                abandonMediaFocus();
+            }
+        } else if (abandonFocus) {
+            abandonMediaFocus();
+        }
+        mediaPrebuffering = true;
+        mediaPrebufStartMs = 0L;
+        mediaFocusRequestedForBurst = false;
+        estimatedDrainEndMs = 0L;
     }
 
     private void drainAuxLoop() {
         setThreadPriorityQuiet(Process.THREAD_PRIORITY_AUDIO);
         while (!released) {
             try {
-                PcmChunk c = auxQueue.take();
+                boolean guidanceWaiting = guidancePrebufBytes > 0 && guidancePrebufStartMs > 0L;
+                PcmChunk c = guidanceWaiting
+                        ? auxQueue.poll(30L, TimeUnit.MILLISECONDS)
+                        : auxQueue.take();
                 if (released) break;
                 synchronized (auxLock) {
                     if (released) break;
+                    if (c == null) {
+                        if (guidancePrebufBytes > 0 && guidanceTrack != null
+                                && (elapsedMs() - guidancePrebufStartMs >= GUIDANCE_PREBUF_TIMEOUT_MS)) {
+                            setGuidanceActive(true);
+                            guidanceTrack.play();
+                            guidancePrebufBytes = 0;
+                            guidancePrebufStartMs = 0L;
+                        }
+                        continue;
+                    }
                     if (c.stop) {
-                        stopChannelLocked(c.ch);
+                        stopAuxChannelLocked(c.ch);
                     } else {
                         AudioTrack t = ensureTrack(c.ch);
                         if (t != null) {
-                            t.write(c.data, 0, c.data.length);
-                            if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
-                                if (c.ch == ServiceDiscovery.CH_AUDIO_GUIDANCE) setGuidanceActive(true);
-                                t.play();
+                            if (c.ch == ServiceDiscovery.CH_AUDIO_GUIDANCE
+                                    && t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                                long now = elapsedMs();
+                                if (guidancePrebufBytes == 0) {
+                                    guidancePrebufStartMs = now;
+                                    setGuidanceActive(true);
+                                }
+                                t.write(c.data, 0, c.data.length);
+                                guidancePrebufBytes += c.data.length;
+                                if (guidancePrebufBytes >= GUIDANCE_PREBUF_BYTES
+                                        || (now - guidancePrebufStartMs >= GUIDANCE_PREBUF_TIMEOUT_MS)) {
+                                    t.play();
+                                    guidancePrebufBytes = 0;
+                                    guidancePrebufStartMs = 0L;
+                                }
+                            } else {
+                                t.write(c.data, 0, c.data.length);
+                                if (t.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                                    if (c.ch == ServiceDiscovery.CH_AUDIO_GUIDANCE) setGuidanceActive(true);
+                                    t.play();
+                                }
                             }
                         }
                     }
                 }
             } catch (InterruptedException e) {
-                break;
+                if (released) break;
             }
         }
     }
 
-    private static void computeBands(byte[] pcm, float[] out) {
+    private static void computeBands(byte[] pcm, int len, float[] out) {
         Arrays.fill(out, 0f);
-        int frames = pcm.length / 4; // stereo 16-bit
+        int frames = len / MEDIA_FRAME_BYTES; // stereo 16-bit
         if (frames <= 8) return;
         int stride = Math.max(1, frames / 64);
         int prev = 0, prev2 = 0, count = 0;
         double eLow = 0, eMid = 0, eHigh = 0;
         for (int f = 0; f < frames; f += stride) {
-            int off = f * 4;
+            int off = f * MEDIA_FRAME_BYTES;
             int l = (short) ((pcm[off] & 0xff) | (pcm[off + 1] << 8));
             int r = (short) ((pcm[off + 2] & 0xff) | (pcm[off + 3] << 8));
             int m = (l + r) >> 1;
@@ -287,18 +624,13 @@ public final class AudioSink {
         out[7] = high * 0.65f;
     }
 
-    private void stopChannelLocked(int ch) {
-        if (ch == ServiceDiscovery.CH_AUDIO_MEDIA) {
-            if (mediaTrack != null) {
-                try { mediaTrack.pause(); mediaTrack.flush(); } catch (IllegalStateException ignored) { }
-                abandonMediaFocus();
+    private void stopAuxChannelLocked(int ch) {
+        if (ch == ServiceDiscovery.CH_AUDIO_GUIDANCE) {
+            guidancePrebufBytes = 0;
+            guidancePrebufStartMs = 0L;
+            if (guidanceTrack != null) {
+                try { guidanceTrack.pause(); guidanceTrack.flush(); } catch (IllegalStateException ignored) { }
             }
-            mediaPrebuffering = true;
-            mediaPrebufBytes = 0;
-            mediaPrebufTargetBytes = MEDIA_PREBUF_BYTES;
-            mediaPrebufStartMs = 0L;
-        } else if (ch == ServiceDiscovery.CH_AUDIO_GUIDANCE && guidanceTrack != null) {
-            try { guidanceTrack.pause(); guidanceTrack.flush(); } catch (IllegalStateException ignored) { }
             setGuidanceActive(false);
         } else if (ch == ServiceDiscovery.CH_AUDIO_SYSTEM && systemTrack != null) {
             try { systemTrack.pause(); systemTrack.flush(); } catch (IllegalStateException ignored) { }
@@ -342,15 +674,9 @@ public final class AudioSink {
                         .setChannelMask(channelMask)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .build())
-                .setBufferSizeInBytes(rateHz >= 44100 ? Math.max(minBuf * 8, 96000) : Math.max(minBuf * 4, 16384))
+                .setBufferSizeInBytes(computeTrackBufferBytes(rateHz, minBuf))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build();
-    }
-
-    public void onChannelStop(int ch) {
-        if (released) return;
-        BlockingQueue<PcmChunk> q = (ch == ServiceDiscovery.CH_AUDIO_MEDIA) ? mediaQueue : auxQueue;
-        offerControlChunk(q, new PcmChunk(ch, null, true));
     }
 
     private void requestMediaFocus() {

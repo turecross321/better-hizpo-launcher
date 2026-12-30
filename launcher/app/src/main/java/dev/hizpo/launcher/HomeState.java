@@ -117,6 +117,7 @@ final class HomeState {
     String plate = DEFAULT_PLATE;
     int rideFront = DEFAULT_RIDE, rideRear = DEFAULT_RIDE;
     boolean stuntHazards = true;
+    CarAccessories.State accessories = CarAccessories.State.DEFAULT;
     boolean autoConnect = true;
     /** Whether Android Auto projection is brought up when a phone connects (off: connects in background). */
     boolean autoOpen = true;
@@ -137,6 +138,7 @@ final class HomeState {
         rideFront = clampRide(prefs.getInt("rideFront", DEFAULT_RIDE));
         rideRear = clampRide(prefs.getInt("rideRear", DEFAULT_RIDE));
         stuntHazards = prefs.getBoolean("stuntHazards", true);
+        accessories = CarAccessories.load(prefs);
         autoConnect = prefs.getBoolean("autoConnect", true);
         autoOpen = prefs.getBoolean("autoOpen", true);
         aaDensity = clampDensity(prefs.getInt("aaDensity", 220));
@@ -283,6 +285,14 @@ final class HomeState {
         if (on == stuntHazards) return 0;
         stuntHazards = on;
         prefs.edit().putBoolean("stuntHazards", on).apply();
+        return PREFS;
+    }
+
+    int setAccessories(CarAccessories.State next) {
+        CarAccessories.State clean = next != null ? next : CarAccessories.State.DEFAULT;
+        if (clean.equals(accessories)) return 0;
+        accessories = clean;
+        CarAccessories.save(prefs, clean);
         return PREFS;
     }
 

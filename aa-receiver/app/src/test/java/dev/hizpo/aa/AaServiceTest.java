@@ -47,4 +47,17 @@ public class AaServiceTest {
             service.onDestroy();
         }
     }
+
+    @Test
+    public void parseIllStateValueMatchesHeadlightOnValuesOnly() {
+        assertFalse(AaService.readIllStateExtra(null));
+        assertTrue(AaService.parseIllStateValue("1"));
+        assertTrue(AaService.parseIllStateValue(1));
+        assertTrue(AaService.parseIllStateValue(Boolean.TRUE));
+        assertFalse(AaService.parseIllStateValue("0"));
+        assertFalse(AaService.parseIllStateValue(0));
+        assertFalse(AaService.parseIllStateValue(Boolean.FALSE));
+        assertFalse(AaService.parseIllStateValue(""));
+        assertFalse(AaService.parseIllStateValue(null));
+    }
 }

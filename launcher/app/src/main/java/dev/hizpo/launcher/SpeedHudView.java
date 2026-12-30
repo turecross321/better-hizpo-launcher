@@ -300,8 +300,26 @@ final class SpeedHudView extends View implements Theme.Themed {
     @Override public void applyTheme(Theme t) {
         theme = t;
         unitPaint.setColor(t.ink2);
-        startTierTransition();
-        ensureTicker();
+        int dstFill = targetPodFill(t, tier);
+        int dstBorder = targetPodBorder(t, tier);
+        int dstSpeed = targetSpeedColor(t, tier);
+        float dstW = targetBorderWidth(tier);
+        if (tierBlend >= 1f) {
+            fromPodFill = toPodFill = curPodFill = dstFill;
+            fromPodBorder = toPodBorder = curPodBorder = dstBorder;
+            fromSpeedColor = toSpeedColor = curSpeedColor = dstSpeed;
+            fromBorderW = toBorderW = curBorderW = dstW;
+        } else {
+            toPodFill = dstFill;
+            toPodBorder = dstBorder;
+            toSpeedColor = dstSpeed;
+            toBorderW = dstW;
+            float te = easeOutCubic(tierBlend);
+            curPodFill = Theme.lerpColor(fromPodFill, toPodFill, te);
+            curPodBorder = Theme.lerpColor(fromPodBorder, toPodBorder, te);
+            curSpeedColor = Theme.lerpColor(fromSpeedColor, toSpeedColor, te);
+            curBorderW = fromBorderW + (toBorderW - fromBorderW) * te;
+        }
         invalidate();
     }
 
@@ -500,8 +518,8 @@ final class SpeedHudView extends View implements Theme.Themed {
     }
 
     private static int targetPodFill(Theme t, int tier) {
-        if (tier == TIER_AMBER) return Theme.over(Theme.alpha(t.amber, t.night ? 0.14f : 0.10f), t.surface);
-        if (tier == TIER_RED) return Theme.over(Theme.alpha(t.red, t.night ? 0.22f : 0.14f), t.surface);
+        if (tier == TIER_AMBER) return Theme.over(Theme.alpha(t.amber, Theme.lerp(0.10f, 0.14f, t.nightAmount)), t.surface);
+        if (tier == TIER_RED) return Theme.over(Theme.alpha(t.red, Theme.lerp(0.14f, 0.22f, t.nightAmount)), t.surface);
         return t.surface;
     }
 
@@ -512,8 +530,8 @@ final class SpeedHudView extends View implements Theme.Themed {
     }
 
     private static int targetSpeedColor(Theme t, int tier) {
-        if (tier == TIER_AMBER) return t.night ? t.amber : DAY_SPEED_AMBER;
-        if (tier == TIER_RED) return t.night ? t.red : DAY_SPEED_RED;
+        if (tier == TIER_AMBER) return t.amberInk;
+        if (tier == TIER_RED) return t.redInk;
         return t.ink;
     }
 
@@ -670,19 +688,26 @@ final class SpeedHudView extends View implements Theme.Themed {
 
         if (theme.shadowAlpha > 0) {
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(theme.shadowAlpha << 24);
-            for (int i = theme.shadowReach; i >= 1; i--) {
-                tmpRect.set(
-                        podRect.left - i + 0.5f,
-                        podRect.top - i + theme.shadowDy + 0.5f,
-                        podRect.right + i - 0.5f,
-                        podRect.bottom + i + theme.shadowDy - 0.5f);
-                c.drawRoundRect(tmpRect, POD_R + i, POD_R + i, paint);
-            }
+            float n = theme.nightAmount;
+            float outerOff = 2f + 3f * n;
+            float innerOff = 1f + n;
+            float sdy = 1f + n;
+            int outerA = Math.min(255, Math.round(5f + 27f * n));
+            int innerA = Math.min(255, Math.round(5f + 47f * n));
+            paint.setColor(outerA << 24);
+            tmpRect.set(podRect.left - outerOff + 0.5f, podRect.top - outerOff + sdy + 0.5f,
+                    podRect.right + outerOff - 0.5f, podRect.bottom + outerOff + sdy - 0.5f);
+            c.drawRoundRect(tmpRect, POD_R + outerOff, POD_R + outerOff, paint);
+            paint.setColor(innerA << 24);
+            tmpRect.set(podRect.left - innerOff + 0.5f, podRect.top - innerOff + sdy + 0.5f,
+                    podRect.right + innerOff - 0.5f, podRect.bottom + innerOff + sdy - 0.5f);
+            c.drawRoundRect(tmpRect, POD_R + innerOff, POD_R + innerOff, paint);
         }
 
         if (tier == TIER_RED && redPulseIntensity > 0.005f) {
-            float haloAlpha = (theme.night ? (0.08f + 0.14f * wave) : (0.04f + 0.10f * wave)) * redPulseIntensity;
+            float haloBase = Theme.lerp(0.04f, 0.08f, theme.nightAmount);
+            float haloAmp = Theme.lerp(0.10f, 0.14f, theme.nightAmount);
+            float haloAlpha = (haloBase + haloAmp * wave) * redPulseIntensity;
             int ha = Math.round(255f * haloAlpha);
             if (ha > 0) {
                 paint.setStyle(Paint.Style.STROKE);
@@ -806,11 +831,11 @@ final class SpeedHudView extends View implements Theme.Themed {
                 }
 
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.night ? NIGHT_SIGN_RED : DAY_SIGN_RED);
+                paint.setColor(Theme.lerpColor(DAY_SIGN_RED, NIGHT_SIGN_RED, theme.nightAmount));
                 paint.setAlpha(signAlpha255);
                 c.drawCircle(signDrawCx, SIGN_CY, SIGN_OUTER_R, paint);
 
-                int rimColor = theme.night ? NIGHT_SIGN_RIM : DAY_SIGN_RIM;
+                int rimColor = Theme.lerpColor(DAY_SIGN_RIM, NIGHT_SIGN_RIM, theme.nightAmount);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(1.0f);
                 paint.setColor(rimColor);
@@ -818,7 +843,7 @@ final class SpeedHudView extends View implements Theme.Themed {
                 c.drawCircle(signDrawCx, SIGN_CY, SIGN_OUTER_R - 0.5f, paint);
 
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(theme.night ? NIGHT_SIGN_DISC : DAY_SIGN_DISC);
+                paint.setColor(Theme.lerpColor(DAY_SIGN_DISC, NIGHT_SIGN_DISC, theme.nightAmount));
                 paint.setAlpha(signAlpha255);
                 c.drawCircle(signDrawCx, SIGN_CY, SIGN_INNER_R, paint);
 
