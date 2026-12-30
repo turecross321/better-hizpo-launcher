@@ -60,7 +60,8 @@ public class PhoneTelemetryTest {
         assertNotNull(caps);
         List<String> expectedCaps = Arrays.asList(
                 "ai_bridge", "adb_tunnel", "time_sync",
-                "phone_telemetry", "weather_proxy", "internet_proxy");
+                "phone_telemetry", "weather_proxy", "internet_proxy",
+                "fuel_prices", "road_hazards", "send_to_car");
         assertEquals(expectedCaps.size(), caps.size());
         for (int i = 0; i < expectedCaps.size(); i++) {
             assertEquals(expectedCaps.get(i), caps.get(i).getAsString());

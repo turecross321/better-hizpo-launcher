@@ -19,6 +19,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -115,6 +116,25 @@ final class CarBridgeClient {
             this.weatherCode = weatherCode;
             this.condition = condition;
             this.isDay = isDay;
+            this.cached = cached;
+        }
+    }
+
+    static final class FuelPriceSnapshot {
+        final double pricePerLiter;
+        final String currency;
+        final String countryCode;
+        final String fuelType;
+        final String source;
+        final boolean cached;
+
+        FuelPriceSnapshot(double pricePerLiter, String currency, String countryCode,
+                String fuelType, String source, boolean cached) {
+            this.pricePerLiter = pricePerLiter;
+            this.currency = currency != null ? currency : "";
+            this.countryCode = countryCode != null ? countryCode : "";
+            this.fuelType = fuelType != null ? fuelType : "";
+            this.source = source != null ? source : "";
             this.cached = cached;
         }
     }
@@ -236,15 +256,59 @@ final class CarBridgeClient {
                 String url = String.format(java.util.Locale.US,
                         "%s/local/weather?lat=%.4f&lon=%.4f", base, lat, lon);
                 JsonObject j = httpJson("GET", url, null, 8000);
+                if (j == null || !j.has("weatherCode")) {
+                    postError(cb, "Invalid weather payload");
+                    return;
+                }
                 postOk(cb, new WeatherSnapshot(
-                        j.get("temperatureC").getAsDouble(),
-                        j.get("feelsLikeC").getAsDouble(),
-                        j.get("windKmh").getAsDouble(),
-                        j.get("humidityPct").getAsInt(),
+                        j.has("temperatureC") && !j.get("temperatureC").isJsonNull() ? j.get("temperatureC").getAsDouble() : Double.NaN,
+                        j.has("feelsLikeC") && !j.get("feelsLikeC").isJsonNull() ? j.get("feelsLikeC").getAsDouble() : Double.NaN,
+                        j.has("windKmh") && !j.get("windKmh").isJsonNull() ? j.get("windKmh").getAsDouble() : 0.0,
+                        j.has("humidityPct") && !j.get("humidityPct").isJsonNull() ? j.get("humidityPct").getAsInt() : 0,
                         j.get("weatherCode").getAsInt(),
-                        j.get("condition").getAsString(),
-                        j.get("isDay").getAsBoolean(),
-                        j.has("cached") && j.get("cached").getAsBoolean()));
+                        j.has("condition") && !j.get("condition").isJsonNull() ? j.get("condition").getAsString() : "",
+                        !j.has("isDay") || j.get("isDay").isJsonNull() || j.get("isDay").getAsBoolean(),
+                        j.has("cached") && !j.get("cached").isJsonNull() && j.get("cached").getAsBoolean()));
+            } catch (Exception e) {
+                postError(cb, e.getMessage());
+            }
+        });
+    }
+
+    /** Optional hook: fetches regional live fuel price via Hizpo Bridge over phone cellular. */
+    void fetchFuelPrice(double lat, double lon, String fuelType, Callback<FuelPriceSnapshot> cb) {
+        io.execute(() -> {
+            try {
+                String base = ensureEndpoint();
+                if (base == null || !"/local/status".equals(activeHealthPath)) {
+                    postError(cb, "Hizpo Bridge companion unavailable");
+                    return;
+                }
+                String cleanType = FuelPrefs.normalizeFuelType(fuelType);
+                String encodedType = URLEncoder.encode(cleanType, "UTF-8");
+                String url = String.format(java.util.Locale.US,
+                        "%s/local/fuel?lat=%.4f&lon=%.4f&fuelType=%s", base, lat, lon, encodedType);
+                JsonObject j = httpJson("GET", url, null, 8000);
+                if (j == null || !j.has("pricePerLiter") || j.get("pricePerLiter").isJsonNull()) {
+                    postError(cb, "No fuel price available");
+                    return;
+                }
+                double price = j.get("pricePerLiter").getAsDouble();
+                if (Double.isNaN(price) || Double.isInfinite(price) || price <= 0.0) {
+                    postError(cb, "Invalid fuel price");
+                    return;
+                }
+                String currency = j.has("currency") && !j.get("currency").isJsonNull()
+                        ? j.get("currency").getAsString() : "";
+                String countryCode = j.has("countryCode") && !j.get("countryCode").isJsonNull()
+                        ? j.get("countryCode").getAsString() : "";
+                String respFuelType = j.has("fuelType") && !j.get("fuelType").isJsonNull()
+                        ? j.get("fuelType").getAsString() : cleanType;
+                String source = j.has("source") && !j.get("source").isJsonNull()
+                        ? j.get("source").getAsString() : "";
+                boolean cached = j.has("cached") && !j.get("cached").isJsonNull()
+                        && j.get("cached").getAsBoolean();
+                postOk(cb, new FuelPriceSnapshot(price, currency, countryCode, respFuelType, source, cached));
             } catch (Exception e) {
                 postError(cb, e.getMessage());
             }

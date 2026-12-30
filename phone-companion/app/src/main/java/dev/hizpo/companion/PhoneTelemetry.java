@@ -39,8 +39,12 @@ public final class PhoneTelemetry {
             "time_sync",
             "phone_telemetry",
             "weather_proxy",
-            "internet_proxy"
+            "internet_proxy",
+            "fuel_prices",
+            "road_hazards",
+            "send_to_car"
     ));
+    public static final List<String> CAPABILITIES = DEFAULT_CAPABILITIES;
 
     public static final class Snapshot {
         public final long epochMs;

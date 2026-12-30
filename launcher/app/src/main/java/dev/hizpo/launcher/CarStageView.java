@@ -1263,6 +1263,8 @@ final class CarStageView implements Choreographer.FrameCallback {
         musicAudio = new MusicVisualizerAudio(context);
         musicLayer = new MusicVisualizerLayer(engine, scene, fast.fxUnlit());
         musicLayer.setRadioMode(vizRadioMode);
+        weatherLayer = new WeatherStageLayer(engine, scene, fast.fxUnlit());
+        if (pendingWeather != null) weatherLayer.setWeather(pendingWeather);
         if (pendingRoads != null) mapLayer.setRoads(pendingRoads);
         if (pendingWallSet) mapLayer.setWall(pendingWall);
         if (pendingBlockersSet) mapLayer.setBlockers(pendingBlockers);
@@ -1275,6 +1277,8 @@ final class CarStageView implements Choreographer.FrameCallback {
     private MusicVisualizerAudio musicAudio;
     private final MusicVisualizerAudio.Snapshot musicSnapshot = new MusicVisualizerAudio.Snapshot();
     private MusicVisualizerLayer musicLayer;
+    private WeatherStageLayer weatherLayer;
+    private WeatherState pendingWeather = WeatherState.INACTIVE;
     private volatile boolean musicPlaying;
     private volatile int musicTrackSeed;
     private volatile int musicAccentColor;
@@ -1293,6 +1297,20 @@ final class CarStageView implements Choreographer.FrameCallback {
 
     void setAaSpectrum(float[] bands) {
         if (musicAudio != null) musicAudio.setExternalSpectrum(bands);
+    }
+
+    /** Updates current weather conditions for the 3D parked-stage weather effects layer. */
+    void setWeather(WeatherState state) {
+        final WeatherState clean = state != null ? state : WeatherState.INACTIVE;
+        onGl(() -> {
+            pendingWeather = clean;
+            if (weatherLayer != null) {
+                weatherLayer.setWeather(clean);
+                if (weatherLayer.isActive() || weatherLayer.needsAnimation()) wake();
+            } else if (clean.hasStageEffect()) {
+                wake();
+            }
+        });
     }
 
     /** Enables or disables warm harmonic RF Radio Mode on the 3D music visualizer. */
@@ -2614,7 +2632,8 @@ final class CarStageView implements Choreographer.FrameCallback {
             }
         }
         if (dirtyWhileSuspended || !firstCarFrameRendered || !warmedUp || !surfaceRendered
-                || nightTransition.active || move != null || driving || spin != 0f) {
+                || nightTransition.active || move != null || driving || spin != 0f
+                || (weatherLayer != null && weatherLayer.isActive())) {
             dirtyWhileSuspended = false;
             wakeOnGl();
         }
@@ -2664,6 +2683,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         if (mapLayer != null) { mapLayer.destroy(); mapLayer = null; }
         if (musicAudio != null) { musicAudio.release(); musicAudio = null; }
         if (musicLayer != null) { musicLayer.destroy(); musicLayer = null; }
+        if (weatherLayer != null) { weatherLayer.destroy(); weatherLayer = null; }
         if (mapStore != null) { mapStore.destroy(); mapStore = null; }
         if (assetLoader != null) assetLoader.destroy();
         if (resourceLoader != null) resourceLoader.destroy();
@@ -3160,6 +3180,10 @@ final class CarStageView implements Choreographer.FrameCallback {
         }
         if (!bounceApplied && asset != null && move == null && (dynActive || dynSettled)) {
             placePitchOnly(accelPitch, rollA, 0f);
+        }
+        if (weatherLayer != null) {
+            weatherLayer.update(elapsedMs, night, road, driving, reverseOn, yaw, frameTimeNanos);
+            if (weatherLayer.needsAnimation()) moving = true;
         }
 
         if (!showRealMap && (road > 0f || road != lastDotRoad)) {

@@ -31,6 +31,26 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ShareToCarActivity"
+            android:exported="true"
+            android:label="@string/share_to_car_label"
+            android:theme="@style/Theme.CarBridge.Trampoline"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="geo" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".BridgeService"
             android:exported="false"

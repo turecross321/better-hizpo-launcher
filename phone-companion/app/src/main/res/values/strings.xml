@@ -6,4 +6,5 @@
     <string name="action_open_t3">Open T3 Code</string>
     <string name="action_rollback">Offline Rollback Vault</string>
     <string name="action_settings">Bridge settings</string>
+    <string name="share_to_car_label">Send to Hizpo Car</string>
 </resources>

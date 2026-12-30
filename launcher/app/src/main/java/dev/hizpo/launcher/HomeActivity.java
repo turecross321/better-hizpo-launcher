@@ -372,8 +372,13 @@ public class HomeActivity extends Activity {
         source.setRadio(radio);
         source.setLocalMedia(localMedia);
         source.setLocationListener(l -> {
+            boolean firstFix = Double.isNaN(lastGpsLat) || Double.isNaN(lastGpsLon);
             lastGpsLat = l.getLatitude();
             lastGpsLon = l.getLongitude();
+            maybePersistLastGps(lastGpsLat, lastGpsLon);
+            if (firstFix && shown && lastCompanionSyncElapsedMs == 0L) {
+                scheduleCompanionSync(true, 1000L);
+            }
             if (settings != null) settings.setLastLocation(lastGpsLat, lastGpsLon);
             if (offlineMapView != null) offlineMapView.updateLocation(lastGpsLat, lastGpsLon, true);
             if (searchOverlay != null) searchOverlay.setLastLocation(lastGpsLat, lastGpsLon);
@@ -822,8 +827,110 @@ public class HomeActivity extends Activity {
     private SearchOverlayView searchOverlay;
     private CarBridgeOverlayView carBridgeOverlay;
     private CarBridgeOverlayView.PillView agentPill;
+    private CarBridgeClient companionClient;
+    private WeatherState liveWeather = WeatherState.INACTIVE;
+    private WeatherState debugWeather;
+    private long lastCompanionSyncElapsedMs;
+    private long lastGpsSavedElapsedMs;
+    private static final long COMPANION_SYNC_INTERVAL_MS = 15L * 60L * 1000L;
+    private static final long GPS_PERSIST_INTERVAL_MS = 5L * 60L * 1000L;
+    private static final String PREF_LAST_GPS_LAT = "last_gps_lat";
+    private static final String PREF_LAST_GPS_LON = "last_gps_lon";
     private boolean showAiBtnPref, agentPillShown;
     private double lastGpsLat = Double.NaN, lastGpsLon = Double.NaN;
+
+    private final Runnable companionSyncTask = this::runCompanionSync;
+
+    private void applyEffectiveWeather() {
+        WeatherState effective = debugWeather != null ? debugWeather : liveWeather;
+        if (effective == null) effective = WeatherState.INACTIVE;
+        if (rail != null) rail.setWeather(effective);
+        if (carStage != null) carStage.setWeather(effective);
+    }
+
+    private void maybePersistLastGps(double lat, double lon) {
+        if (homePrefs == null || Double.isNaN(lat) || Double.isNaN(lon)) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (lastGpsSavedElapsedMs != 0L && now - lastGpsSavedElapsedMs < GPS_PERSIST_INTERVAL_MS) return;
+        lastGpsSavedElapsedMs = now;
+        homePrefs.edit()
+                .putFloat(PREF_LAST_GPS_LAT, (float) lat)
+                .putFloat(PREF_LAST_GPS_LON, (float) lon)
+                .apply();
+    }
+
+    private boolean resolveSyncCoords(double[] outLatLon) {
+        if (!Double.isNaN(lastGpsLat) && !Double.isNaN(lastGpsLon)) {
+            outLatLon[0] = lastGpsLat;
+            outLatLon[1] = lastGpsLon;
+            return true;
+        }
+        if (homePrefs != null && homePrefs.contains(PREF_LAST_GPS_LAT) && homePrefs.contains(PREF_LAST_GPS_LON)) {
+            float lat = homePrefs.getFloat(PREF_LAST_GPS_LAT, Float.NaN);
+            float lon = homePrefs.getFloat(PREF_LAST_GPS_LON, Float.NaN);
+            if (!Float.isNaN(lat) && !Float.isNaN(lon)) {
+                outLatLon[0] = lat;
+                outLatLon[1] = lon;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void scheduleCompanionSync(boolean force, long delayMs) {
+        if (destroyed || !shown) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!force && lastCompanionSyncElapsedMs != 0L
+                && now - lastCompanionSyncElapsedMs < COMPANION_SYNC_INTERVAL_MS) {
+            long remaining = COMPANION_SYNC_INTERVAL_MS - (now - lastCompanionSyncElapsedMs);
+            ui.removeCallbacks(companionSyncTask);
+            ui.postDelayed(companionSyncTask, Math.max(1000L, remaining));
+            return;
+        }
+        ui.removeCallbacks(companionSyncTask);
+        ui.postDelayed(companionSyncTask, Math.max(0L, delayMs));
+    }
+
+    private void runCompanionSync() {
+        if (destroyed || !shown) return;
+        double[] coords = new double[2];
+        if (!resolveSyncCoords(coords)) return;
+        lastCompanionSyncElapsedMs = android.os.SystemClock.elapsedRealtime();
+        if (companionClient == null) companionClient = new CarBridgeClient(this);
+        final double lat = coords[0], lon = coords[1];
+        companionClient.fetchWeather(lat, lon, new CarBridgeClient.Callback<CarBridgeClient.WeatherSnapshot>() {
+            @Override public void onSuccess(CarBridgeClient.WeatherSnapshot snap) {
+                if (destroyed || snap == null) return;
+                liveWeather = WeatherState.fromSnapshot(snap);
+                applyEffectiveWeather();
+            }
+
+            @Override public void onError(String message) {
+                // Optional companion feature: fail silently when Hizpo Bridge is offline.
+            }
+        });
+        String fuelType = FuelPrefs.fuelType(this);
+        companionClient.fetchFuelPrice(lat, lon, fuelType, new CarBridgeClient.Callback<CarBridgeClient.FuelPriceSnapshot>() {
+            @Override public void onSuccess(CarBridgeClient.FuelPriceSnapshot snap) {
+                if (destroyed || snap == null) return;
+                if (Double.isNaN(snap.pricePerLiter) || Double.isInfinite(snap.pricePerLiter)
+                        || snap.pricePerLiter <= 0.0) {
+                    return;
+                }
+                FuelPrefs.setPricePerLiter(HomeActivity.this, (float) snap.pricePerLiter);
+                if (snap.currency != null && !snap.currency.trim().isEmpty()) {
+                    FuelPrefs.setCurrency(HomeActivity.this, snap.currency);
+                }
+                if (bento != null) bento.setTrip(state.trip);
+            }
+
+            @Override public void onError(String message) {
+                // Optional companion feature: fail silently when Hizpo Bridge is offline.
+            }
+        });
+        ui.removeCallbacks(companionSyncTask);
+        ui.postDelayed(companionSyncTask, COMPANION_SYNC_INTERVAL_MS);
+    }
 
     private boolean offlineMapOpen() {
         return offlineMapView != null && offlineMapView.isOpen();
@@ -1470,6 +1577,7 @@ public class HomeActivity extends Activity {
             if (carStage != null) carStage.setPhoneLinked(connected);
             if (wasConnected != connected) updateNav();
             if (connected) {
+                if (!wasConnected) scheduleCompanionSync(true, 2500L);
                 clearAutoErrorNow();
                 ui.removeCallbacks(autoStageWait);
                 bento.setLaunching(false);
@@ -2867,10 +2975,12 @@ public class HomeActivity extends Activity {
             if (c != 0) render(c);
         }
         refreshQuickBar();
+        scheduleCompanionSync(false, 3000L);
     }
 
     @Override protected void onStop() {
         shown = visible = false;
+        ui.removeCallbacks(companionSyncTask);
         if (themeTransitionActive) {
             applyTheme(themeTargetNight, false);
         }
@@ -2964,6 +3074,7 @@ public class HomeActivity extends Activity {
         if (carStage != null) carStage.destroy();
         if (reverseCamera != null) reverseCamera.destroy();
         if (carBridgeOverlay != null) carBridgeOverlay.destroy();
+        if (companionClient != null) { companionClient.shutdown(); companionClient = null; }
         speedLimitExec.shutdownNow();
         ioExec.shutdownNow();
         if (offlineSpeedLookup != null) offlineSpeedLookup.close();
@@ -3585,10 +3696,10 @@ public class HomeActivity extends Activity {
                 nav = intent.getStringExtra("nav"), panX = intent.getStringExtra("panX"),
                 gps = intent.getStringExtra("gps"), map = intent.getStringExtra("map"), sim = intent.getStringExtra("sim"),
                 buildingsExtra = intent.getStringExtra("buildings"), limit = intent.getStringExtra("limit"),
-                thermalExtra = intent.getStringExtra("thermal");
+                thermalExtra = intent.getStringExtra("thermal"), weatherExtra = intent.getStringExtra("weather");
         if (view == null && event == null && callSpec == null && volume == null && nav == null
                 && panX == null && gps == null && map == null && sim == null && buildingsExtra == null
-                && limit == null && thermalExtra == null) return;
+                && limit == null && thermalExtra == null && weatherExtra == null) return;
         ui.postDelayed(() -> {
             if (destroyed) return;
             if (event != null) {
@@ -3661,6 +3772,13 @@ public class HomeActivity extends Activity {
                     try {
                         thermalMonitor.setDebugTempC(Float.parseFloat(thermalExtra));
                     } catch (NumberFormatException ignored) {}
+                }
+            }
+            if (weatherExtra != null) {
+                WeatherState parsed = WeatherState.parseDebug(weatherExtra);
+                if (parsed != null) {
+                    debugWeather = parsed.active ? parsed : null;
+                    applyEffectiveWeather();
                 }
             }
             if (sim != null) startSim(sim);

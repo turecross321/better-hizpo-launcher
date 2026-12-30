@@ -173,6 +173,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
     void setClock(String s) { status.setClock(s); }
     void setTemp(int t) { status.setTemp(t); }
+    void setWeather(WeatherState w) { status.setWeather(w); }
     void setWifi(int level) { status.setWifi(level); }
     void setAdb(boolean on) { status.setAdb(on); }
     void setFan(boolean show) { status.setFan(show); }
@@ -284,6 +285,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
         private final TextPaint clock = Ui.text(Ui.BOLD, 22, -.02f), temp = Ui.text(Ui.MEDIUM, 14);
         private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Drawable[] wifis = new Drawable[4];
+        private final Drawable[] weatherIcons = new Drawable[6];
         private final Drawable fanDrawable;
         private final SharedPreferences prefs;
         private final SharedPreferences.OnSharedPreferenceChangeListener prefListener = (sp, key) -> {
@@ -293,10 +295,11 @@ final class RailView extends FrameLayout implements Theme.Themed {
             }
         };
         private String time = "--:--", tempText = "--\u00b0C";
-        private float tempW, tempBase, wifiAmt, fanAmt, dotAmt;
-        private int wifi, shownWifi = 4, rawTempC = HomeState.NONE;
-        private boolean adb, imperial, showFan;
-        private ValueAnimator wifiAnim, fanVisAnim, dotAnim;
+        private float tempW, tempBase, wifiAmt, fanAmt, dotAmt, weatherAmt;
+        private int wifi, shownWifi = 4, rawTempC = HomeState.NONE, shownWeatherIcon = 0;
+        private WeatherState weather = WeatherState.INACTIVE;
+        private boolean adb, imperial, showFan, weatherShown;
+        private ValueAnimator wifiAnim, fanVisAnim, dotAnim, weatherAnim;
         private int amber;
 
         Status(Context c) {
@@ -307,6 +310,11 @@ final class RailView extends FrameLayout implements Theme.Themed {
             clock.setTextAlign(Paint.Align.CENTER);
             int[] res = {R.drawable.ic_wifi_1, R.drawable.ic_wifi_2, R.drawable.ic_wifi_3, R.drawable.ic_wifi_4};
             for (int i = 0; i < 4; i++) wifis[i] = c.getDrawable(res[i]).mutate();
+            int[] wRes = {
+                    R.drawable.ic_weather_sun, R.drawable.ic_weather_cloud, R.drawable.ic_weather_rain,
+                    R.drawable.ic_weather_snow, R.drawable.ic_weather_storm, R.drawable.ic_weather_fog
+            };
+            for (int i = 0; i < wRes.length; i++) weatherIcons[i] = c.getDrawable(wRes[i]).mutate();
             fanDrawable = c.getDrawable(R.drawable.ic_fan).mutate();
             Paint.FontMetrics fm = temp.getFontMetrics();
             tempBase = 50f - (fm.ascent + fm.descent) / 2f;
@@ -319,6 +327,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
             temp.setColor(t.ink2);
             amber = t.amber;
             for (Drawable d : wifis) d.setTint(t.ink2);
+            for (Drawable d : weatherIcons) d.setTint(t.ink2);
             fanDrawable.setTint(t.ink2);
             invalidate();
         }
@@ -334,6 +343,39 @@ final class RailView extends FrameLayout implements Theme.Themed {
             updateTempText();
         }
 
+        void setWeather(WeatherState w) {
+            WeatherState next = w != null ? w : WeatherState.INACTIVE;
+            if (next.equals(weather)) return;
+            weather = next;
+            int iconIdx = weatherIconIndex(next);
+            boolean show = next.active && iconIdx >= 0;
+            if (show) shownWeatherIcon = iconIdx;
+            updateTempText();
+            if (show != weatherShown) {
+                weatherShown = show;
+                weatherAnim = glide(weatherAnim, weatherAmt, show ? 1f : 0f, v -> weatherAmt = v, 280);
+            } else {
+                invalidate();
+            }
+        }
+
+        private static int weatherIconIndex(WeatherState w) {
+            if (w == null || !w.active) return -1;
+            switch (w.kind) {
+                case CLEAR: return 0;
+                case PARTLY_CLOUDY:
+                case CLOUDY: return 1;
+                case DRIZZLE:
+                case RAIN:
+                case HEAVY_RAIN: return 2;
+                case SNOW:
+                case HEAVY_SNOW: return 3;
+                case STORM: return 4;
+                case FOG: return 5;
+                default: return -1;
+            }
+        }
+
         private void refreshUnits() {
             Units.load(getContext());
             boolean imp = Units.isImperial();
@@ -343,9 +385,14 @@ final class RailView extends FrameLayout implements Theme.Themed {
         }
 
         private void updateTempText() {
-            String s = rawTempC == HomeState.NONE
-                    ? "--" + Units.tempUnit(imperial)
-                    : Units.tempC(rawTempC, imperial) + Units.tempUnit(imperial);
+            String s;
+            if (rawTempC != HomeState.NONE) {
+                s = Units.tempC(rawTempC, imperial) + Units.tempUnit(imperial);
+            } else if (weather != null && weather.hasTemp()) {
+                s = Units.tempC(Math.round(weather.tempC), imperial) + Units.tempUnit(imperial);
+            } else {
+                s = "--" + Units.tempUnit(imperial);
+            }
             if (s.equals(tempText)) return;
             tempText = s;
             tempW = temp.measureText(s);
@@ -363,6 +410,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
             if (wifiAnim != null) { wifiAnim.cancel(); wifiAnim = null; }
             if (fanVisAnim != null) { fanVisAnim.cancel(); fanVisAnim = null; }
             if (dotAnim != null) { dotAnim.cancel(); dotAnim = null; }
+            if (weatherAnim != null) { weatherAnim.cancel(); weatherAnim = null; }
             super.onDetachedFromWindow();
         }
 
@@ -406,22 +454,37 @@ final class RailView extends FrameLayout implements Theme.Themed {
 
         @Override protected void onDraw(Canvas c) {
             c.drawText(time, 43.5f, 33f, clock);
-            float wifiW = 16f * wifiAmt, fanW = 15f * fanAmt, dotW = 5f * dotAmt;
-            float total = tempW + (wifiW > 0 ? 5 + wifiW : 0) + (fanW > 0 ? 5 + fanW : 0) + (dotW > 0 ? 5 + dotW : 0);
-            float x = 43.5f - total / 2f;
+            float wIconW = 14f * weatherAmt, wifiW = 15f * wifiAmt, fanW = 15f * fanAmt, dotW = 5f * dotAmt;
+            int extras = (wIconW > 0 ? 1 : 0) + (wifiW > 0 ? 1 : 0) + (fanW > 0 ? 1 : 0) + (dotW > 0 ? 1 : 0);
+            float gap = extras >= 3 ? 3f : 4.5f;
+            float wGap = extras >= 3 ? 2f : 3f;
+            float total = (wIconW > 0 ? wIconW + wGap : 0)
+                    + tempW
+                    + (wifiW > 0 ? gap + wifiW : 0)
+                    + (fanW > 0 ? gap + fanW : 0)
+                    + (dotW > 0 ? gap + dotW : 0);
+            float x = Math.max(3f, 43.5f - total / 2f);
+            if (weatherAmt > 0f) {
+                Drawable wd = weatherIcons[Math.max(0, Math.min(weatherIcons.length - 1, shownWeatherIcon))];
+                wd.setAlpha(Math.round(255 * weatherAmt));
+                int ix = Math.round(x), iy = Math.round(50 - 7f);
+                wd.setBounds(ix, iy, ix + 14, iy + 14);
+                wd.draw(c);
+                x += wIconW + wGap;
+            }
             c.drawText(tempText, x, tempBase, temp);
             x += tempW;
             if (wifiAmt > 0f) {
-                x += 5;
+                x += gap;
                 Drawable d = wifis[Math.max(1, Math.min(4, shownWifi)) - 1];
                 d.setAlpha(Math.round(255 * wifiAmt));
-                int ix = Math.round(x + .5f), iy = Math.round(50 - 7.5f);
+                int ix = Math.round(x), iy = Math.round(50 - 7.5f);
                 d.setBounds(ix, iy, ix + 15, iy + 15);
                 d.draw(c);
                 x += wifiW;
             }
             if (fanAmt > 0f) {
-                x += 5;
+                x += gap;
                 int ix = Math.round(x), iy = Math.round(50 - 7.5f);
                 fanDrawable.setAlpha(Math.round(255 * fanAmt));
                 fanDrawable.setBounds(ix, iy, ix + 15, iy + 15);
@@ -429,7 +492,7 @@ final class RailView extends FrameLayout implements Theme.Themed {
                 x += fanW;
             }
             if (dotAmt > 0f) {
-                x += 5;
+                x += gap;
                 dot.setColor(amber);
                 dot.setAlpha(Math.round(255 * dotAmt));
                 c.drawCircle(x + 2.5f, 50f, 2.5f * dotAmt, dot);

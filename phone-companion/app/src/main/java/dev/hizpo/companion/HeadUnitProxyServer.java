@@ -54,6 +54,9 @@ public final class HeadUnitProxyServer {
     private final WifiTracker wifiTracker;
     private final PhoneTelemetry telemetry;
     private final WeatherCache weatherCache = new WeatherCache(WEATHER_TTL_MS, WEATHER_CACHE_MAX_ENTRIES);
+    private final FuelPriceProxy fuelPriceProxy;
+    private final HazardProxy hazardProxy;
+    private final DestinationQueue destinationQueue;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final OkHttpClient http = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -74,6 +77,9 @@ public final class HeadUnitProxyServer {
         this.adbTunnel = adbTunnel;
         this.wifiTracker = wifiTracker;
         this.telemetry = new PhoneTelemetry(ctx, wifiTracker, prefs);
+        this.fuelPriceProxy = new FuelPriceProxy(ctx, telemetry);
+        this.hazardProxy = new HazardProxy(telemetry);
+        this.destinationQueue = new DestinationQueue(ctx);
     }
 
     public void start() {
@@ -153,6 +159,26 @@ public final class HeadUnitProxyServer {
             }
             if ("/local/weather".equals(path)) {
                 handleLocalWeather(out, method, query);
+                return;
+            }
+            if ("/local/fuel".equals(path)) {
+                handleLocalFuel(out, method, query);
+                return;
+            }
+            if ("/local/hazards".equals(path)) {
+                handleLocalHazards(out, method, query);
+                return;
+            }
+            if ("/local/destination/pending".equals(path)) {
+                handleLocalDestinationPending(out, method);
+                return;
+            }
+            if ("/local/destination".equals(path)) {
+                handleLocalDestinationEnqueue(out, method, reqBody);
+                return;
+            }
+            if ("/local/destination/ack".equals(path)) {
+                handleLocalDestinationAck(out, method, reqBody);
                 return;
             }
             if (path.startsWith("/local/")) {
@@ -266,9 +292,136 @@ public final class HeadUnitProxyServer {
         }
     }
 
+    private void handleLocalFuel(OutputStream out, String method, String query) throws IOException {
+        if (!"GET".equals(method)) {
+            writeJsonError(out, 405, "GET required for /local/fuel");
+            return;
+        }
+        Map<String, String> params = parseQueryParams(query);
+        Double lat = parseFiniteCoord(params.get("lat"), -90.0, 90.0);
+        Double lon = parseFiniteCoord(params.get("lon"), -180.0, 180.0);
+        if (lat == null || lon == null) {
+            writeJsonError(out, 400, "Missing or invalid lat/lon query parameters");
+            return;
+        }
+        FuelPriceProxy.FetchResult res = fuelPriceProxy.fetch(lat, lon, params.get("fuelType"));
+        writeJson(out, res.httpCode, res.body);
+    }
+
+    private void handleLocalHazards(OutputStream out, String method, String query) throws IOException {
+        if (!"GET".equals(method)) {
+            writeJsonError(out, 405, "GET required for /local/hazards");
+            return;
+        }
+        Map<String, String> params = parseQueryParams(query);
+        Double lat = parseFiniteCoord(params.get("lat"), -90.0, 90.0);
+        Double lon = parseFiniteCoord(params.get("lon"), -180.0, 180.0);
+        if (lat == null || lon == null) {
+            writeJsonError(out, 400, "Missing or invalid lat/lon query parameters");
+            return;
+        }
+        double radiusKm = HazardProxy.DEFAULT_RADIUS_KM;
+        String rawRadius = params.get("radiusKm");
+        if (rawRadius != null && !rawRadius.trim().isEmpty()) {
+            try {
+                radiusKm = Double.parseDouble(rawRadius.trim());
+            } catch (NumberFormatException e) {
+                writeJsonError(out, 400, "Invalid radiusKm query parameter");
+                return;
+            }
+        }
+        HazardProxy.FetchResult res = hazardProxy.fetch(lat, lon, radiusKm);
+        writeJson(out, res.httpCode, res.body);
+    }
+
+    private void handleLocalDestinationPending(OutputStream out, String method) throws IOException {
+        if (!"GET".equals(method)) {
+            writeJsonError(out, 405, "GET required for /local/destination/pending");
+            return;
+        }
+        writeJson(out, 200, destinationQueue.toPendingJson());
+    }
+
+    private void handleLocalDestinationEnqueue(OutputStream out, String method, byte[] reqBody) throws IOException {
+        if (!"POST".equals(method)) {
+            writeJsonError(out, 405, "POST required for /local/destination");
+            return;
+        }
+        try {
+            String raw = new String(reqBody, StandardCharsets.UTF_8);
+            JsonObject body = GSON.fromJson(raw, JsonObject.class);
+            if (body == null) {
+                writeJsonError(out, 400, "JSON body required");
+                return;
+            }
+            String name = body.has("name") && !body.get("name").isJsonNull()
+                    ? body.get("name").getAsString().trim() : "";
+            String query = body.has("query") && !body.get("query").isJsonNull()
+                    ? body.get("query").getAsString().trim() : "";
+            Double lat = body.has("lat") && !body.get("lat").isJsonNull()
+                    ? parseFiniteCoord(body.get("lat").getAsString(), -90.0, 90.0) : null;
+            Double lon = body.has("lon") && !body.get("lon").isJsonNull()
+                    ? parseFiniteCoord(body.get("lon").getAsString(), -180.0, 180.0) : null;
+            boolean hasCoords = lat != null && lon != null;
+
+            if (name.isEmpty() && query.isEmpty() && !hasCoords) {
+                writeJsonError(out, 400, "Destination requires name, query, or lat/lon");
+                return;
+            }
+            if (name.isEmpty()) {
+                name = !query.isEmpty() ? query : String.format(Locale.US, "%.5f,%.5f", lat, lon);
+            }
+            if (query.isEmpty()) {
+                query = hasCoords ? String.format(Locale.US, "%.5f,%.5f", lat, lon) : name;
+            }
+
+            DestinationQueue.Destination dest = new DestinationQueue.Destination(
+                    null, name, query,
+                    hasCoords ? lat : 0.0, hasCoords ? lon : 0.0,
+                    hasCoords, "", System.currentTimeMillis());
+            destinationQueue.enqueue(dest);
+
+            JsonObject resp = new JsonObject();
+            resp.addProperty("ok", true);
+            resp.add("destination", dest.toJson());
+            writeJson(out, 200, resp);
+        } catch (Exception e) {
+            writeJsonError(out, 400, "Invalid JSON payload: " + e.getMessage());
+        }
+    }
+
+    private void handleLocalDestinationAck(OutputStream out, String method, byte[] reqBody) throws IOException {
+        if (!"POST".equals(method)) {
+            writeJsonError(out, 405, "POST required for /local/destination/ack");
+            return;
+        }
+        try {
+            String raw = new String(reqBody, StandardCharsets.UTF_8);
+            JsonObject body = GSON.fromJson(raw, JsonObject.class);
+            String id = body != null && body.has("id") && !body.get("id").isJsonNull()
+                    ? body.get("id").getAsString().trim() : "";
+            if (id.isEmpty()) {
+                writeJsonError(out, 400, "Missing destination id");
+                return;
+            }
+            boolean removed = destinationQueue.ack(id);
+            JsonObject resp = new JsonObject();
+            resp.addProperty("ok", true);
+            resp.addProperty("id", id);
+            resp.addProperty("removed", removed);
+            writeJson(out, 200, resp);
+        } catch (Exception e) {
+            writeJsonError(out, 400, "Invalid JSON payload: " + e.getMessage());
+        }
+    }
+
     private OkHttpClient clientForInternet(Network net) {
-        if (net == null) return weatherHttp;
-        return weatherHttp.newBuilder()
+        return buildInternetClient(weatherHttp, net);
+    }
+
+    static OkHttpClient buildInternetClient(OkHttpClient base, Network net) {
+        if (net == null) return base;
+        return base.newBuilder()
                 .socketFactory(net.getSocketFactory())
                 .dns(new Dns() {
                     @Override
@@ -407,8 +560,8 @@ public final class HeadUnitProxyServer {
         }
     }
 
-    /** Thread-safe TTL cache for rounded 0.05-degree weather grid cells. */
-    static final class WeatherCache {
+    /** Thread-safe TTL cache for spatial proxy payloads. */
+    static class TtlCache {
         private static final class Entry {
             final JsonObject payload;
             final long fetchedAtMs;
@@ -423,7 +576,7 @@ public final class HeadUnitProxyServer {
         private final int maxEntries;
         private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<>();
 
-        WeatherCache(long ttlMs, int maxEntries) {
+        TtlCache(long ttlMs, int maxEntries) {
             this.ttlMs = ttlMs;
             this.maxEntries = Math.max(1, maxEntries);
         }
@@ -466,6 +619,13 @@ public final class HeadUnitProxyServer {
             if (entries.size() >= maxEntries && oldestKey != null) {
                 entries.remove(oldestKey);
             }
+        }
+    }
+
+    /** Thread-safe TTL cache for rounded 0.05-degree weather grid cells. */
+    static final class WeatherCache extends TtlCache {
+        WeatherCache(long ttlMs, int maxEntries) {
+            super(ttlMs, maxEntries);
         }
     }
 
