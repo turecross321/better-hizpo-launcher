@@ -42,7 +42,8 @@ public final class PhoneTelemetry {
             "internet_proxy",
             "fuel_prices",
             "road_hazards",
-            "send_to_car"
+            "send_to_car",
+            "traffic_proxy"
     ));
     public static final List<String> CAPABILITIES = DEFAULT_CAPABILITIES;
 

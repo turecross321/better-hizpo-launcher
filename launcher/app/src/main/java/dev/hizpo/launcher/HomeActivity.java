@@ -106,8 +106,15 @@ public class HomeActivity extends Activity {
     private ReversePill reversePill;
     private ThermalPillView thermalPill;
     private ThermalMonitor thermalMonitor;
+    private RoadRiskPillView roadRiskPill;
+    private RoadRiskPillView.DetailCard roadRiskDetail;
+    private volatile RoadRiskProvider roadRiskProvider = RoadRiskProvider.NO_OP;
+    private RoadRiskSpeaker roadRiskSpeaker;
+    private RoadRiskState liveRoadRisk = RoadRiskState.INACTIVE;
+    private RoadRiskState debugRoadRisk;
     private RestartConfirmOverlay restartOverlay;
     private SpeedHudView speedHud;
+    private final PriorityRoadTracker priorityRoadTracker = new PriorityRoadTracker();
     private BentoView bento;
     private SettingsSheetView settings;
     private RailView rail;
@@ -138,7 +145,7 @@ public class HomeActivity extends Activity {
     }
     private final List<RecentApp> recentApps = new ArrayList<>(MAX_QUICK_APPS);
     private boolean auxCdOpen, quickBarShown, cameraOverridden, resetCamShown;
-    private boolean thermalWarningActive, thermalPillShown;
+    private boolean thermalWarningActive, thermalPillShown, roadRiskPillShown, roadRiskDetailShown;
     private boolean carActive, bentoTransitioning, homeOccluded;
     private Runnable deferredLoadList;
     private final Runnable deferredCarResume = () -> {
@@ -400,6 +407,14 @@ public class HomeActivity extends Activity {
                         l.hasAccuracy() ? l.getAccuracy() : 999f,
                         filtSpeed,
                         fixMs), now);
+                RoadRiskProvider rp = roadRiskProvider;
+                if (rp != null && rp.isAvailable() && DriveOptions.raw(DriveOptions.ROAD_RISK)) {
+                    long epochMs = l.getTime() > 0L ? l.getTime() : System.currentTimeMillis();
+                    rp.onGpsFix(l.getLatitude(), l.getLongitude(), filtSpeed,
+                            filtHasBearing ? l.getBearing() : 0f,
+                            l.hasAccuracy() ? l.getAccuracy() : 999f,
+                            epochMs);
+                }
             }
         });
         source.setSpeedListener((valid, displayKmh, speedMps, gradePercent, src) -> ui.post(() -> {
@@ -432,6 +447,21 @@ public class HomeActivity extends Activity {
         DspEqController.init(this);
         offlineSpeedLookup = new OfflineSpeedLimitLookup(new java.io.File(getFilesDir(), "speedpacks"));
         speedLimitLookup = new SpeedLimitLookup.Debug(offlineSpeedLookup);
+        roadRiskSpeaker = new RoadRiskSpeaker(this);
+        ioExec.execute(() -> {
+            if (destroyed) return;
+            RoadRiskProvider provider = RoadRiskProvider.discover();
+            roadRiskProvider = provider;
+            if (provider.isAvailable()) {
+                provider.start(getApplicationContext(), riskState -> ui.post(() -> {
+                    if (destroyed) return;
+                    liveRoadRisk = riskState != null ? riskState : RoadRiskState.INACTIVE;
+                    applyEffectiveRoadRisk();
+                }));
+                String base = companionClient != null ? companionClient.activeCompanionBaseUrl() : null;
+                if (base != null) provider.setProxyBaseUrl(base);
+            }
+        });
         refreshMcuSourceAsync();
         reapplyHardwareSettings(true);
         aaClient = new AaClient(this, new AaClient.Listener() {
@@ -550,6 +580,15 @@ public class HomeActivity extends Activity {
         thermalPill = Ui.place(hud, new ThermalPillView(this),
                 ThermalPillView.RIGHT_X - 180, ThermalPillView.TOP_Y, 180, ThermalPillView.HEIGHT);
         thermalPill.setOnClickListener(v -> openThermalsSettings());
+        roadRiskPill = Ui.place(hud, new RoadRiskPillView(this),
+                RoadRiskPillView.RIGHT_X - RoadRiskPillView.MIN_WIDTH, ThermalPillView.TOP_Y,
+                RoadRiskPillView.MIN_WIDTH, RoadRiskPillView.HEIGHT);
+        roadRiskPill.setOnClickListener(v -> toggleRoadRiskDetail());
+        roadRiskDetail = Ui.place(hud, new RoadRiskPillView.DetailCard(this),
+                RoadRiskPillView.DetailCard.RIGHT_X - RoadRiskPillView.DetailCard.WIDTH,
+                ThermalPillView.TOP_Y + RoadRiskPillView.HEIGHT + 8,
+                RoadRiskPillView.DetailCard.WIDTH, 120);
+        roadRiskDetail.setOnDismissListener(() -> setRoadRiskDetailShown(false, false));
         speedHud = Ui.place(hud, new SpeedHudView(this), SpeedHudView.X, SpeedHudView.Y, SpeedHudView.WIDTH, SpeedHudView.HEIGHT);
         bento = Ui.place(hud, new BentoView(this, new BentoView.Actions() {
             @Override public void openAuto() { onAutoCardTap(); }
@@ -903,16 +942,19 @@ public class HomeActivity extends Activity {
                 if (destroyed || snap == null) return;
                 liveWeather = WeatherState.fromSnapshot(snap);
                 applyEffectiveWeather();
+                syncRoadRiskProxyUrl();
             }
 
             @Override public void onError(String message) {
                 // Optional companion feature: fail silently when Hizpo Bridge is offline.
+                if (!destroyed) syncRoadRiskProxyUrl();
             }
         });
         String fuelType = FuelPrefs.fuelType(this);
         companionClient.fetchFuelPrice(lat, lon, fuelType, new CarBridgeClient.Callback<CarBridgeClient.FuelPriceSnapshot>() {
             @Override public void onSuccess(CarBridgeClient.FuelPriceSnapshot snap) {
                 if (destroyed || snap == null) return;
+                syncRoadRiskProxyUrl();
                 if (Double.isNaN(snap.pricePerLiter) || Double.isInfinite(snap.pricePerLiter)
                         || snap.pricePerLiter <= 0.0) {
                     return;
@@ -926,6 +968,7 @@ public class HomeActivity extends Activity {
 
             @Override public void onError(String message) {
                 // Optional companion feature: fail silently when Hizpo Bridge is offline.
+                if (!destroyed) syncRoadRiskProxyUrl();
             }
         });
         ui.removeCallbacks(companionSyncTask);
@@ -1005,7 +1048,7 @@ public class HomeActivity extends Activity {
             carBridgeOverlay.setStatusListener((label, active) -> {
                 if (agentPill != null) {
                     agentPill.updateStatus(label, active);
-                    positionAgentPill();
+                    positionTopRightPills();
                 }
                 applyLayout();
             });
@@ -1364,6 +1407,9 @@ public class HomeActivity extends Activity {
                 updateNav();
                 if (carStage != null) carStage.refreshDrivingMode();
             }
+            @Override public void roadRiskChanged(boolean enabled) {
+                applyEffectiveRoadRisk();
+            }
             @Override public void toast(String msg) {
                 HomeActivity.this.toast(msg);
             }
@@ -1419,8 +1465,9 @@ public class HomeActivity extends Activity {
         if (warn != thermalWarningActive) {
             thermalWarningActive = warn;
             updateThermalPillVisibility(false);
-        updateAgentPillVisibility(false);
-        VolumeOverlay.follow();
+            updateAgentPillVisibility(false);
+            updateRoadRiskPillVisibility(false);
+            VolumeOverlay.follow();
         }
     }
 
@@ -2045,6 +2092,7 @@ public class HomeActivity extends Activity {
             updateResetCamVisibility(snapHide || cin || wasHomeOccluded);
             updateThermalPillVisibility(snapHide || cin || wasHomeOccluded);
             updateAgentPillVisibility(snapHide || cin || wasHomeOccluded);
+            updateRoadRiskPillVisibility(snapHide || cin || wasHomeOccluded);
         }
         boolean hideHomeBackdrop = cin || offlineMapOpen() || homeOccluded;
         stageView.setVisibility(hideHomeBackdrop ? View.INVISIBLE : View.VISIBLE);
@@ -2143,7 +2191,7 @@ public class HomeActivity extends Activity {
                 && !rev && !cin && !homeOccluded && !aaPreviewOpen()
                 && !offlineMapOpen() && !searchOpen() && !carBridgeOpen() && !routeBarVisible;
         if (!immediate && show == thermalPillShown) {
-            positionAgentPill();
+            positionTopRightPills();
             return;
         }
         thermalPillShown = show;
@@ -2159,16 +2207,32 @@ public class HomeActivity extends Activity {
         } else {
             Ui.popOut(thermalPill, Ui.DUR_EXIT);
         }
-        positionAgentPill();
+        positionTopRightPills();
     }
 
-    private void positionAgentPill() {
-        if (agentPill == null) return;
-        int w = agentPill.desiredWidth();
-        int topY = thermalPillShown
-                ? ThermalPillView.TOP_Y + ThermalPillView.HEIGHT + 8
-                : ThermalPillView.TOP_Y;
-        Ui.move(agentPill, ThermalPillView.RIGHT_X - w, topY, w, CarBridgeOverlayView.PillView.HEIGHT);
+    private void positionTopRightPills() {
+        int y = ThermalPillView.TOP_Y;
+        if (thermalPillShown && thermalPill != null) {
+            y += ThermalPillView.HEIGHT + 8;
+        }
+        if (agentPill != null) {
+            int aw = agentPill.desiredWidth();
+            Ui.move(agentPill, ThermalPillView.RIGHT_X - aw, y, aw, CarBridgeOverlayView.PillView.HEIGHT);
+            if (agentPillShown) {
+                y += CarBridgeOverlayView.PillView.HEIGHT + 8;
+            }
+        }
+        if (roadRiskPill != null) {
+            int rw = roadRiskPill.desiredWidth();
+            Ui.move(roadRiskPill, RoadRiskPillView.RIGHT_X - rw, y, rw, RoadRiskPillView.HEIGHT);
+            if (roadRiskDetail != null) {
+                Ui.move(roadRiskDetail,
+                        RoadRiskPillView.DetailCard.RIGHT_X - RoadRiskPillView.DetailCard.WIDTH,
+                        y + RoadRiskPillView.HEIGHT + 8,
+                        RoadRiskPillView.DetailCard.WIDTH,
+                        roadRiskDetail.desiredHeight());
+            }
+        }
     }
 
     private void updateAgentPillVisibility(boolean immediate) {
@@ -2179,9 +2243,10 @@ public class HomeActivity extends Activity {
         boolean show = (showAiBtnPref || activeSession) && screen == Screen.HOME && !auxCdOpen
                 && !rev && !cin && !homeOccluded && !aaPreviewOpen()
                 && !offlineMapOpen() && !searchOpen() && !carBridgeOpen() && !routeBarVisible;
-        positionAgentPill();
+        positionTopRightPills();
         if (!immediate && show == agentPillShown) return;
         agentPillShown = show;
+        positionTopRightPills();
         if (immediate || !shown) {
             Ui.cancelAnim(agentPill);
             agentPill.setAlpha(1f);
@@ -2196,6 +2261,100 @@ public class HomeActivity extends Activity {
         }
     }
 
+    private RoadRiskState effectiveRoadRisk() {
+        if (debugRoadRisk != null) return debugRoadRisk;
+        if (!DriveOptions.raw(DriveOptions.ROAD_RISK)) return RoadRiskState.INACTIVE;
+        return liveRoadRisk != null ? liveRoadRisk : RoadRiskState.INACTIVE;
+    }
+
+    private void syncRoadRiskProxyUrl() {
+        RoadRiskProvider p = roadRiskProvider;
+        if (p == null || !p.isAvailable()) return;
+        String base = companionClient != null ? companionClient.activeCompanionBaseUrl() : null;
+        p.setProxyBaseUrl(base);
+    }
+
+    private void applyEffectiveRoadRisk() {
+        RoadRiskState effective = effectiveRoadRisk();
+        if (roadRiskPill != null && effective.isElevated()) {
+            roadRiskPill.update(effective);
+            if (roadRiskDetail != null) {
+                roadRiskDetail.update(effective);
+            }
+            positionTopRightPills();
+        }
+        updateRoadRiskPillVisibility(false);
+        if (carStage != null) {
+            carStage.setRoadRiskIcy(effective.active && effective.iceConfirmed);
+        }
+        boolean rev = state != null && state.reverse;
+        boolean cin = cinemaOn && !rev;
+        if (effective.spokenAlert != null
+                && DriveOptions.raw(DriveOptions.ROAD_RISK_VOICE)
+                && !inCall && !rev && !cin
+                && roadRiskSpeaker != null) {
+            roadRiskSpeaker.speak(effective.spokenAlert);
+        }
+    }
+
+    private void updateRoadRiskPillVisibility(boolean immediate) {
+        if (roadRiskPill == null) return;
+        RoadRiskState effective = effectiveRoadRisk();
+        boolean rev = state.reverse, cin = cinemaOn && !rev;
+        boolean routeBarVisible = routeTestRunning && !routeHudHidden;
+        boolean show = effective.isElevated() && screen == Screen.HOME && !auxCdOpen
+                && !rev && !cin && !homeOccluded && !aaPreviewOpen()
+                && !offlineMapOpen() && !searchOpen() && !carBridgeOpen() && !routeBarVisible;
+        positionTopRightPills();
+        if (!show) {
+            setRoadRiskDetailShown(false, immediate || !shown);
+        }
+        if (!immediate && show == roadRiskPillShown) return;
+        roadRiskPillShown = show;
+        if (immediate || !shown) {
+            Ui.cancelAnim(roadRiskPill);
+            roadRiskPill.setAlpha(1f);
+            roadRiskPill.setTranslationY(0f);
+            roadRiskPill.setScaleX(1f);
+            roadRiskPill.setScaleY(1f);
+            roadRiskPill.setVisibility(show ? View.VISIBLE : View.GONE);
+        } else if (show) {
+            Ui.popIn(roadRiskPill, Ui.DUR_MEDIUM);
+        } else {
+            Ui.popOut(roadRiskPill, Ui.DUR_EXIT);
+        }
+    }
+
+    private void toggleRoadRiskDetail() {
+        if (!roadRiskPillShown || roadRiskDetail == null) return;
+        setRoadRiskDetailShown(!roadRiskDetailShown, false);
+    }
+
+    private void setRoadRiskDetailShown(boolean show, boolean immediate) {
+        if (roadRiskDetail == null) return;
+        if (show) {
+            roadRiskDetail.update(effectiveRoadRisk());
+            positionTopRightPills();
+            roadRiskDetail.resetAutoDismissTimer();
+        } else {
+            roadRiskDetail.cancelAutoDismissTimer();
+        }
+        if (!immediate && show == roadRiskDetailShown) return;
+        roadRiskDetailShown = show;
+        if (immediate || !shown) {
+            Ui.cancelAnim(roadRiskDetail);
+            roadRiskDetail.setAlpha(1f);
+            roadRiskDetail.setTranslationY(0f);
+            roadRiskDetail.setScaleX(1f);
+            roadRiskDetail.setScaleY(1f);
+            roadRiskDetail.setVisibility(show ? View.VISIBLE : View.GONE);
+        } else if (show) {
+            Ui.popIn(roadRiskDetail, Ui.DUR_MEDIUM);
+        } else {
+            Ui.popOut(roadRiskDetail, Ui.DUR_EXIT);
+        }
+    }
+
     private final Runnable speedStaleTick = new Runnable() {
         @Override public void run() {
             if (destroyed || (!drivingMode && !gpsMoving) || debugGps) return;
@@ -2203,6 +2362,8 @@ public class HomeActivity extends Activity {
             if (source != null) source.checkSpeedStaleness(now);
             if (speedLimitLookup.getOverrideLimitKph() <= 0 && lastValidLimit.isKnown()) {
                 updateSpeedLimit(null, now);
+            } else if (speedHud != null) {
+                speedHud.setPriorityRoad(priorityRoadTracker.checkStaleness(now));
             }
             ui.postDelayed(this, 1000);
         }
@@ -2231,6 +2392,17 @@ public class HomeActivity extends Activity {
 
     private void applySpeedLimitResult(SpeedLimitLookup.Query query, SpeedLimitLookup.Result res, long nowElapsedMs) {
         if (speedHud == null) return;
+        if (query != null) {
+            boolean matchedPrio = res != null && res.priorityRoad
+                    && query.horizAccuracyM > 0f && query.horizAccuracyM <= SpeedLimitLookup.MAX_ACCURACY_M
+                    && (nowElapsedMs - query.fixElapsedMs) <= SpeedLimitLookup.MAX_FIX_AGE_MS
+                    && (res.validUntilMs <= 0L || nowElapsedMs <= res.validUntilMs);
+            speedHud.setPriorityRoad(priorityRoadTracker.update(
+                    query.latDeg, query.lonDeg, query.horizAccuracyM,
+                    matchedPrio, query.fixElapsedMs, nowElapsedMs));
+        } else {
+            speedHud.setPriorityRoad(priorityRoadTracker.checkStaleness(nowElapsedMs));
+        }
         if (res != null && res.isKnown() && res.confidence == SpeedLimitLookup.Confidence.DEBUG) {
             lastValidLimit = res;
             speedHud.setLimit(res.limitKph);
@@ -2243,7 +2415,7 @@ public class HomeActivity extends Activity {
         if (reliable) {
             long holdUntil = nowElapsedMs + SpeedLimitLookup.HOLD_GRACE_MS;
             if (res.validUntilMs > 0L) holdUntil = Math.min(holdUntil, res.validUntilMs);
-            lastValidLimit = new SpeedLimitLookup.Result(res.limitKph, res.confidence, res.source, holdUntil);
+            lastValidLimit = new SpeedLimitLookup.Result(res.limitKph, res.confidence, res.source, holdUntil, res.priorityRoad);
             speedHud.setLimit(res.limitKph);
             return;
         }
@@ -2287,6 +2459,15 @@ public class HomeActivity extends Activity {
         if (thermalPill != null && thermalPill.getVisibility() == View.VISIBLE) {
             thermalPillShown = false;
             Ui.hideNow(thermalPill);
+        }
+        if (roadRiskPill != null && roadRiskPill.getVisibility() == View.VISIBLE) {
+            roadRiskPillShown = false;
+            Ui.hideNow(roadRiskPill);
+        }
+        if (roadRiskDetail != null && roadRiskDetail.getVisibility() == View.VISIBLE) {
+            roadRiskDetail.cancelAutoDismissTimer();
+            roadRiskDetailShown = false;
+            Ui.hideNow(roadRiskDetail);
         }
     }
 
@@ -3070,6 +3251,10 @@ public class HomeActivity extends Activity {
         if (aaClient != null) aaClient.unbind();
         if (navFeed != null) navFeed.stop();
         if (thermalMonitor != null) thermalMonitor.stop();
+        RoadRiskProvider rp = roadRiskProvider;
+        roadRiskProvider = RoadRiskProvider.NO_OP;
+        if (rp != null) rp.stop();
+        if (roadRiskSpeaker != null) { roadRiskSpeaker.shutdown(); roadRiskSpeaker = null; }
         if (source != null) source.stop(); // null if startup was cut short (recovery)
         if (carStage != null) carStage.destroy();
         if (reverseCamera != null) reverseCamera.destroy();
@@ -3401,6 +3586,7 @@ public class HomeActivity extends Activity {
         }
         updateThermalPillVisibility(false);
         updateAgentPillVisibility(false);
+        updateRoadRiskPillVisibility(false);
         VolumeOverlay.follow();
     }
 
@@ -3696,10 +3882,12 @@ public class HomeActivity extends Activity {
                 nav = intent.getStringExtra("nav"), panX = intent.getStringExtra("panX"),
                 gps = intent.getStringExtra("gps"), map = intent.getStringExtra("map"), sim = intent.getStringExtra("sim"),
                 buildingsExtra = intent.getStringExtra("buildings"), limit = intent.getStringExtra("limit"),
-                thermalExtra = intent.getStringExtra("thermal"), weatherExtra = intent.getStringExtra("weather");
+                thermalExtra = intent.getStringExtra("thermal"), weatherExtra = intent.getStringExtra("weather"),
+                riskExtra = intent.getStringExtra("risk"), priorityExtra = intent.getStringExtra("priority");
         if (view == null && event == null && callSpec == null && volume == null && nav == null
                 && panX == null && gps == null && map == null && sim == null && buildingsExtra == null
-                && limit == null && thermalExtra == null && weatherExtra == null) return;
+                && limit == null && thermalExtra == null && weatherExtra == null
+                && riskExtra == null && priorityExtra == null) return;
         ui.postDelayed(() -> {
             if (destroyed) return;
             if (event != null) {
@@ -3747,6 +3935,10 @@ public class HomeActivity extends Activity {
                                 carStage.onEvent("speed", p[3]);
                                 if (speedHud != null) speedHud.setSpeed(Math.round(kmh));
                             }
+                            RoadRiskProvider rp = roadRiskProvider;
+                            if (rp != null && rp.isAvailable() && DriveOptions.raw(DriveOptions.ROAD_RISK)) {
+                                rp.onGpsFix(lat, lon, kmh / 3.6f, bearing, 3f, System.currentTimeMillis());
+                            }
                         } catch (NumberFormatException ignored) {}
                     }
                 }
@@ -3780,6 +3972,24 @@ public class HomeActivity extends Activity {
                     debugWeather = parsed.active ? parsed : null;
                     applyEffectiveWeather();
                 }
+            }
+            if (riskExtra != null) {
+                RoadRiskState parsed = RoadRiskState.parseDebug(riskExtra);
+                if (parsed != null) {
+                    debugRoadRisk = parsed.active ? parsed : null;
+                    applyEffectiveRoadRisk();
+                }
+            }
+            if (priorityExtra != null) {
+                String cleanPrio = priorityExtra.trim().toLowerCase(java.util.Locale.US);
+                if ("on".equals(cleanPrio) || "priority".equals(cleanPrio)) {
+                    priorityRoadTracker.setDebugOverride(PriorityRoadTracker.State.PRIORITY);
+                } else if ("ended".equals(cleanPrio) || "end".equals(cleanPrio)) {
+                    priorityRoadTracker.setDebugOverride(PriorityRoadTracker.State.ENDED);
+                } else if ("off".equals(cleanPrio) || "none".equals(cleanPrio)) {
+                    priorityRoadTracker.setDebugOverride(null);
+                }
+                if (speedHud != null) speedHud.setPriorityRoad(priorityRoadTracker.effectiveState());
             }
             if (sim != null) startSim(sim);
             if (callSpec != null) CallOverlay.debug(callSpec);

@@ -1279,6 +1279,8 @@ final class CarStageView implements Choreographer.FrameCallback {
     private MusicVisualizerLayer musicLayer;
     private WeatherStageLayer weatherLayer;
     private WeatherState pendingWeather = WeatherState.INACTIVE;
+    private boolean roadRiskIcy;
+    private float roadRiskIcyFrac;
     private volatile boolean musicPlaying;
     private volatile int musicTrackSeed;
     private volatile int musicAccentColor;
@@ -1310,6 +1312,15 @@ final class CarStageView implements Choreographer.FrameCallback {
             } else if (clean.hasStageEffect()) {
                 wake();
             }
+        });
+    }
+
+    /** Enables or disables icy road tinting on the 3D driving map from confirmed ice road hazards. */
+    void setRoadRiskIcy(boolean icy) {
+        onGl(() -> {
+            if (roadRiskIcy == icy) return;
+            roadRiskIcy = icy;
+            wake();
         });
     }
 
@@ -2633,6 +2644,7 @@ final class CarStageView implements Choreographer.FrameCallback {
         }
         if (dirtyWhileSuspended || !firstCarFrameRendered || !warmedUp || !surfaceRendered
                 || nightTransition.active || move != null || driving || spin != 0f
+                || Math.abs((roadRiskIcy ? 0.85f : 0f) - roadRiskIcyFrac) >= 0.002f
                 || (weatherLayer != null && weatherLayer.isActive())) {
             dirtyWhileSuspended = false;
             wakeOnGl();
@@ -3109,15 +3121,33 @@ final class CarStageView implements Choreographer.FrameCallback {
                 if (mapStore != null) mapStore.buildingsOn = buildingsOpt;
                 if (mapLayer != null) mapLayer.setBuildingsOn(buildingsOpt);
             }
+            float icyTarget = roadRiskIcy ? 0.85f : 0f;
+            if (Math.abs(icyTarget - roadRiskIcyFrac) >= 0.002f) {
+                float icyStep = 1f - (float) Math.exp(-(elapsedMs / 1000f) / 0.45f);
+                roadRiskIcyFrac += (icyTarget - roadRiskIcyFrac) * icyStep;
+                if (Math.abs(icyTarget - roadRiskIcyFrac) < 0.002f) roadRiskIcyFrac = icyTarget;
+                moving = true;
+            } else {
+                roadRiskIcyFrac = icyTarget;
+            }
             boolean mapOn = driveOpt(DriveOptions.MAP);
             showRealMap = mapOn && mapLayer != null && mapLayer.hasRoads() && hasSmoothPos && !Float.isNaN(smoothHeadingDeg) && road > 0.01f;
             if (mapLayer != null) {
                 mapLayer.step(elapsedMs, smoothCarXm, smoothCarYm, smoothHeadingDeg, showRealMap ? road : 0f, night,
-                        0f, wallAllowed, blockersAllowed, driveCam.overview, false);
+                        roadRiskIcyFrac, wallAllowed, blockersAllowed, driveCam.overview, false);
                 if (showRealMap && (mapLayer.wallActive() || mapLayer.animating())) moving = true; // the arrows keep running, new roads grow in
             }
         } else {
             wallAllowedNow = false;
+            float icyTarget = roadRiskIcy ? 0.85f : 0f;
+            if (Math.abs(icyTarget - roadRiskIcyFrac) >= 0.002f) {
+                float icyStep = 1f - (float) Math.exp(-(elapsedMs / 1000f) / 0.45f);
+                roadRiskIcyFrac += (icyTarget - roadRiskIcyFrac) * icyStep;
+                if (Math.abs(icyTarget - roadRiskIcyFrac) < 0.002f) roadRiskIcyFrac = icyTarget;
+                moving = true;
+            } else {
+                roadRiskIcyFrac = icyTarget;
+            }
             if (driveCam.overviewBusy() || driveCam.speedFactor > 0.001f) {
                 driveCam.step(elapsedMs / 1000f, 0f, 0f);
                 driveCam.stepOverview(elapsedMs / 1000f, 0f, false, -1f, OVERVIEW_NONE);
@@ -3125,7 +3155,7 @@ final class CarStageView implements Choreographer.FrameCallback {
             }
             if (mapLayer != null && mapLayer.needsStepWhenHidden()) {
                 mapLayer.step(elapsedMs, smoothCarXm, smoothCarYm, smoothHeadingDeg, 0f, night,
-                        0f, false, false, 0f, false);
+                        roadRiskIcyFrac, false, false, 0f, false);
             }
         }
         boolean bounceApplied = false;

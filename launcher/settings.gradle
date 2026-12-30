@@ -2,3 +2,41 @@ pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal()
 dependencyResolutionManagement { repositories { google(); mavenCentral() } }
 rootProject.name = 'launcher'
 include ':app'
+
+def vagvaktProp = gradle.startParameter.projectProperties['vagvaktDir']
+if (vagvaktProp == null && settings.hasProperty('vagvaktDir')) {
+    vagvaktProp = settings.property('vagvaktDir')?.toString()
+}
+def vagvaktEnv = System.getenv('VAGVAKT_DIR')
+def vagvaktDir = null
+if (vagvaktProp != null) {
+    def clean = vagvaktProp.trim()
+    if (!clean.isEmpty() && !'none'.equalsIgnoreCase(clean) && !'false'.equalsIgnoreCase(clean)) {
+        vagvaktDir = file(clean)
+    }
+} else if (vagvaktEnv != null && !vagvaktEnv.trim().isEmpty()) {
+    def clean = vagvaktEnv.trim()
+    if (!'none'.equalsIgnoreCase(clean) && !'false'.equalsIgnoreCase(clean)) {
+        vagvaktDir = file(clean)
+    }
+} else {
+    def sibling = file('../../Vagvakt')
+    def nested = file('../third_party/vagvakt')
+    if (new File(sibling, 'core/build.gradle.kts').isFile()) {
+        vagvaktDir = sibling
+    } else if (new File(nested, 'core/build.gradle.kts').isFile()) {
+        vagvaktDir = nested
+    }
+}
+
+if (vagvaktDir != null && new File(vagvaktDir, 'core/build.gradle.kts').isFile()) {
+    includeBuild(vagvaktDir) {
+        dependencySubstitution {
+            substitute module('se.vagvakt:core') using project(':core')
+        }
+    }
+    gradle.ext.hasVagvaktCore = true
+    gradle.ext.vagvaktDirPath = vagvaktDir.absolutePath
+} else {
+    gradle.ext.hasVagvaktCore = false
+}

@@ -76,11 +76,14 @@ final class OfflineSpeedLimitLookup implements SpeedLimitLookup, Closeable {
         boolean moving = query.hasHeading && query.speedMps >= MIN_HEADING_SPEED_MPS;
         float radius = moving ? MATCH_RADIUS_M : STOPPED_RADIUS_M;
 
-        float bestDist = Float.MAX_VALUE;
+        float bestSpeedDist = Float.MAX_VALUE;
         int bestLimit = 0;
         boolean bestUncertain = false;
 
-        // First pass: find the closest qualifying candidate
+        float bestPriorityDist = Float.MAX_VALUE;
+        boolean bestPriority = false;
+
+        // First pass: find closest qualifying speed-limit candidate and closest priority-road candidate
         for (SpeedLimitPack.SpeedWay w : tile.ways) {
             float[] xy = w.xy;
             if (xy.length < 4) continue;
@@ -92,23 +95,36 @@ final class OfflineSpeedLimitLookup implements SpeedLimitLookup, Closeable {
                 float d = (float) Math.hypot(lx - ax - t * vx, ly - ay - t * vy);
                 if (d > radius) continue;
 
-                int kph = resolveWayLimit(w, vx, vy, query.headingDeg, moving);
-                if (kph < 0) continue; // heading mismatch or wrong way
+                int dir = matchDirection(w, vx, vy, query.headingDeg, moving);
+                if (dir == 0) continue; // heading mismatch or wrong way
 
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestLimit = kph;
-                    bestUncertain = w.isUncertain() || kph == 0;
+                if (d < bestPriorityDist) {
+                    bestPriorityDist = d;
+                    bestPriority = w.isPriorityRoad();
+                }
+
+                int kph = wayLimitForDirection(w, dir, moving);
+                boolean waySpeedUncertain = isSpeedUncertain(w, dir, moving);
+                if (waySpeedUncertain || kph > 0) {
+                    if (d < bestSpeedDist) {
+                        bestSpeedDist = d;
+                        bestLimit = kph;
+                        bestUncertain = waySpeedUncertain || kph == 0;
+                    }
                 }
             }
         }
 
-        if (bestDist == Float.MAX_VALUE || bestUncertain || bestLimit <= 0) {
+        boolean speedValid = bestSpeedDist != Float.MAX_VALUE && !bestUncertain && bestLimit > 0;
+        boolean priorityValid = bestPriorityDist != Float.MAX_VALUE && bestPriority;
+
+        if (!speedValid && !priorityValid) {
             return Result.UNKNOWN;
         }
 
-        // Second pass: fail-safe conflict guard (parallel road / junction ambiguity)
-        float conflictMaxD = moving ? Math.min(radius, bestDist + AMBIGUITY_MARGIN_M) : radius;
+        // Second pass: fail-safe conflict guards (parallel road / junction ambiguity)
+        float speedConflictMaxD = moving ? Math.min(radius, bestSpeedDist + AMBIGUITY_MARGIN_M) : radius;
+        float prioConflictMaxD = moving ? Math.min(radius, bestPriorityDist + AMBIGUITY_MARGIN_M) : radius;
         for (SpeedLimitPack.SpeedWay w : tile.ways) {
             float[] xy = w.xy;
             if (xy.length < 4) continue;
@@ -118,42 +134,66 @@ final class OfflineSpeedLimitLookup implements SpeedLimitLookup, Closeable {
                 if (l2 < 1e-4f) continue;
                 float t = Math.max(0f, Math.min(1f, ((lx - ax) * vx + (ly - ay) * vy) / l2));
                 float d = (float) Math.hypot(lx - ax - t * vx, ly - ay - t * vy);
-                if (d > conflictMaxD) continue;
+                if (d > radius) continue;
 
-                int kph = resolveWayLimit(w, vx, vy, query.headingDeg, moving);
-                if (kph < 0) continue;
-                if (w.isUncertain() || kph == 0 || kph != bestLimit) {
+                int dir = matchDirection(w, vx, vy, query.headingDeg, moving);
+                if (dir == 0) continue;
+
+                if (priorityValid && d <= prioConflictMaxD && w.isPriorityRoad() != bestPriority) {
+                    priorityValid = false;
+                }
+
+                if (speedValid && d <= speedConflictMaxD) {
+                    int kph = wayLimitForDirection(w, dir, moving);
+                    // Priority-only ways (limit=0, !uncertain) carry no speed limit and never break speed lookups.
+                    if (isSpeedUncertain(w, dir, moving)) {
+                        speedValid = false;
+                    } else if (kph > 0 && kph != bestLimit) {
+                        speedValid = false;
+                    }
+                }
+
+                if (!speedValid && !priorityValid) {
                     return Result.UNKNOWN;
                 }
             }
         }
 
-        return new Result(bestLimit, Confidence.EXACT, "hspd", query.fixElapsedMs + HOLD_GRACE_MS);
+        if (!speedValid && !priorityValid) {
+            return Result.UNKNOWN;
+        }
+        return new Result(
+                speedValid ? bestLimit : 0,
+                speedValid ? Confidence.EXACT : Confidence.NONE,
+                "hspd",
+                query.fixElapsedMs + HOLD_GRACE_MS,
+                priorityValid);
     }
 
     /**
-     * Returns {@code -1} if segment does not match heading/oneway, {@code 0} if uncertain/none,
-     * or {@code > 0} km/h if valid.
+     * Returns {@code 0} if segment does not match heading/oneway, {@code 1} for forward/stopped,
+     * or {@code -1} for reverse when moving opposite a bidirectional segment.
      */
-    private static int resolveWayLimit(SpeedLimitPack.SpeedWay w, float vx, float vy, float headingDeg, boolean moving) {
-        if (!moving) {
-            if (w.isUncertain()) return 0;
-            if (w.isBidirSplit() && w.limitRevKph > 0 && w.limitRevKph != w.limitFwdKph) return 0;
-            return w.limitFwdKph;
-        }
+    private static int matchDirection(SpeedLimitPack.SpeedWay w, float vx, float vy, float headingDeg, boolean moving) {
+        if (!moving) return 1;
         float segBearing = RoadGraph.bearing(vx, vy);
         float diffFwd = Math.abs(RoadGraph.angleDiff(headingDeg, segBearing));
-        if (diffFwd <= MAX_BEARING_DIFF_DEG) {
-            return w.isUncertain() ? 0 : w.limitFwdKph;
-        }
-        if (w.isOneway()) return -1;
+        if (diffFwd <= MAX_BEARING_DIFF_DEG) return 1;
+        if (w.isOneway()) return 0;
         float diffRev = Math.abs(RoadGraph.angleDiff(headingDeg, (segBearing + 180f) % 360f));
-        if (diffRev <= MAX_BEARING_DIFF_DEG) {
-            if (w.isUncertain()) return 0;
-            if (w.isBidirSplit()) return w.limitRevKph > 0 ? w.limitRevKph : 0;
-            return w.limitFwdKph;
-        }
-        return -1;
+        return diffRev <= MAX_BEARING_DIFF_DEG ? -1 : 0;
+    }
+
+    private static boolean isSpeedUncertain(SpeedLimitPack.SpeedWay w, int dir, boolean moving) {
+        if (w.isUncertain()) return true;
+        if (!moving && w.isBidirSplit() && w.limitRevKph > 0 && w.limitRevKph != w.limitFwdKph) return true;
+        return dir == -1 && w.isBidirSplit() && w.limitRevKph <= 0;
+    }
+
+    private static int wayLimitForDirection(SpeedLimitPack.SpeedWay w, int dir, boolean moving) {
+        if (isSpeedUncertain(w, dir, moving)) return 0;
+        if (dir == -1 && w.isBidirSplit()) return w.limitRevKph;
+        return w.limitFwdKph;
     }
 
     private void ensurePacksLocked() {

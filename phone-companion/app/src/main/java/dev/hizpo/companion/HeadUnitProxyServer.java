@@ -5,6 +5,7 @@ import android.net.Network;
 import android.util.Log;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.io.BufferedInputStream;
@@ -19,17 +20,22 @@ import java.net.URLDecoder;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Dns;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -47,6 +53,19 @@ public final class HeadUnitProxyServer {
     public static final int PORT = 8766;
     static final long WEATHER_TTL_MS = 15 * 60 * 1000L;
     private static final int WEATHER_CACHE_MAX_ENTRIES = 64;
+    static final int MAX_PROXY_REQUEST_BODY_BYTES = 256 * 1024;
+    static final int MAX_PROXY_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
+    private static final Set<String> ALLOWED_PROXY_HOSTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "api.trafikinfo.trafikverket.se",
+            "opendata-download-warnings.smhi.se",
+            "api.krisinformation.se",
+            "polisen.se",
+            "tie.digitraffic.fi",
+            "overpass-api.de",
+            "overpass.kumi.systems",
+            "maps.mail.ru"
+    )));
+    private static final Map<String, String> SAFE_PROXY_HEADERS = createSafeProxyHeaders();
     private static final Gson GSON = new Gson();
 
     private final Prefs prefs;
@@ -179,6 +198,10 @@ public final class HeadUnitProxyServer {
             }
             if ("/local/destination/ack".equals(path)) {
                 handleLocalDestinationAck(out, method, reqBody);
+                return;
+            }
+            if ("/local/proxy".equals(path)) {
+                handleLocalProxy(out, method, reqBody);
                 return;
             }
             if (path.startsWith("/local/")) {
@@ -415,6 +438,145 @@ public final class HeadUnitProxyServer {
         }
     }
 
+    private void handleLocalProxy(OutputStream out, String method, byte[] reqBody) throws IOException {
+        if (!"POST".equals(method)) {
+            writeJsonError(out, 405, "POST required for /local/proxy");
+            return;
+        }
+        if (reqBody == null || reqBody.length == 0) {
+            writeJsonError(out, 400, "JSON body required");
+            return;
+        }
+        if (reqBody.length > (MAX_PROXY_REQUEST_BODY_BYTES * 2) + 16384) {
+            writeJsonError(out, 400, "Proxy request payload too large");
+            return;
+        }
+
+        JsonObject reqJson;
+        try {
+            String raw = new String(reqBody, StandardCharsets.UTF_8);
+            reqJson = GSON.fromJson(raw, JsonObject.class);
+        } catch (Exception e) {
+            writeJsonError(out, 400, "Invalid JSON payload: " + e.getMessage());
+            return;
+        }
+        if (reqJson == null) {
+            writeJsonError(out, 400, "JSON body required");
+            return;
+        }
+
+        String upstreamMethod = getOptionalString(reqJson, "method");
+        if (upstreamMethod == null) {
+            writeJsonError(out, 400, "Missing upstream method");
+            return;
+        }
+        upstreamMethod = upstreamMethod.trim().toUpperCase(Locale.US);
+        if (!"GET".equals(upstreamMethod) && !"POST".equals(upstreamMethod)) {
+            writeJsonError(out, 400, "Only GET and POST upstream methods are allowed");
+            return;
+        }
+
+        String rawUrl = getOptionalString(reqJson, "url");
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            writeJsonError(out, 400, "Missing url");
+            return;
+        }
+        rawUrl = rawUrl.trim();
+        if (!isAllowedProxyUrl(rawUrl)) {
+            writeJsonError(out, 403, "URL is not allowlisted");
+            return;
+        }
+
+        String upstreamBody = getOptionalString(reqJson, "body");
+        byte[] upstreamBodyBytes = upstreamBody != null
+                ? upstreamBody.getBytes(StandardCharsets.UTF_8)
+                : new byte[0];
+        if (upstreamBodyBytes.length > MAX_PROXY_REQUEST_BODY_BYTES) {
+            writeJsonError(out, 400, "Request body exceeds 256 KB limit");
+            return;
+        }
+
+        String rawContentType = getOptionalString(reqJson, "contentType");
+        MediaType mediaType = null;
+        if (rawContentType != null && !rawContentType.trim().isEmpty()) {
+            mediaType = MediaType.parse(rawContentType.trim());
+            if (mediaType == null) {
+                writeJsonError(out, 400, "Invalid contentType");
+                return;
+            }
+        }
+
+        Map<String, String> rawHeaders = new LinkedHashMap<>();
+        if (reqJson.has("headers") && !reqJson.get("headers").isJsonNull()) {
+            if (!reqJson.get("headers").isJsonObject()) {
+                writeJsonError(out, 400, "headers must be a JSON object");
+                return;
+            }
+            JsonObject headersObj = reqJson.getAsJsonObject("headers");
+            for (Map.Entry<String, JsonElement> entry : headersObj.entrySet()) {
+                JsonElement val = entry.getValue();
+                if (val != null && val.isJsonPrimitive()) {
+                    rawHeaders.put(entry.getKey(), val.getAsString());
+                }
+            }
+        }
+        Map<String, String> safeHeaders = sanitizeProxyHeaders(rawHeaders);
+
+        Request.Builder rb = new Request.Builder().url(rawUrl);
+        for (Map.Entry<String, String> h : safeHeaders.entrySet()) {
+            rb.header(h.getKey(), h.getValue());
+        }
+        if ("POST".equals(upstreamMethod)) {
+            if (mediaType == null) {
+                mediaType = MediaType.parse("text/plain; charset=utf-8");
+            }
+            rb.post(RequestBody.create(upstreamBodyBytes, mediaType));
+        } else {
+            rb.get();
+        }
+
+        OkHttpClient client = clientForInternet(telemetry.findInternetNetwork())
+                .newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build();
+
+        try (Response resp = client.newCall(rb.build()).execute()) {
+            ResponseBody respBody = resp.body();
+            byte[] respBytes;
+            if (respBody == null) {
+                respBytes = new byte[0];
+            } else {
+                if (respBody.contentLength() > MAX_PROXY_RESPONSE_BODY_BYTES) {
+                    writeJsonError(out, 502, "Upstream response exceeds 8 MB limit");
+                    return;
+                }
+                respBytes = readBounded(respBody.byteStream(), MAX_PROXY_RESPONSE_BODY_BYTES);
+                if (respBytes == null) {
+                    writeJsonError(out, 502, "Upstream response exceeds 8 MB limit");
+                    return;
+                }
+            }
+
+            JsonObject outJson = new JsonObject();
+            outJson.addProperty("ok", true);
+            outJson.addProperty("code", resp.code());
+            outJson.addProperty("contentType", resp.header("Content-Type", ""));
+            outJson.addProperty("body", new String(respBytes, StandardCharsets.UTF_8));
+            writeJson(out, 200, outJson);
+        } catch (Exception e) {
+            writeJsonError(out, 502, "Proxy request failed: " + e.getMessage());
+        }
+    }
+
+    private static String getOptionalString(JsonObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
+        JsonElement el = obj.get(key);
+        if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isString()) return null;
+        return el.getAsString();
+    }
+
     private OkHttpClient clientForInternet(Network net) {
         return buildInternetClient(weatherHttp, net);
     }
@@ -432,7 +594,131 @@ public final class HeadUnitProxyServer {
                 .build();
     }
 
-    // --- Pure helpers (unit-tested in PhoneTelemetryTest) ---
+    // --- Pure helpers (unit-tested in PhoneTelemetryTest / TrafficProxyTest) ---
+
+    private static Map<String, String> createSafeProxyHeaders() {
+        Map<String, String> safe = new HashMap<>();
+        safe.put("accept", "Accept");
+        safe.put("accept-language", "Accept-Language");
+        safe.put("user-agent", "User-Agent");
+        safe.put("digitraffic-user", "Digitraffic-User");
+        safe.put("cache-control", "Cache-Control");
+        safe.put("if-none-match", "If-None-Match");
+        safe.put("if-modified-since", "If-Modified-Since");
+        return Collections.unmodifiableMap(safe);
+    }
+
+    /**
+     * Validates that {@code rawUrl} is an HTTPS URL targeting an exact allowlisted domain
+     * (case-insensitive, default port or 443 only, and free of userinfo/SSRF tricks).
+     */
+    static boolean isAllowedProxyUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        for (int i = 0; i < rawUrl.length(); i++) {
+            char c = rawUrl.charAt(i);
+            if (c < 0x20 || c == 0x7f) return false;
+        }
+        int schemeSep = rawUrl.indexOf("://");
+        if (schemeSep <= 0) return false;
+        String scheme = rawUrl.substring(0, schemeSep);
+        if (!"https".equalsIgnoreCase(scheme)) return false;
+
+        int authStart = schemeSep + 3;
+        int authEnd = rawUrl.length();
+        for (int i = authStart; i < rawUrl.length(); i++) {
+            char c = rawUrl.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authEnd = i;
+                break;
+            }
+            if (c == '@' || c == '\\' || c == '%' || c <= 0x20) {
+                return false;
+            }
+        }
+        String rawAuthority = rawUrl.substring(authStart, authEnd);
+        if (rawAuthority.isEmpty()) return false;
+
+        int colonIdx = rawAuthority.indexOf(':');
+        String rawHost;
+        if (colonIdx >= 0) {
+            if (rawAuthority.indexOf(':', colonIdx + 1) >= 0) return false;
+            rawHost = rawAuthority.substring(0, colonIdx);
+            String rawPort = rawAuthority.substring(colonIdx + 1);
+            if (!"443".equals(rawPort)) return false;
+        } else {
+            rawHost = rawAuthority;
+        }
+        if (rawHost.isEmpty()) return false;
+
+        HttpUrl parsed = HttpUrl.parse(rawUrl);
+        if (parsed == null || !parsed.isHttps()) return false;
+        if (!parsed.encodedUsername().isEmpty() || !parsed.encodedPassword().isEmpty()) return false;
+        if (parsed.port() != 443) return false;
+
+        String host = parsed.host().toLowerCase(Locale.ROOT);
+        if (!host.equalsIgnoreCase(rawHost)) return false;
+        return ALLOWED_PROXY_HOSTS.contains(host);
+    }
+
+    /**
+     * Strips hop-by-hop, credential, and unknown request headers, returning only sanitized
+     * safe headers (e.g. {@code Accept}, {@code User-Agent}, {@code Accept-Language}).
+     */
+    static Map<String, String> sanitizeProxyHeaders(Map<String, String> rawHeaders) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (rawHeaders == null || rawHeaders.isEmpty()) return out;
+        for (Map.Entry<String, String> entry : rawHeaders.entrySet()) {
+            String rawKey = entry.getKey();
+            String rawVal = entry.getValue();
+            if (rawKey == null || rawVal == null) continue;
+            String keyLower = rawKey.trim().toLowerCase(Locale.ROOT);
+            if (keyLower.isEmpty() || keyLower.startsWith("proxy-")) continue;
+            if ("host".equals(keyLower)
+                    || "connection".equals(keyLower)
+                    || "content-length".equals(keyLower)
+                    || "transfer-encoding".equals(keyLower)
+                    || "cookie".equals(keyLower)
+                    || "authorization".equals(keyLower)) {
+                continue;
+            }
+            String canonicalName = SAFE_PROXY_HEADERS.get(keyLower);
+            if (canonicalName == null) continue;
+            if (containsControlChars(rawVal)) continue;
+            String cleanVal = rawVal.trim();
+            if (!cleanVal.isEmpty()) {
+                out.put(canonicalName, cleanVal);
+            }
+        }
+        return out;
+    }
+
+    private static boolean containsControlChars(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7f) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Reads at most {@code maxBytes} from {@code in}; returns {@code null} if the stream exceeds
+     * {@code maxBytes}.
+     */
+    static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
+        if (in == null || maxBytes < 0) return null;
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                return null;
+            }
+            baos.write(buf, 0, n);
+        }
+        return baos.toByteArray();
+    }
 
     static double roundToGrid(double deg) {
         double r = Math.round(deg * 20.0) / 20.0;

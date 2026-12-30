@@ -59,6 +59,8 @@ final class SpeedHudView extends View implements Theme.Themed {
     private static final float SIGN_HIDE_DUR = 0.170f;
     private static final float LIMIT_SWAP_DUR = 0.220f;
     private static final float SIGN_PULSE_DUR = 0.240f;
+    private static final float PRIORITY_SHOW_DUR = 0.220f;
+    private static final float PRIORITY_HIDE_DUR = 0.160f;
     private static final float TIER_BLEND_DUR = 0.220f;
     private static final float POD_SPRING_STIFFNESS = 340f;
     private static final float POD_SPRING_DAMPING = 28f;
@@ -68,6 +70,11 @@ final class SpeedHudView extends View implements Theme.Themed {
     private static final int DAY_SIGN_DISC = 0xFFFFFFFF, NIGHT_SIGN_DISC = 0xFFECEDF2;
     private static final int SIGN_INK = 0xFF0E1013;
     private static final int DAY_SIGN_RIM = 0x18000000, NIGHT_SIGN_RIM = 0x30000000;
+    private static final int DAY_PRIORITY_YELLOW = 0xFFF6C828, NIGHT_PRIORITY_YELLOW = 0xFFE0B422;
+    private static final float PRIORITY_OUTER_HALF_DIAG = 20f;
+    private static final float PRIORITY_INNER_HALF_DIAG = 13.5f;
+    private static final float PRIORITY_OUTER_HALF_SIDE = PRIORITY_OUTER_HALF_DIAG / 1.41421356f;
+    private static final float PRIORITY_INNER_HALF_SIDE = PRIORITY_INNER_HALF_DIAG / 1.41421356f;
 
     private static final int DAY_SPEED_AMBER = 0xFFC86D00;
     private static final int DAY_SPEED_RED = 0xFFD92B2B;
@@ -128,6 +135,11 @@ final class SpeedHudView extends View implements Theme.Themed {
     private float limitSwap = 1f;
     private int limitSwapDir = 1;
     private float signPulse;
+
+    // International Vienna Convention priority road (B3/B4) & ended (B5) diamond state
+    private PriorityRoadTracker.State targetPriority = PriorityRoadTracker.State.NONE;
+    private PriorityRoadTracker.State drawnPriority = PriorityRoadTracker.State.NONE;
+    private float priorityAppear;
 
     // Overspeed tier & color crossfade + red breathing pulse state
     private int tier = TIER_NORMAL;
@@ -247,6 +259,10 @@ final class SpeedHudView extends View implements Theme.Themed {
 
     static float fineLeft(float podDrawW, float fineDrawW) {
         return Math.max(0f, (podDrawW - fineDrawW) * 0.5f);
+    }
+
+    static boolean isPriorityVisible(PriorityRoadTracker.State s) {
+        return s == PriorityRoadTracker.State.PRIORITY || s == PriorityRoadTracker.State.ENDED;
     }
 
     static int nextTier(int curTier, int limitKph, int kmh) {
@@ -378,6 +394,22 @@ final class SpeedHudView extends View implements Theme.Themed {
         }
 
         updateTier();
+        ensureTicker();
+        invalidate();
+    }
+
+    void setPriorityRoad(PriorityRoadTracker.State state) {
+        PriorityRoadTracker.State next = state != null ? state : PriorityRoadTracker.State.NONE;
+        if (next == targetPriority) return;
+        targetPriority = next;
+        boolean visible = getVisibility() == VISIBLE;
+        if (isPriorityVisible(next)) {
+            drawnPriority = next;
+            if (!visible) priorityAppear = 1f;
+        } else if (!visible) {
+            priorityAppear = 0f;
+            drawnPriority = PriorityRoadTracker.State.NONE;
+        }
         ensureTicker();
         invalidate();
     }
@@ -573,6 +605,7 @@ final class SpeedHudView extends View implements Theme.Themed {
                 || unitFade < 1f
                 || !podSpring.isSettled(podExpandTarget)
                 || Math.abs(signAppear - (targetLimitKph > 0 ? 1f : 0f)) > 0.001f
+                || Math.abs(priorityAppear - (isPriorityVisible(targetPriority) ? 1f : 0f)) > 0.001f
                 || limitSwap < 1f
                 || signPulse > 0f
                 || tierBlend < 1f;
@@ -613,6 +646,16 @@ final class SpeedHudView extends View implements Theme.Themed {
         }
         if (signPulse > 0f) {
             signPulse = Math.max(0f, signPulse - dt / SIGN_PULSE_DUR);
+        }
+
+        if (isPriorityVisible(targetPriority)) {
+            if (priorityAppear < 1f) priorityAppear = Math.min(1f, priorityAppear + dt / PRIORITY_SHOW_DUR);
+        } else {
+            if (priorityAppear > 0f) priorityAppear = Math.max(0f, priorityAppear - dt / PRIORITY_HIDE_DUR);
+            if (priorityAppear <= 0.005f && drawnPriority != PriorityRoadTracker.State.NONE) {
+                priorityAppear = 0f;
+                drawnPriority = PriorityRoadTracker.State.NONE;
+            }
         }
 
         if (tierBlend < 1f) {
@@ -884,6 +927,76 @@ final class SpeedHudView extends View implements Theme.Themed {
                 }
 
                 if (signScaled) c.restore();
+            }
+        }
+
+        // Layer 5: International Vienna Convention Priority Road diamond (B3/B4) & End (B5)
+        if (priorityAppear > 0.005f && isPriorityVisible(drawnPriority)) {
+            float pe = isPriorityVisible(targetPriority) ? easeOutCubic(priorityAppear) : easeInCubic(priorityAppear);
+            int pAlpha = Math.round(255f * pe);
+            if (pAlpha > 0) {
+                float pScale = 0.76f + 0.24f * pe;
+                float cx = podDrawW + 28f - 8f * (1f - pe);
+                float cy = POD_CY;
+                c.save();
+                c.translate(cx, cy);
+                if (Math.abs(pScale - 1f) > 0.001f) {
+                    c.scale(pScale, pScale);
+                }
+                c.rotate(45f);
+
+                if (theme.shadowAlpha > 0) {
+                    float n = theme.nightAmount;
+                    float outerOff = 2f + 2.5f * n;
+                    int outerA = Math.min(255, Math.round((5f + 25f * n) * pe));
+                    if (outerA > 0) {
+                        paint.setStyle(Paint.Style.FILL);
+                        paint.setColor(outerA << 24);
+                        float os = PRIORITY_OUTER_HALF_SIDE + outerOff;
+                        tmpRect.set(-os, -os, os, os);
+                        c.drawRoundRect(tmpRect, 3.5f + outerOff * 0.5f, 3.5f + outerOff * 0.5f, paint);
+                    }
+                }
+
+                // White diamond rim
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Theme.lerpColor(DAY_SIGN_DISC, NIGHT_SIGN_DISC, theme.nightAmount));
+                paint.setAlpha(pAlpha);
+                tmpRect.set(-PRIORITY_OUTER_HALF_SIDE, -PRIORITY_OUTER_HALF_SIDE,
+                        PRIORITY_OUTER_HALF_SIDE, PRIORITY_OUTER_HALF_SIDE);
+                c.drawRoundRect(tmpRect, 3.0f, 3.0f, paint);
+
+                // Dark hairline border around white rim
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.0f);
+                paint.setColor(SIGN_INK);
+                paint.setAlpha(Math.round(0x88 * pe));
+                tmpRect.set(-PRIORITY_OUTER_HALF_SIDE + 0.5f, -PRIORITY_OUTER_HALF_SIDE + 0.5f,
+                        PRIORITY_OUTER_HALF_SIDE - 0.5f, PRIORITY_OUTER_HALF_SIDE - 0.5f);
+                c.drawRoundRect(tmpRect, 2.6f, 2.6f, paint);
+
+                // Golden yellow inner diamond
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Theme.lerpColor(DAY_PRIORITY_YELLOW, NIGHT_PRIORITY_YELLOW, theme.nightAmount));
+                paint.setAlpha(pAlpha);
+                tmpRect.set(-PRIORITY_INNER_HALF_SIDE, -PRIORITY_INNER_HALF_SIDE,
+                        PRIORITY_INNER_HALF_SIDE, PRIORITY_INNER_HALF_SIDE);
+                c.drawRoundRect(tmpRect, 1.5f, 1.5f, paint);
+
+                // End of priority road (B5): 3 crisp dark diagonal bars from bottom-left to top-right
+                if (drawnPriority == PriorityRoadTracker.State.ENDED) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(2.0f);
+                    paint.setStrokeCap(Paint.Cap.BUTT);
+                    paint.setColor(SIGN_INK);
+                    paint.setAlpha(pAlpha);
+                    float barHalfLen = PRIORITY_OUTER_HALF_SIDE - 1.2f;
+                    c.drawLine(-3.6f, -barHalfLen, -3.6f, barHalfLen, paint);
+                    c.drawLine(0f, -barHalfLen, 0f, barHalfLen, paint);
+                    c.drawLine(3.6f, -barHalfLen, 3.6f, barHalfLen, paint);
+                }
+
+                c.restore();
             }
         }
     }

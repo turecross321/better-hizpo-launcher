@@ -40,6 +40,7 @@ final class SpeedLimitPack implements Closeable {
     static final int BIT_ONEWAY = 1 << 0;
     static final int BIT_UNCERTAIN = 1 << 1;
     static final int BIT_BIDIR_SPLIT = 1 << 2;
+    static final int BIT_PRIORITY_ROAD = 1 << 3;
 
     static final class SpeedWay {
         final int limitFwdKph;
@@ -58,6 +59,7 @@ final class SpeedLimitPack implements Closeable {
         boolean isOneway() { return (flags & BIT_ONEWAY) != 0; }
         boolean isUncertain() { return (flags & BIT_UNCERTAIN) != 0; }
         boolean isBidirSplit() { return (flags & BIT_BIDIR_SPLIT) != 0; }
+        boolean isPriorityRoad() { return (flags & BIT_PRIORITY_ROAD) != 0; }
     }
 
     static final class SpeedTile {

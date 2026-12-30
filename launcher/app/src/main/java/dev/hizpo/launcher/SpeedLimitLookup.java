@@ -35,7 +35,7 @@ interface SpeedLimitLookup {
     }
 
     final class Result {
-        static final Result UNKNOWN = new Result(0, Confidence.NONE, "", 0L);
+        static final Result UNKNOWN = new Result(0, Confidence.NONE, "", 0L, false);
 
         /** Speed limit in km/h; {@code <= 0} means unknown (hide sign). */
         final int limitKph;
@@ -43,16 +43,27 @@ interface SpeedLimitLookup {
         final String source;
         /** {@code elapsedRealtime} after which the HUD must hide if not refreshed. */
         final long validUntilMs;
+        /** True when the matched road carries an international priority-road designation (Vienna B3/B4). */
+        final boolean priorityRoad;
 
         Result(int limitKph, Confidence confidence, String source, long validUntilMs) {
+            this(limitKph, confidence, source, validUntilMs, false);
+        }
+
+        Result(int limitKph, Confidence confidence, String source, long validUntilMs, boolean priorityRoad) {
             this.limitKph = limitKph;
             this.confidence = confidence != null ? confidence : Confidence.NONE;
             this.source = source != null ? source : "";
             this.validUntilMs = validUntilMs;
+            this.priorityRoad = priorityRoad;
         }
 
         boolean isKnown() {
             return limitKph > 0 && confidence != Confidence.NONE;
+        }
+
+        boolean hasRoadInfo() {
+            return isKnown() || priorityRoad;
         }
     }
 

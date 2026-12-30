@@ -32,6 +32,10 @@ case "$CMD" in
     if [ -d "$CACHE_DIR/maptiles" ]; then
       rsync -av "$CACHE_DIR/maptiles/" "$ROOT/dump/maptiles/"
     fi
+    if [ -d "$CACHE_DIR/vagvakt" ]; then
+      mkdir -p "$ROOT/launcher/app/src/vagvakt"
+      rsync -av "$CACHE_DIR/vagvakt/" "$ROOT/launcher/app/src/vagvakt/"
+    fi
     echo "Private assets synced into $ROOT"
     ;;
   push)
@@ -40,6 +44,10 @@ case "$CMD" in
     rsync -av --delete "$ROOT/launcher/app/src/main/assets/model/" "$CACHE_DIR/model/"
     if [ -d "$ROOT/dump/maptiles" ]; then
       rsync -av --delete "$ROOT/dump/maptiles/" "$CACHE_DIR/maptiles/"
+    fi
+    if [ -d "$ROOT/launcher/app/src/vagvakt" ]; then
+      mkdir -p "$CACHE_DIR/vagvakt"
+      rsync -av --delete "$ROOT/launcher/app/src/vagvakt/" "$CACHE_DIR/vagvakt/"
     fi
     cd "$CACHE_DIR"
     git add -A

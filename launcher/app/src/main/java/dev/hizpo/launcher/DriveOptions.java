@@ -8,12 +8,12 @@ import android.content.SharedPreferences;
  * the UI thread) backed by SharedPreferences. Android Auto navigation integration ({@link #AA_NAV}) defaults OFF.
  */
 final class DriveOptions {
-    static final int MAP = 0, BUILDINGS = 1, WALLS = 2, BLOCKERS = 3, OVERVIEW = 4, DYNAMICS = 5, ANIMATE = 6, VISUALIZER = 7, AA_NAV = 8, COUNT = 9;
+    static final int MAP = 0, BUILDINGS = 1, WALLS = 2, BLOCKERS = 3, OVERVIEW = 4, DYNAMICS = 5, ANIMATE = 6, VISUALIZER = 7, AA_NAV = 8, ROAD_RISK = 9, ROAD_RISK_VOICE = 10, COUNT = 11;
     static final String[] LABELS = {"Driving map", "Buildings", "Guidance walls", "Stay-on-road barriers",
             "Turn overview camera", "Car motion (steer, roll)", "Roads grow in", "3D music visualizer",
-            "AA navigation"};
-    private static final String[] KEYS = {"drvMap", "drvBuildings", "drvWalls", "drvBlockers", "drvOverview4", "drvDynamics", "drvAnimate", "drvVisualizer", "drvAaNav"};
-    private static final boolean[] DEFAULTS = {true, true, true, true, true, true, true, true, false};
+            "AA navigation", "Road hazard alerts", "Hazard voice alerts"};
+    private static final String[] KEYS = {"drvMap", "drvBuildings", "drvWalls", "drvBlockers", "drvOverview4", "drvDynamics", "drvAnimate", "drvVisualizer", "drvAaNav", "drvRoadRisk", "drvRoadRiskVoice"};
+    private static final boolean[] DEFAULTS = {true, true, true, true, true, true, true, true, false, true, true};
     // Publish complete snapshots to the render thread. A volatile reference alone
     // would not make later in-place writes to individual elements visible.
     private static volatile boolean[] on = DEFAULTS.clone();
@@ -31,7 +31,7 @@ final class DriveOptions {
 
     static boolean get(int i) {
         boolean[] options = on;
-        return options[i] && (i == VISUALIZER || options[AA_NAV]);
+        return options[i] && (i == VISUALIZER || i == ROAD_RISK || i == ROAD_RISK_VOICE || options[AA_NAV]);
     }
 
     /** Raw sub-option value (used by explicit offline route tests / debug map regardless of AA_NAV). */

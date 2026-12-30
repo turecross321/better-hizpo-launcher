@@ -12,13 +12,25 @@ android {
         ndk { abiFilters 'armeabi-v7a', 'x86_64' }
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_11
-        targetCompatibility JavaVersion.VERSION_11
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
     buildFeatures { aidl true }
-    androidResources { noCompress 'glb', 'ktx', 'filamat' }
+    androidResources { noCompress 'glb', 'ktx', 'filamat', 'pack', 'rnet' }
     lint { checkReleaseBuilds false }
     testOptions { unitTests.returnDefaultValues = true }
+    if (gradle.ext.has('hasVagvaktCore') && gradle.ext.hasVagvaktCore) {
+        sourceSets {
+            main {
+                if (file('src/vagvakt/java').isDirectory()) {
+                    java.srcDirs += ['src/vagvakt/java']
+                }
+                if (file('src/vagvakt/assets').isDirectory()) {
+                    assets.srcDirs += ['src/vagvakt/assets']
+                }
+            }
+        }
+    }
 }
 
 dependencies {
@@ -26,5 +38,8 @@ dependencies {
     implementation 'com.google.android.filament:gltfio-android:1.70.0'
     implementation 'com.google.android.filament:filament-utils-android:1.70.0'
     implementation 'com.google.code.gson:gson:2.11.0'
+    if (gradle.ext.has('hasVagvaktCore') && gradle.ext.hasVagvaktCore) {
+        implementation 'se.vagvakt:core'
+    }
     testImplementation 'junit:junit:4.13.2'
 }

@@ -12,9 +12,9 @@ final class Theme {
     final float nightAmount;
     final int bg, rail, surface, surface2, ink, ink2, ink3;
     final int fill, fillActive, hairline, specular, shadow;
-    final int accent, accentSoft, green, greenSoft, greenCard, greenBorder, red, amber, ghost;
+    final int accent, accentSoft, green, greenSoft, greenCard, greenBorder, red, amber, blue, ghost;
     /** High-contrast semantic foreground inks and modal scrim that interpolate smoothly across Day↔Night. */
-    final int amberInk, greenInk, redInk, scrim;
+    final int amberInk, greenInk, redInk, blueInk, scrim;
     /** Cards' drop shadow: alpha of one layer, and how many pixels the shadow reaches. */
     final int shadowAlpha, shadowReach, shadowDy;
 
@@ -88,10 +88,12 @@ final class Theme {
         greenBorder = 0x5934C759;
         red = n ? 0xFFFF453A : 0xFFFF3B30;
         amber = n ? 0xFFFF9F0A : 0xFFFF9500;
+        blue = n ? 0xFF38BDF8 : 0xFF0284C7;
         ghost = n ? 0xFFC4D2E4 : 0xFF6B737C;
         amberInk = n ? 0xFFFF9F0A : 0xFFA85800;
         greenInk = n ? 0xFF30D158 : 0xFF187933;
         redInk = n ? 0xFFFF453A : 0xFFD92B2B;
+        blueInk = n ? 0xFF64D2FF : 0xFF035E9C;
         scrim = n ? 0x80000000 : 0x52000000;
         shadowAlpha = n ? 20 : 5;
         shadowReach = n ? 5 : 2;
@@ -121,10 +123,12 @@ final class Theme {
         greenBorder = lerpColor(DAY.greenBorder, NIGHT.greenBorder, f);
         red = lerpColor(DAY.red, NIGHT.red, f);
         amber = lerpColor(DAY.amber, NIGHT.amber, f);
+        blue = lerpColor(DAY.blue, NIGHT.blue, f);
         ghost = lerpColor(DAY.ghost, NIGHT.ghost, f);
         amberInk = lerpColor(DAY.amberInk, NIGHT.amberInk, f);
         greenInk = lerpColor(DAY.greenInk, NIGHT.greenInk, f);
         redInk = lerpColor(DAY.redInk, NIGHT.redInk, f);
+        blueInk = lerpColor(DAY.blueInk, NIGHT.blueInk, f);
         scrim = lerpColor(DAY.scrim, NIGHT.scrim, f);
         shadowAlpha = Math.round(DAY.shadowAlpha + (NIGHT.shadowAlpha - DAY.shadowAlpha) * f);
         shadowReach = Math.round(DAY.shadowReach + (NIGHT.shadowReach - DAY.shadowReach) * f);

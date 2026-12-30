@@ -67,6 +67,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         default void carBridgeSettingsChanged() {}
         default void tabsChanged() {}
         default void aaNavChanged(boolean on) {}
+        default void roadRiskChanged(boolean enabled) {}
         default void toast(String msg) {}
     }
 
@@ -84,7 +85,6 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             LINK_H = 38 + 8 * ROW_H + 6 + 48 + 16,
             AGENT_H = 432,
             STALK_H = 38 + StalkKeys.LABELS.length * ROW_H + 6 + 44 + 40,
-            DRIVE_H = 38 + ROW_H + 34,
             TABS_H = 38 + 4 * ROW_H + 8,
             MAP_BTN_Y = 38 + ROW_H + 12 + 24 + 46, MAP_H = MAP_BTN_Y + 48 + 16,
             ROUTE_H = 226,
@@ -155,8 +155,9 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         y += AGENT_H + CARD_GAP;
         Ui.place(content, new StalkCard(c), 12, y, CARD_W, STALK_H);
         y += STALK_H + CARD_GAP;
-        driveCard = Ui.place(content, new DriveCard(c), 12, y, CARD_W, DRIVE_H);
-        y += DRIVE_H + CARD_GAP;
+        int driveH = driveCardHeight();
+        driveCard = Ui.place(content, new DriveCard(c), 12, y, CARD_W, driveH);
+        y += driveH + CARD_GAP;
         tabsCard = Ui.place(content, new TabsCard(c), 12, y, CARD_W, TABS_H);
         y += TABS_H + CARD_GAP;
         mapTilesCard = Ui.place(content, new MapTilesCard(c), 12, y, CARD_W, MAP_H);
@@ -3109,11 +3110,18 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         }
     }
 
-    /** Single toggle for Android Auto navigation integration in the home launcher (default OFF). */
+    private static int driveCardHeight() {
+        return 38 + (RoadRiskProvider.hasEngine() ? 3 : 1) * ROW_H + 34;
+    }
+
+    /** Driving view options: AA navigation toggle plus optional road-hazard toggles when an engine plugin is present. */
     private final class DriveCard extends FrameLayout implements Theme.Themed {
         private final CardDrawable card = new CardDrawable(22);
         private final TextPaint eyebrow = Ui.text(Ui.BOLD, 12.5f, .06f), note = Ui.text(Ui.REGULAR, 13.5f);
         private final ToggleRow aaNavRow;
+        private final ToggleRow roadRiskRow;
+        private final ToggleRow roadRiskVoiceRow;
+        private final int cardH = driveCardHeight();
         private String fittedNote = "";
 
         DriveCard(Context c) {
@@ -3125,12 +3133,27 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
                 actions.aaNavChanged(on);
             }), 0, 38, CARD_W, ROW_H);
             aaNavRow.set(DriveOptions.isAaNavEnabled());
+            if (RoadRiskProvider.hasEngine()) {
+                roadRiskRow = Ui.place(this, new ToggleRow(c, "Road hazard alerts", on -> {
+                    DriveOptions.set(DriveOptions.ROAD_RISK, on);
+                    actions.roadRiskChanged(on);
+                }), 0, 38 + ROW_H, CARD_W, ROW_H);
+                roadRiskVoiceRow = Ui.place(this, new ToggleRow(c, "Hazard voice alerts", on ->
+                        DriveOptions.set(DriveOptions.ROAD_RISK_VOICE, on)), 0, 38 + 2 * ROW_H, CARD_W, ROW_H);
+                roadRiskRow.set(DriveOptions.raw(DriveOptions.ROAD_RISK));
+                roadRiskVoiceRow.set(DriveOptions.raw(DriveOptions.ROAD_RISK_VOICE));
+            } else {
+                roadRiskRow = null;
+                roadRiskVoiceRow = null;
+            }
             fittedNote = Ui.fit("Drive mode & map start only during active AA nav.", note, 294);
             applyTheme(Theme.DAY);
         }
 
         void refresh() {
             aaNavRow.set(DriveOptions.isAaNavEnabled());
+            if (roadRiskRow != null) roadRiskRow.set(DriveOptions.raw(DriveOptions.ROAD_RISK));
+            if (roadRiskVoiceRow != null) roadRiskVoiceRow.set(DriveOptions.raw(DriveOptions.ROAD_RISK_VOICE));
         }
 
         @Override public void applyTheme(Theme t) {
@@ -3138,6 +3161,8 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
             eyebrow.setColor(t.ink3);
             note.setColor(t.ink3);
             aaNavRow.applyTheme(t);
+            if (roadRiskRow != null) roadRiskRow.applyTheme(t);
+            if (roadRiskVoiceRow != null) roadRiskVoiceRow.applyTheme(t);
             invalidate();
         }
 
@@ -3148,7 +3173,7 @@ final class SettingsSheetView extends BounceScrollView implements Theme.Themed {
         @Override protected void onDraw(Canvas c) {
             card.draw(c);
             c.drawText("DRIVING VIEW", 19, 27, eyebrow);
-            c.drawText(fittedNote, 19, DRIVE_H - 16, note);
+            c.drawText(fittedNote, 19, cardH - 16, note);
         }
     }
 

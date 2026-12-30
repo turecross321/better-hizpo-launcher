@@ -26,6 +26,9 @@ VERSION = 1
 BIT_ONEWAY = 1 << 0
 BIT_UNCERTAIN = 1 << 1
 BIT_BIDIR_SPLIT = 1 << 2
+BIT_PRIORITY_ROAD = 1 << 3
+
+PRIORITY_ROAD_VALUES = {"designated", "yes", "yes_unposted"}
 
 OVERPASS_URLS = [
     "https://overpass-api.de/api/interpreter",
@@ -88,6 +91,7 @@ def fetch_overpass(bbox):
   way["highway"]["maxspeed"]({s},{w},{n},{e});
   way["highway"]["maxspeed:forward"]({s},{w},{n},{e});
   way["highway"]["maxspeed:backward"]({s},{w},{n},{e});
+  way["highway"]["priority_road"]({s},{w},{n},{e});
 );
 out body geom;
 """
@@ -114,7 +118,8 @@ def load_pbf(pbf_path, bbox=None):
                 return
             if ("maxspeed" not in tags
                     and "maxspeed:forward" not in tags
-                    and "maxspeed:backward" not in tags):
+                    and "maxspeed:backward" not in tags
+                    and tags.get("priority_road", "").strip().lower() not in PRIORITY_ROAD_VALUES):
                 return
             geom = []
             for n in w.nodes:
@@ -168,6 +173,7 @@ def encode_pack(elements, bbox, region_id, out_path):
             tags.get("highway") == "motorway" and oneway_tag != "no"
         )
         uncertain = "maxspeed:conditional" in tags
+        priority_road = tags.get("priority_road", "").strip().lower() in PRIORITY_ROAD_VALUES
 
         fwd = parse_maxspeed(tags.get("maxspeed:forward"))
         rev = parse_maxspeed(tags.get("maxspeed:backward"))
@@ -181,16 +187,21 @@ def encode_pack(elements, bbox, region_id, out_path):
         if fwd == 0 or rev == 0:
             uncertain = True
         if not uncertain and (fwd is None or fwd <= 0):
-            continue
+            if not priority_road:
+                continue
+            fwd = 0
+            rev = 0
 
         flags = 0
         if oneway:
             flags |= BIT_ONEWAY
+        if priority_road:
+            flags |= BIT_PRIORITY_ROAD
         if uncertain:
             flags |= BIT_UNCERTAIN
             fwd = 0
             rev = 0
-        elif not oneway and rev is not None and rev != fwd:
+        elif not oneway and fwd > 0 and rev is not None and rev != fwd:
             flags |= BIT_BIDIR_SPLIT
         else:
             rev = 0

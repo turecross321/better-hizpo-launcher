@@ -49,5 +49,6 @@ _Updated: 2026-12-10_
 - Verify live: smooth turn countdown in the bottom-right nav card, music staying paused across restart, radio preset skip after auto-resume, map fade-out after 3 s parked & return on move, night-mode styling for map/buildings/walls, and locked ~60 fps.
 - Live road test with real Android Auto phone + in-car GPS (all nav testing so far is simulated/replayed).
 
-### 4. Future Milestone — Full Nav App Replacement
+### 4. Future Milestone — Full Nav App Replacement & Car Electronics
 - Universal search bar (choose which nav app to search through), navigation warnings/hazards, closed-road overlays (like Waze), and optional Google Directions API routes (if `GOOGLE_MAPS_API_KEY` is provided).
+- **Car Electronics & Windshield Risk LED ("206 IO Hub")** — Planned / deferred (not implemented yet); full hardware BOM, USB-CDC protocol, Phase 1 windshield risk LED, and Phase 2 bidirectional 12 V I/O architecture documented in [`docs/car-electronics-plan.md`](car-electronics-plan.md).

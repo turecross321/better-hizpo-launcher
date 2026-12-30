@@ -167,6 +167,8 @@ final class CarBridgeClient {
     String getWorkspaceMode() { return sp.getString("workspace_mode", "direct"); }
     String getLastEndpointLabel() { return activeBaseUrl != null ? activeBaseUrl : "Offline"; }
     String getConnectionLabel() { return activeConnectionLabel != null ? activeConnectionLabel : "Offline"; }
+    /** Returns the verified Phone Companion proxy base URL when active, else {@code null}. */
+    String activeCompanionBaseUrl() { return "/local/status".equals(activeHealthPath) ? activeBaseUrl : null; }
     boolean isTtsEnabled() { return sp.getBoolean("tts_enabled", true); }
     boolean isShowAiButton() { return sp.getBoolean("show_ai_btn", false); }
     String getDirectUrl() { return sp.getString("direct_url", ""); }
